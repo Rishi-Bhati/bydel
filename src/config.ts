@@ -38,8 +38,16 @@ export interface ConfirmationPolicy {
 }
 
 export interface PromptPolicy {
+  first_ask_after_days: number;
   reask_after_days: number;
   max_asks: number;
+}
+
+export type TurnstileMode = "off" | "suspicious" | "always";
+
+export interface TurnstileConfig {
+  mode: TurnstileMode;
+  site_key: string | null;
 }
 
 export interface ProjectConfig {
@@ -53,6 +61,7 @@ export interface ProjectConfig {
   daily_share: number | null;
   unsubscribe_mailto: string | null;
   prompt_policy: PromptPolicy;
+  turnstile?: TurnstileConfig;
 }
 
 export interface ConfigValidationError {
@@ -101,6 +110,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
   daily_share: 90,
   unsubscribe_mailto: "unsubscribe@example.com",
   prompt_policy: {
+    first_ask_after_days: 0,
     reask_after_days: 30,
     max_asks: 2,
   },
@@ -475,6 +485,17 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     if (!isPlainObject(input.prompt_policy)) {
       errors.push({ path: "prompt_policy", message: "prompt_policy must be an object" });
     } else {
+      if (input.prompt_policy.first_ask_after_days !== undefined) {
+        const d = input.prompt_policy.first_ask_after_days;
+        if (typeof d !== "number" || !Number.isInteger(d) || d < 0 || d > 3650) {
+          errors.push({
+            path: "prompt_policy.first_ask_after_days",
+            message: "must be an integer between 0 and 3650",
+          });
+        } else {
+          promptPolicy.first_ask_after_days = d;
+        }
+      }
       if (input.prompt_policy.reask_after_days !== undefined) {
         const d = input.prompt_policy.reask_after_days;
         if (typeof d !== "number" || !Number.isInteger(d) || d < 1 || d > 3650) {
@@ -494,6 +515,29 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     }
   }
 
+  // --- turnstile (optional) -----------------------------------------------
+  let turnstile: TurnstileConfig | undefined;
+  if (input.turnstile !== undefined) {
+    if (!isPlainObject(input.turnstile)) {
+      errors.push({ path: "turnstile", message: "turnstile must be an object" });
+    } else {
+      const modeRaw = input.turnstile.mode ?? "off";
+      if (modeRaw !== "off" && modeRaw !== "suspicious" && modeRaw !== "always") {
+        errors.push({ path: "turnstile.mode", message: "must be off, suspicious, or always" });
+      }
+      const keyRaw = input.turnstile.site_key;
+      if (keyRaw !== undefined && keyRaw !== null && (typeof keyRaw !== "string" || keyRaw.length > 200)) {
+        errors.push({ path: "turnstile.site_key", message: "must be a string or null" });
+      }
+      if (modeRaw === "off" || modeRaw === "suspicious" || modeRaw === "always") {
+        turnstile = {
+          mode: modeRaw,
+          site_key: typeof keyRaw === "string" && keyRaw.trim() ? keyRaw.trim() : null,
+        };
+      }
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -508,6 +552,7 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       daily_share: dailyShare,
       unsubscribe_mailto: unsubscribeMailto,
       prompt_policy: promptPolicy,
+      ...(turnstile ? { turnstile } : {}),
     },
   };
 }

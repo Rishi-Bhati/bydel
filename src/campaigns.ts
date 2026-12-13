@@ -101,8 +101,8 @@ export async function sendBatch(
       skipped.push(row.subscriber_id);
       continue;
     }
-    const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, sub.id, "manage")}`;
-    const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, sub.id, "unsubscribe")}`;
+    const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, sub.id, "manage", projectId)}`;
+    const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, sub.id, "unsubscribe", projectId)}`;
     const rendered = renderEmail({
       subject: campaign.subject,
       preview: campaign.preview,
