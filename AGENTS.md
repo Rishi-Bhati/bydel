@@ -1,7 +1,7 @@
 # Bydel: notes for agents
 
-Start with `docs/HANDOFF.md` (the state file), then `docs/README.md` (the docs index: roadmap, decisions,
-design). Keep the docs current:
+**Start with `docs/HANDOFF.md`.** It gives the reading order, how to run the code, a code map, how to take
+and finish a task, and the current state. Keep the docs current:
 
 - `docs/HANDOFF.md` when a task starts or lands.
 - `docs/roadmap.md` when a task is added, changed or done.
@@ -15,7 +15,7 @@ design). Keep the docs current:
 - This repo is public. Never commit operator data: account ids, database ids, real domains or hosts, email
   addresses other than `example.com` ones, local paths, or the names of anyone's own projects. Run
   `npm run check` before every commit; it must pass.
-- Only `src/data/` may use `env.DB` (rule 5.2 in the plan). Exceptions in `scripts/rules-allowlist.json` are
+- Only `src/data/` may use `env.DB` (rule 5.2, `docs/design/05-isolation.md`). Exceptions in `scripts/rules-allowlist.json` are
   temporary and each names the task that removes it; remove entries as tasks land, never add one without a task.
 - Every new public or admin endpoint gets a clash test (two projects, same email, same ids) once the clash
   suite exists (task H13).
