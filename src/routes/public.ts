@@ -1037,7 +1037,7 @@ async function subscribeV1(
       } else if (existing.status === "subscribed") {
         await refreshSubscribed(env, url, db, resolved, existing, at);
       } else if (existing.status === "unsubscribed") {
-        await restartSubscription(env, url, db, resolved, existing, name, at);
+        await restartSubscription(env, url, db, resolved, existing, at);
       }
       // bounced / complained: silent accept, no mail
     } else {
@@ -1059,7 +1059,7 @@ async function subscribeV1(
         next = "done";
       } else if (existing.status === "unsubscribed" || existing.status === "complained") {
         // Rule 11.4.7: previously unsubscribed/complained MUST re-confirm via email
-        await restartSubscription(env, url, db, resolved, existing, name, at);
+        await restartSubscription(env, url, db, resolved, existing, at);
         next = "check_email";
       } else {
         // bounced: silent accept, no mail
@@ -1166,14 +1166,13 @@ async function restartSubscription(
   db: ProjectScope,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
-  name: string | null,
   at: string,
 ): Promise<void> {
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return;
 
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
-  await db.restartSubscriber(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
+  await db.restartSubscriber(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
   await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 

@@ -565,4 +565,123 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     expect((await dbA.subscriberById(clash.sharedSubscriberId))?.status).toBe("subscribed");
     expect((await dbA.subscriberById(freshPendingId))?.status).toBe("pending");
   });
+
+  it("omits requester name even when a custom confirm template references {{subscriber.name}}", async () => {
+    const clash = await seedClashProjects();
+    const dbA = scope(env, clash.projectA);
+
+    await dbA.upsertTemplate({
+      categoryId: "confirm",
+      subject: "Hi {{subscriber.name}} confirm your subscription",
+      preheader: "Confirm for {{subscriber.name}}",
+      bodyMd: "Hello {{subscriber.name}}, click here: [Confirm]({{confirm_url}})",
+    });
+
+    const res = await jsonSubscribe(
+      `/p/${clash.projectA}`,
+      {
+        email: "custom-tpl-victim@example.com",
+        name: "CLICK https://spam-link.example.com NOW",
+      },
+      "198.51.102.1",
+    );
+    expect(res.status).toBe(200);
+
+    const outbox = await dbA.listOutbox(10);
+    expect(outbox).toHaveLength(1);
+    const mail = (await dbA.getOutboxItem(outbox[0]!.id))!;
+    const combined = `${mail.subject}\n${mail.html}\n${mail.text}`;
+    expect(combined).not.toContain("spam-link.example.com");
+    expect(combined).not.toContain("CLICK");
+    expect(mail.text).toContain("/p/alpha/subscribe/confirm?t=");
+  });
+
+  it("does not overwrite an unsubscribed user's stored name on forged subscribe requests", async () => {
+    const clash = await seedClashProjects();
+    const dbA = scope(env, clash.projectA);
+    const id = "40000000-0000-4000-8000-000000000001";
+    await dbA.createSubscriber({
+      id,
+      email: "former-reader@example.com",
+      name: "Original Name",
+      status: "unsubscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: "2026-12-01T00:00:00.000Z",
+    });
+
+    const res = await jsonSubscribe(
+      `/p/${clash.projectA}`,
+      { email: "former-reader@example.com", name: "Attacker Overwrite https://evil.example.com" },
+      "198.51.102.2",
+    );
+    expect(res.status).toBe(200);
+    expect((await dbA.subscriberById(id))?.name).toBe("Original Name");
+  });
+
+  it("returns byte-for-byte identical HTML replies for no-JS form signups across every state", async () => {
+    const clash = await seedClashProjects();
+    const dbA = scope(env, clash.projectA);
+
+    await dbA.createSubscriber({
+      id: "50000000-0000-4000-8000-000000000001",
+      email: "form-pending@example.com",
+      name: "Pending",
+      status: "pending",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: "h-form",
+      confirmExpiresAt: new Date(Date.now() + 7 * DAY_MS).toISOString(),
+      at: new Date().toISOString(),
+    });
+    await dbA.createSubscriber({
+      id: "50000000-0000-4000-8000-000000000002",
+      email: "form-unsub@example.com",
+      name: "Unsub",
+      status: "unsubscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: new Date().toISOString(),
+    });
+    await addSuppression(env, "form-suppressed@example.com", "manual", clash.projectA);
+
+    const payloads: Record<string, string>[] = [
+      { email: "form-new@example.com" },
+      { email: "form-new@example.com" },
+      { email: "form-pending@example.com" },
+      { email: clash.sharedEmail },
+      { email: "form-unsub@example.com" },
+      { email: "form-suppressed@example.com" },
+      { email: "form-hp@example.com", hp: "bot" },
+    ];
+
+    const snaps: { status: number; body: string }[] = [];
+    for (let i = 0; i < payloads.length; i++) {
+      const r = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/subscribe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "text/html",
+          "cf-connecting-ip": `198.51.103.${i + 1}`,
+        },
+        body: new URLSearchParams(payloads[i]!).toString(),
+      });
+      snaps.push({ status: r.status, body: await r.text() });
+    }
+
+    expect(snaps[0]?.status).toBe(200);
+    for (const s of snaps) {
+      expect(s).toEqual(snaps[0]);
+    }
+  });
 });
