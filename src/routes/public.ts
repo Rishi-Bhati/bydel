@@ -36,10 +36,18 @@ import {
   checkConfirmationThrottle,
   checkPublicRateLimit,
   checkSubscribeRateLimit,
+  clientIp,
   DEFAULT_RATE_LIMIT_TIERS,
 } from "../ratelimit";
 import { getProjectAttackModeStatus, recordSignupAndEvaluateAttackMode } from "../attack-mode";
 import { isBlockedDisposableEmail } from "../disposable";
+import {
+  isSuspiciousSignup,
+  isTimingTooFast,
+  parseStartedAt,
+  resolveAllowedTurnstileHostnames,
+  verifyTurnstileToken,
+} from "../turnstile";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import { renderMarkdown, renderText } from "../markdown";
@@ -945,9 +953,24 @@ async function subscribeV1(
     return json({ ok: false, error: code, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
-  const turnstileToken = str(parsed?.body?.turnstile_token, 2048);
+  const turnstileToken =
+    str(parsed?.body?.turnstile_token, 2048) || str(parsed?.body?.["cf-turnstile-response"], 2048);
+  let turnstileVerified = false;
+  if (turnstileToken) {
+    const projectHosts = await db.listHosts();
+    const allowedHostnames = resolveAllowedTurnstileHostnames(resolved, url, projectHosts);
+    const verification = await verifyTurnstileToken(
+      env,
+      db.projectId,
+      turnstileToken,
+      allowedHostnames,
+      clientIp(request),
+    );
+    turnstileVerified = verification.ok;
+  }
+
   const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
-    hasTurnstileToken: Boolean(turnstileToken),
+    hasTurnstileToken: turnstileVerified,
     config: resolved.config,
   });
   if (!rl.allowed) {
@@ -1041,10 +1064,19 @@ async function subscribeV1(
     consentSource,
   );
 
-  // Honeypot: fake success without DB write or mail
+  // Honeypot: fake success without DB write or mail (17.3, S2)
   if (typeof body.hp === "string" && body.hp.trim().length > 0) {
     const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
-    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: fakeNext });
+    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "honeypot" });
+    if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
+    return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+  }
+
+  // Timing check: fake success when web form submitted faster than min_submit_ms (17.3, S2)
+  const startedAt = parseStartedAt(body.started_at);
+  if (isTimingTooFast(startedAt, resolved.config)) {
+    const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
+    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "timing_rejected" });
     if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
     return json({ ok: true, next: fakeNext }, 200, corsHeaders);
   }
@@ -1054,9 +1086,24 @@ async function subscribeV1(
   const confirmRequired =
     baseConfirmRequired || (attackStatus.active && resolved.config.confirmation.attack_fallback);
 
-  // Turnstile enforcement when project mode is "always" or attack mode is active, and no token supplied
-  const turnstileRequired = resolved.config.turnstile?.mode === "always" || attackStatus.active;
-  if (turnstileRequired && !turnstileToken) {
+  // Turnstile enforcement (17.3, 17.4, S2):
+  // - mode "always" or active attack mode -> verified token required
+  // - mode "suspicious" -> verified token required when risk check flags the request or a bad token was supplied
+  const turnstileMode = resolved.config.turnstile?.mode ?? "off";
+  const suspicious =
+    turnstileMode === "suspicious" &&
+    isSuspiciousSignup({
+      consentSource,
+      startedAt,
+      ipProjectCount: rl.ipProjectCount,
+      ipProjectLimit: rl.ipProjectLimit,
+      attackStatus,
+      config: resolved.config,
+    });
+  const badTokenInSuspicious = turnstileMode === "suspicious" && Boolean(turnstileToken) && !turnstileVerified;
+  const turnstileRequired =
+    turnstileMode === "always" || attackStatus.active || suspicious || badTokenInSuspicious;
+  if (turnstileRequired && !turnstileVerified) {
     const params = new URLSearchParams({ email, from: consentSource });
     if (installId) params.set("install_id", installId);
     if (typeof body.channel === "string" && body.channel.trim()) params.set("channel", channel);
@@ -1456,12 +1503,14 @@ async function subscribeGet(
   db: ProjectScope,
   resolved: ResolvedProject,
 ): Promise<Response> {
-  const [ctx, categories, signupOpen] = await Promise.all([
+  const [ctx, categories, signupOpen, attackStatus] = await Promise.all([
     loadPageContext(env, url, db, resolved),
     db.listCategories(),
     isSignupOpen(env, resolved),
+    getProjectAttackModeStatus(env, db.projectId, resolved.config),
   ]);
   const topics = categories.filter((c) => c.type === "topic" && c.enabled === 1);
+  const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
   return pageResponse(
     subscribePage({
       ctx,
@@ -1475,6 +1524,11 @@ async function subscribeGet(
         installId: str(url.searchParams.get("install_id"), 64),
         source: str(url.searchParams.get("from"), 20) || "hosted_page",
       },
+      turnstile: {
+        mode: effectiveTurnstileMode,
+        siteKey: resolved.config.turnstile?.site_key ?? null,
+      },
+      startedAt: Date.now(),
     }),
   );
 }

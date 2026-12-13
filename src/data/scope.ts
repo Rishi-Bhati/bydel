@@ -713,6 +713,70 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
+    // --- Turnstile per-project secrets, hosts & token replay guard (17.3, S2) ---
+
+    async listHosts(): Promise<string[]> {
+      const rows = await all<{ host: string }>(
+        "SELECT host FROM project_hosts WHERE project_id = ? ORDER BY is_primary DESC, host ASC",
+        projectId,
+      );
+      return rows.map((r) => r.host);
+    },
+
+    async getTurnstileSecretEnc(): Promise<string | null> {
+      const row = await one<{ secret_key_enc: string | null }>(
+        "SELECT secret_key_enc FROM project_turnstile WHERE project_id = ?",
+        projectId,
+      );
+      return row?.secret_key_enc ?? null;
+    },
+
+    async setTurnstileSecretEnc(secretKeyEnc: string | null, at = now()): Promise<void> {
+      if (secretKeyEnc === null) {
+        await run("DELETE FROM project_turnstile WHERE project_id = ?", projectId);
+        return;
+      }
+      await run(
+        `INSERT INTO project_turnstile (project_id, secret_key_enc, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           secret_key_enc = excluded.secret_key_enc,
+           updated_at = excluded.updated_at`,
+        projectId,
+        secretKeyEnc,
+        at,
+      );
+    },
+
+    async hasUsedTurnstileToken(tokenHash: string, sinceSec: number): Promise<boolean> {
+      const row = await one<{ ok: number }>(
+        "SELECT 1 AS ok FROM turnstile_used_tokens WHERE project_id = ? AND token_hash = ? AND used_at >= ?",
+        projectId,
+        tokenHash,
+        sinceSec,
+      );
+      return row?.ok === 1;
+    },
+
+    async recordUsedTurnstileToken(tokenHash: string, usedAtSec: number): Promise<boolean> {
+      const res = await run(
+        `INSERT OR IGNORE INTO turnstile_used_tokens (project_id, token_hash, used_at)
+         VALUES (?, ?, ?)`,
+        projectId,
+        tokenHash,
+        usedAtSec,
+      );
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    async cleanupUsedTurnstileTokens(olderThanSec: number): Promise<void> {
+      await run(
+        "DELETE FROM turnstile_used_tokens WHERE project_id = ? AND used_at < ?",
+        projectId,
+        olderThanSec,
+      );
+    },
+
     // --- Attack mode state & signup rate windows (17.3, S3) ---------------
 
     getAttackState(): Promise<ProjectAttackStateRow | null> {

@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { DEFAULT_PROJECT_CONFIG, validateProjectConfig, type ProjectConfig } from "../src/config";
 import { scope } from "../src/data";
+import { encryptString } from "../src/delivery/secrets";
 import {
   DEFAULT_ATTACK_MODE_CONFIG,
   evaluateProjectAttackMode,
@@ -12,6 +13,7 @@ import {
 } from "../src/attack-mode";
 import { checkSubscribeRateLimit } from "../src/ratelimit";
 import { DEFAULT_DISPOSABLE_DOMAINS, domainCandidates, normalizeDomain } from "../src/disposable";
+import { resetTurnstileTransport, setTurnstileTransport, TURNSTILE_TEST_KEYS } from "../src/turnstile";
 import { createClashContext, jsonPost, jsonPut } from "./clash-helpers";
 import { seedClashProjects, setupTestDb } from "./helpers";
 
@@ -38,8 +40,14 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
       env.DB.prepare("DELETE FROM rate_limits"),
       env.DB.prepare("DELETE FROM project_attack_state"),
       env.DB.prepare("DELETE FROM signup_rate_windows"),
+      env.DB.prepare("DELETE FROM project_turnstile"),
+      env.DB.prepare("DELETE FROM turnstile_used_tokens"),
       env.DB.prepare("DELETE FROM instance_defaults WHERE key = 'block_disposable_domains'"),
     ]);
+  });
+
+  afterEach(() => {
+    resetTurnstileTransport();
   });
 
   // -------------------------------------------------------------------------
@@ -136,19 +144,26 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
     expect(noTokenBlocked.status).toBe(429);
 
     // With-token requests from a different IP get the higher tier (6 allowed, 7th blocked)
+    await scope(env, clash.projectA).setTurnstileSecretEnc(
+      await encryptString(env, TURNSTILE_TEST_KEYS.secretPass),
+    );
+    setTurnstileTransport(async (req) => ({
+      success: req.secret === TURNSTILE_TEST_KEYS.secretPass,
+      hostname: "bydel.example.com",
+    }));
     const tokenIp = "10.10.1.2";
     for (let i = 0; i < 6; i++) {
       const r = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/subscribe`, {
         method: "POST",
         headers: ipHeaders(tokenIp, { "content-type": "application/json" }),
-        body: JSON.stringify({ email: `withtok-${i}@example.com`, turnstile_token: "tok-valid" }),
+        body: JSON.stringify({ email: `withtok-${i}@example.com`, turnstile_token: `tok-valid-${i}` }),
       });
       expect(r.status).toBe(200);
     }
     const tokenBlocked = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/subscribe`, {
       method: "POST",
       headers: ipHeaders(tokenIp, { "content-type": "application/json" }),
-      body: JSON.stringify({ email: "withtok-6@example.com", turnstile_token: "tok-valid" }),
+      body: JSON.stringify({ email: "withtok-6@example.com", turnstile_token: "tok-valid-6" }),
     });
     expect(tokenBlocked.status).toBe(429);
 
@@ -280,11 +295,18 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
     expect(adminABody.attack_mode.reason).toContain("signup_spike");
     expect(adminABody.attack_mode.triggeredAt).toBeTruthy();
 
-    // Signup WITH a Turnstile token during attack mode succeeds, and attack_fallback forces double opt-in ("check_email")
+    // Signup WITH a verified Turnstile token during attack mode succeeds, and attack_fallback forces double opt-in ("check_email")
+    await scope(env, ctx.fixture.projectA).setTurnstileSecretEnc(
+      await encryptString(env, TURNSTILE_TEST_KEYS.secretPass),
+    );
+    setTurnstileTransport(async (req) => ({
+      success: req.secret === TURNSTILE_TEST_KEYS.secretPass,
+      hostname: "example.com",
+    }));
     const verifiedRes = await ctx.fetchA(
       "/v1/subscribe",
       jsonPost(
-        { email: "verified-during-attack@example.com", platform: "linux", turnstile_token: "tok-ok" },
+        { email: "verified-during-attack@example.com", platform: "linux", turnstile_token: "tok-ok-attack" },
         { "cf-connecting-ip": "10.20.1.2" },
       ),
     );

@@ -60,6 +60,22 @@ export async function createProject(
     .run();
 }
 
+export async function updateProjectConfig(
+  env: Env,
+  projectId: string,
+  configJson: string,
+  at = now(),
+): Promise<boolean> {
+  const res = await env.DB.prepare("UPDATE projects SET config = ?, updated_at = ? WHERE id = ?")
+    .bind(configJson, at, projectId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function cleanupAllTurnstileUsedTokens(env: Env, olderThanSec: number): Promise<void> {
+  await env.DB.prepare("DELETE FROM turnstile_used_tokens WHERE used_at < ?").bind(olderThanSec).run();
+}
+
 export async function addProjectHost(
   env: Env,
   host: string,
