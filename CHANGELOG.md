@@ -9,3 +9,10 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 - Repository set up from a working single-project newsletter engine (signup, confirm, unsubscribe and manage
   pages, admin, campaigns, outbox transport). Not ready to deploy; see `docs/HANDOFF.md`.
+- Every new instance starts with the admin password `bydel`; the first sign-in must set a new one before
+  anything else works. `npm run reset-password:remote` goes back to the default.
+- Change password button in the admin.
+
+### Removed
+
+- The `ADMIN_PASSWORD_HASH` secret and the `hash-password` script.
