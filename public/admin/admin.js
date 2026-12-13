@@ -746,15 +746,15 @@ function renderOutbox(canvas) {
     ["Type", false, (m) => typeBadge(purposeType(m.purpose))],
     ["Purpose", false, (m) => el("span", { class: "cell-mono" }, purposeLabel(m.purpose))],
     ["Time", true, (m) => fmtWhen(m.created_at)],
-  ], d.rows, { activeId: state.activeOutboxId, onRowClick: (m, tr) => openOutboxMessage(m.id, tr), caption: "Captured messages" }), { node: "live" }));
+  ], d.rows, { activeId: state.activeOutboxId, onRowClick: (m, tr) => openOutboxMessage(m, tr), caption: "Captured messages" }), { node: "live" }));
 }
 
-async function openOutboxMessage(id, rowEl) {
+async function openOutboxMessage(row, rowEl) {
   clearActiveRows();
   if (rowEl) rowEl.classList.add("is-active");
-  state.activeOutboxId = id;
+  state.activeOutboxId = row.id;
   try {
-    const mail = await api(`/outbox/${id}`);
+    const mail = { purpose: row.purpose, ...(await api(`/outbox/${row.id}`)) };
     openDrawer(mail.subject, [
       kvList([["To", mail.to_address], ["Type", typeBadge(purposeType(mail.purpose))], ["Purpose", purposeLabel(mail.purpose)], ["Time", fmtDateTime(mail.created_at)]]),
       el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "HTML"), el("iframe", { class: "preview-frame", title: "Message preview", sandbox: "allow-same-origin", srcdoc: mail.html || "" })),
