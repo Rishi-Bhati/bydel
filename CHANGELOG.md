@@ -16,6 +16,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   streams, batch sends, webhooks with basic auth), each with sender checks and status lookups.
 - SMTP delivery adapter (ports 587 with STARTTLS and 465 with TLS, over Workers TCP sockets): MIME
   multipart messages, connection reuse for batches, and private-host and port-25 guards.
+- Amazon SES delivery adapter: SigV4 signing with no dependencies, SES v2 sends with headers and tags, and
+  bounce and complaint events through SNS with signature checks.
 
 ### Removed
 
