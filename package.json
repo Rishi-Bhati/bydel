@@ -2,7 +2,7 @@
   "name": "bydel",
   "version": "0.0.0",
   "private": true,
-  "description": "Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.",
+  "description": "Self-hosted, multi-project email engine for Cloudflare Workers and D1.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {

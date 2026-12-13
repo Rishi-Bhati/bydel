@@ -1,6 +1,7 @@
 # Bydel
 
-Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.
+Self-hosted, multi-project email engine for Cloudflare Workers and D1: subscribers, consent, and every
+kind of email your projects send.
 
 > **Status: pre-alpha, not ready to deploy.** The code here is a working single-project newsletter engine that
 > is being turned into Bydel. The docs index is [`docs/README.md`](docs/README.md) and the current state
@@ -8,12 +9,14 @@ Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.
 
 ## What it will do
 
-- Collect newsletter signups for many projects from one deployment: a hosted signup page, a drop-in website
+- Collect signups for many projects from one deployment: a hosted signup page, a drop-in website
   form, and client libraries for apps. Each project's subscribers, consent and settings stay separate.
 - Confirmation emails (double opt-in) on or off, per instance, project or signup source.
 - Stable and beta channels, topics subscribers can turn off, and per-platform build facts for apps.
-- Write and send newsletters from an admin dashboard, with per-project senders, categories, layouts and
-  templates.
+- Send any category of email, named as you like: updates, promotions, marketing, important notices, misc,
+  release notes, and (later) one-to-one transactional email. Each category picks a type that sets its rules
+  (can people turn it off, does it need an unsubscribe link).
+- Write and send from an admin dashboard, with per-project senders, categories, layouts and templates.
 - Deliver through a connection of your choice: [Unsent](https://github.com/Rishi-Bhati/unsent) (recommended:
   provider failover, per-provider limits, a delivery queue), Resend, Postmark, Amazon SES or SMTP.
 - Runs in your own Cloudflare account. No telemetry, nothing calls home.
