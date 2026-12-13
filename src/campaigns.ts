@@ -1,9 +1,9 @@
 import type { Env } from "./env";
 import { now, siteOrigin } from "./env";
-import { all, one, run, type CampaignRow, type SubscriberRow } from "./db";
+import { DEFAULT_PROJECT_ID, scope, type CampaignRow } from "./data";
 import { linkToken } from "./tokens";
 import { renderEmail } from "./template";
-import { sendMessages, sentToday, type Message } from "./mail";
+import { mailMode, sendMessages, sentToday, type Message } from "./mail";
 import { mailConfig } from "./settings";
 
 const BATCH_MAX = 40;
@@ -12,65 +12,23 @@ export async function estimate(
   env: Env,
   audience: CampaignRow["audience"],
   platform: string | null,
+  projectId = DEFAULT_PROJECT_ID,
 ): Promise<number> {
-  const where = ["s.status = 'subscribed'"];
-  const args: unknown[] = [];
-  if (audience === "beta") {
-    where.push("s.channel = 'beta'");
-  } else if (audience === "stable") {
-    where.push("s.channel = 'stable'");
-  }
-  if (platform) {
-    where.push("EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.subscriber_id = s.id AND p.platform = ?)");
-    args.push(platform);
-  }
-  const row = await one<{ n: number }>(
-    env.DB,
-    `SELECT COUNT(*) AS n FROM subscribers s WHERE ${where.join(" AND ")}`,
-    ...args,
-  );
-  return row?.n ?? 0;
+  return scope(env, projectId).estimateAudience(audience, platform);
 }
 
-export async function queueCampaign(env: Env, campaignId: string): Promise<{ total: number }> {
-  const campaign = await one<CampaignRow>(env.DB, "SELECT * FROM campaigns WHERE id = ?", campaignId);
+export async function queueCampaign(
+  env: Env,
+  campaignId: string,
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<{ total: number }> {
+  const db = scope(env, projectId);
+  const campaign = await db.getCampaign(campaignId);
   if (!campaign) throw new Error("campaign_not_found");
   if (campaign.status !== "draft" && campaign.status !== "cancelled") throw new Error("already_queued");
 
-  const where = ["s.status = 'subscribed'"];
-  const args: unknown[] = [];
-  if (campaign.audience === "beta") where.push("s.channel = 'beta'");
-  if (campaign.audience === "stable") where.push("s.channel = 'stable'");
-  if (campaign.platform) {
-    where.push("EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.subscriber_id = s.id AND p.platform = ?)");
-    args.push(campaign.platform);
-  }
-
-  const recipients = await all<{ id: string; email: string }>(
-    env.DB,
-    `SELECT s.id, s.email FROM subscribers s WHERE ${where.join(" AND ")} ORDER BY s.created_at ASC`,
-    ...args,
-  );
-
-  const stmt = env.DB.prepare(
-    `INSERT OR IGNORE INTO campaign_recipients (campaign_id, subscriber_id, email, status)
-     VALUES (?, ?, ?, 'queued')`,
-  );
-  for (let i = 0; i < recipients.length; i += 50) {
-    const chunk = recipients.slice(i, i + 50);
-    await env.DB.batch(chunk.map((r) => stmt.bind(campaignId, r.id, r.email)));
-  }
-
-  await run(
-    env.DB,
-    `UPDATE campaigns SET status = 'queued', queued_at = ?, total = ?, sent_count = 0,
-       failed_count = 0, sent_at = NULL, updated_at = ? WHERE id = ?`,
-    now(),
-    recipients.length,
-    now(),
-    campaignId,
-  );
-  return { total: recipients.length };
+  const total = await db.queueCampaignRecipients(campaignId, campaign.audience, campaign.platform, now());
+  return { total };
 }
 
 export interface BatchOutcome {
@@ -84,8 +42,14 @@ export interface BatchOutcome {
   cappedByDailyLimit: boolean;
 }
 
-export async function sendBatch(env: Env, campaignId: string, requested?: number): Promise<BatchOutcome> {
-  const campaign = await one<CampaignRow>(env.DB, "SELECT * FROM campaigns WHERE id = ?", campaignId);
+export async function sendBatch(
+  env: Env,
+  campaignId: string,
+  requested?: number,
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<BatchOutcome> {
+  const db = scope(env, projectId);
+  const campaign = await db.getCampaign(campaignId);
   if (!campaign) throw new Error("campaign_not_found");
   if (campaign.status !== "queued" && campaign.status !== "sending") throw new Error("not_sendable");
 
@@ -108,22 +72,10 @@ export async function sendBatch(env: Env, campaignId: string, requested?: number
     };
   }
 
-  const pending = await all<{ subscriber_id: string; email: string }>(
-    env.DB,
-    `SELECT subscriber_id, email FROM campaign_recipients
-     WHERE campaign_id = ? AND status = 'queued' ORDER BY rowid LIMIT ?`,
-    campaignId,
-    size,
-  );
+  const pending = await db.getPendingRecipients(campaignId, size);
 
   if (!pending.length) {
-    await run(
-      env.DB,
-      "UPDATE campaigns SET status = 'sent', sent_at = ?, updated_at = ? WHERE id = ?",
-      now(),
-      now(),
-      campaignId,
-    );
+    await db.setCampaignStatus(campaignId, "sent", now());
     return {
       campaignId,
       attempted: 0,
@@ -143,7 +95,7 @@ export async function sendBatch(env: Env, campaignId: string, requested?: number
   const skipped: string[] = [];
 
   for (const row of pending) {
-    const sub = await one<SubscriberRow>(env.DB, "SELECT * FROM subscribers WHERE id = ?", row.subscriber_id);
+    const sub = await db.subscriberById(row.subscriber_id);
     // Unsubscribes and bounces are honored right before sending, not only at queue time.
     if (!sub || sub.status !== "subscribed") {
       skipped.push(row.subscriber_id);
@@ -173,75 +125,56 @@ export async function sendBatch(env: Env, campaignId: string, requested?: number
   }
 
   if (skipped.length) {
-    const stmt = env.DB.prepare(
-      `UPDATE campaign_recipients SET status = 'skipped', error = 'not_subscribed', sent_at = ?
-       WHERE campaign_id = ? AND subscriber_id = ?`,
-    );
-    for (let i = 0; i < skipped.length; i += 50) {
-      await env.DB.batch(
-        skipped.slice(i, i + 50).map((id) => stmt.bind(now(), campaignId, id)),
-      );
-    }
+    await db.markRecipientsSkipped(campaignId, skipped);
   }
 
   let sent = 0;
   let failed = 0;
   if (messages.length) {
-    await run(env.DB, "UPDATE campaigns SET status = 'sending', updated_at = ? WHERE id = ?", now(), campaignId);
-    const result = await sendMessages(env, messages, `campaign:${campaignId}`);
+    await db.setCampaignStatus(campaignId, "sending", now());
+    const result = await sendMessages(env, messages, campaign.category_id, projectId);
 
     const okIds = new Map(result.ok.map((r) => [r.to, r.providerId]));
     const errors = new Map(result.failed.map((r) => [r.to, r.error]));
-
-    const markSent = env.DB.prepare(
-      `UPDATE campaign_recipients SET status = 'sent', provider_id = ?, error = NULL,
-         attempts = attempts + 1, sent_at = ? WHERE campaign_id = ? AND subscriber_id = ?
-         AND status = 'queued'`,
-    );
-    const markFailed = env.DB.prepare(
-      `UPDATE campaign_recipients SET status = CASE WHEN attempts >= 4 THEN 'failed' ELSE 'queued' END,
-         error = ?, attempts = attempts + 1 WHERE campaign_id = ? AND subscriber_id = ?
-         AND status = 'queued'`,
-    );
+    const connectionId = mailMode(env) === "resend" ? "resend" : "outbox-default";
 
     for (const row of pending) {
-      // Rows skipped above have no message; leave their counters alone.
       if (!messages.some((m) => m.to === row.email)) continue;
       const providerId = okIds.get(row.email);
       if (providerId) {
         sent += 1;
-        await markSent.bind(providerId, now(), campaignId, row.subscriber_id).run();
+        await db.recordRecipientSendOutcome({
+          campaignId,
+          categoryId: campaign.category_id,
+          subscriberId: row.subscriber_id,
+          existingMessageId: row.message_id,
+          providerId,
+          connectionId,
+          senderId: "default",
+          at: now(),
+        });
       } else {
         failed += 1;
-        await markFailed.bind(errors.get(row.email) ?? "send failed", campaignId, row.subscriber_id).run();
+        await db.recordRecipientSendOutcome({
+          campaignId,
+          categoryId: campaign.category_id,
+          subscriberId: row.subscriber_id,
+          existingMessageId: row.message_id,
+          error: errors.get(row.email) ?? "send failed",
+          connectionId,
+          senderId: "default",
+          at: now(),
+        });
       }
     }
   }
 
-  const counts = await one<{ sent: number; failed: number; left: number }>(
-    env.DB,
-    `SELECT
-       SUM(CASE WHEN status IN ('sent','skipped') THEN 1 ELSE 0 END) AS sent,
-       SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-       SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS left
-     FROM campaign_recipients WHERE campaign_id = ?`,
-    campaignId,
-  );
-
-  const left = counts?.left ?? 0;
-  const status: CampaignRow["status"] = left > 0 ? "sending" : "sent";
-  await run(
-    env.DB,
-    `UPDATE campaigns SET sent_count = ?, failed_count = ?, status = ?,
-       sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END, updated_at = ? WHERE id = ?`,
-    counts?.sent ?? sent,
-    counts?.failed ?? failed,
-    status,
-    status,
-    now(),
-    now(),
-    campaignId,
-  );
+  const counts = await db.getCampaignRecipientCounts(campaignId);
+  const status: CampaignRow["status"] = counts.left > 0 ? "sending" : "sent";
+  await db.setCampaignStatus(campaignId, status, now(), {
+    sent: counts.sent || sent,
+    failed: counts.failed || failed,
+  });
 
   return {
     campaignId,
@@ -249,7 +182,7 @@ export async function sendBatch(env: Env, campaignId: string, requested?: number
     sent,
     failed,
     skipped: skipped.length,
-    remaining: left,
+    remaining: counts.left,
     status,
     cappedByDailyLimit: room <= BATCH_MAX,
   };

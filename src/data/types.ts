@@ -2,8 +2,60 @@ export type SubscriberStatus = "pending" | "subscribed" | "unsubscribed" | "boun
 export type Channel = "stable" | "beta";
 export type Source = "website" | "linux" | "windows" | "android" | "unknown";
 export type BuildChannel = "stable" | "beta" | "website" | "unknown";
+export type ConsentMethod = "double_opt_in" | "single_opt_in" | "imported" | "admin";
+export type ProjectStatus = "active" | "paused" | "archived";
+export type CategoryType = "system" | "topic" | "important" | "transactional";
+export type Priority = "immediate" | "normal" | "bulk";
+
+export interface InstanceRow {
+  id: string;
+  name: string;
+  public_url: string;
+  setup_done_at: string | null;
+  schema_version: number;
+}
+
+export interface ProjectRow {
+  id: string;
+  name: string;
+  status: ProjectStatus;
+  config: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SenderRow {
+  project_id: string;
+  id: string;
+  label: string;
+  from_name: string;
+  from_address: string;
+  reply_to: string | null;
+  connection_id: string | null;
+  route: string | null;
+  check_status: "unchecked" | "ok" | "rejected";
+  check_detail: string | null;
+  checked_at: string | null;
+}
+
+export interface CategoryRow {
+  project_id: string;
+  id: string;
+  type: CategoryType;
+  label: string;
+  description: string;
+  enabled: number;
+  sender_id: string | null;
+  reply_to: string | null;
+  layout_id: string | null;
+  default_audience: string | null;
+  daily_share: number | null;
+  priority: Priority;
+  builtin: number;
+}
 
 export interface SubscriberRow {
+  project_id: string;
   id: string;
   email: string;
   name: string | null;
@@ -16,13 +68,20 @@ export interface SubscriberRow {
   confirm_expires_at: string | null;
   confirmed_at: string | null;
   unsubscribed_at: string | null;
+  consent_method: ConsentMethod;
+  consent_source: string;
+  consent_at: string | null;
+  consent_text_version: string | null;
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface CampaignRow {
+  project_id: string;
   id: string;
+  category_id: string;
+  layout_id: string | null;
   subject: string;
   preview: string;
   body_md: string;
@@ -38,25 +97,19 @@ export interface CampaignRow {
   updated_at: string;
 }
 
-export const one = async <T>(db: D1Database, sql: string, ...args: unknown[]): Promise<T | null> =>
-  (await db.prepare(sql).bind(...args).first<T>()) ?? null;
-
-export const all = async <T>(db: D1Database, sql: string, ...args: unknown[]): Promise<T[]> => {
-  const res = await db.prepare(sql).bind(...args).all<T>();
-  return (res.results ?? []) as T[];
-};
-
-export const run = (db: D1Database, sql: string, ...args: unknown[]): Promise<D1Result> =>
-  db.prepare(sql).bind(...args).run();
-
-export const batch = (db: D1Database, statements: D1PreparedStatement[]): Promise<D1Result[]> =>
-  db.batch(statements);
-
-export const subscriberByEmail = (db: D1Database, email: string) =>
-  one<SubscriberRow>(db, "SELECT * FROM subscribers WHERE email = ?", email);
-
-export const subscriberById = (db: D1Database, id: string) =>
-  one<SubscriberRow>(db, "SELECT * FROM subscribers WHERE id = ?", id);
+export interface OutboxRow {
+  id: string;
+  project_id: string;
+  category_id: string;
+  to_address: string;
+  from_address: string;
+  reply_to: string | null;
+  subject: string;
+  headers: string;
+  html: string;
+  text: string;
+  created_at: string;
+}
 
 /** Derive the build channel from a version string when the client did not send one. */
 export function buildChannelFromVersion(version: string, fallback: BuildChannel = "unknown"): BuildChannel {

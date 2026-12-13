@@ -1,12 +1,16 @@
 import type { Env } from "./env";
-import { html, json } from "./http";
+import { checkHealth } from "./data";
+import { fail, html, json } from "./http";
+import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
 import { handlePublic } from "./routes/public";
 import { handleWebhook } from "./routes/webhook";
 import { runCron } from "./cron";
 
+const APP_VERSION = "0.0.0";
+
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -19,21 +23,39 @@ export default {
       return handleAdmin(request, env, url);
     }
 
-    if (path.startsWith("/api/newsletter/")) {
-      return handlePublic(request, env, url);
-    }
-
     if (path.startsWith("/api/webhooks/resend")) {
       return handleWebhook(request, env);
     }
 
-    if (path.startsWith("/subscribe/")) {
-      return handlePublic(request, env, url);
+    if (path === "/health") {
+      const health = await checkHealth(env);
+      return json({
+        ok: health.ok,
+        env: env.ENVIRONMENT ?? "dev",
+        version: APP_VERSION,
+        schema_version: health.instance?.schema_version ?? 0,
+      });
     }
 
-    if (path === "/health") {
-      const row = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
-      return json({ ok: row?.ok === 1, env: env.ENVIRONMENT ?? "dev" });
+    // Project-prefixed public routes: /p/<slug>/... (resolved once in the router, rule 5.4).
+    if (path === "/p" || path.startsWith("/p/")) {
+      const resolved = await resolveProject(env, url);
+      if (!resolved.ok) return fail(resolved.error, resolved.status);
+      return handlePublic(request, env, url, resolved);
+    }
+
+    // Legacy unprefixed public routes (host-mapped first, falling back to 'default' project).
+    if (path.startsWith("/api/newsletter/") || path.startsWith("/subscribe/")) {
+      const resolved = await resolveProject(env, url, { fallbackToDefault: true });
+      if (!resolved.ok) return fail(resolved.error, resolved.status);
+      return handlePublic(request, env, url, resolved);
+    }
+
+    // Host-mapped custom domains serving /v1/* or /subscribe/*.
+    if (path.startsWith("/v1/")) {
+      const resolved = await resolveProject(env, url);
+      if (!resolved.ok) return fail(resolved.error, resolved.status);
+      return handlePublic(request, env, url, resolved);
     }
 
     // Static assets are served before the Worker; anything left is a 404.

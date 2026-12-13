@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { cleanupRateLimits, recordRateLimitHit } from "./data";
 
 const enc = new TextEncoder();
 
@@ -32,28 +33,12 @@ export async function allow(
   const nowMs = Date.now();
   const windowStart = Math.floor(nowMs / 1000 / windowSeconds) * windowSeconds;
   const bucket = await bucketId(env, clientIp(request), action, windowStart);
-  const db = env.DB;
-
-  await db
-    .prepare(
-      `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
-       ON CONFLICT(bucket) DO UPDATE SET count = count + 1`,
-    )
-    .bind(bucket, windowStart)
-    .run();
-
-  const row = await db
-    .prepare("SELECT count FROM rate_limits WHERE bucket = ?")
-    .bind(bucket)
-    .first<{ count: number }>();
+  const count = await recordRateLimitHit(env, bucket, windowStart);
 
   // Opportunistic cleanup keeps the table tiny without a separate job.
   if (Math.random() < 0.02) {
-    await db
-      .prepare("DELETE FROM rate_limits WHERE window_start < ?")
-      .bind(windowStart - 86_400)
-      .run();
+    await cleanupRateLimits(env, windowStart - 86_400);
   }
 
-  return (row?.count ?? 1) <= limit;
+  return count <= limit;
 }

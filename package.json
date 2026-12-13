@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit",
     "check:rules": "node scripts/check-repo-rules.mjs",
     "check": "npm run typecheck && npm run check:rules",
+    "test": "vitest run",
+    "seed:local": "node scripts/seed-dev.mjs",
     "migrate:local": "wrangler d1 migrations apply DB --local --persist-to \"${BYDEL_DATA_DIR:-.bydel-data}/wrangler\"",
     "migrate:remote": "wrangler d1 migrations apply DB --remote",
     "export:remote": "mkdir -p \"${BYDEL_DATA_DIR:-.bydel-data}/backups\" && wrangler d1 export DB --remote --output \"${BYDEL_DATA_DIR:-.bydel-data}/backups/bydel-$(date +%F).sql\"",
@@ -23,8 +25,10 @@
     "node": ">=20"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
     "@cloudflare/workers-types": "^5.20261205.1",
     "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
     "wrangler": "^4.171.1"
   }
 }
