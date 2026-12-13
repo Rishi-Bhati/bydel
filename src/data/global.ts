@@ -127,6 +127,105 @@ export async function cleanupRateLimits(env: Env, olderThanWindowStart: number):
   await env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?").bind(olderThanWindowStart).run();
 }
 
+export interface ConfirmationThrottleCheck {
+  allowed: boolean;
+  reason?: "project" | "instance";
+}
+
+/**
+ * Atomically check and consume rolling-window per-project and per-instance confirmation throttle
+ * buckets in `rate_limits` (design/17-security.md 17.2, 17.3).
+ */
+export async function consumeRollingThrottleBuckets(
+  env: Env,
+  input: {
+    projectBucket: string;
+    instanceBucket: string;
+    nowSec: number;
+    windowSeconds: number;
+    projectLimit: number;
+    instanceLimit: number;
+  },
+): Promise<ConfirmationThrottleCheck> {
+  const cutoff = input.nowSec - input.windowSeconds;
+  const { results } = await env.DB.prepare(
+    "SELECT bucket, window_start, count FROM rate_limits WHERE bucket IN (?, ?)",
+  )
+    .bind(input.projectBucket, input.instanceBucket)
+    .all<{ bucket: string; window_start: number; count: number }>();
+
+  const rows = new Map((results ?? []).map((r) => [r.bucket, r]));
+  const projRow = rows.get(input.projectBucket);
+  if (projRow && projRow.window_start > cutoff && projRow.count >= input.projectLimit) {
+    return { allowed: false, reason: "project" };
+  }
+  const instRow = rows.get(input.instanceBucket);
+  if (instRow && instRow.window_start > cutoff && instRow.count >= input.instanceLimit) {
+    return { allowed: false, reason: "instance" };
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
+     ON CONFLICT(bucket) DO UPDATE SET
+       count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
+       window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END`,
+  )
+    .bind(input.projectBucket, input.nowSec, cutoff, cutoff)
+    .run();
+
+  const updatedProj = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
+    .bind(input.projectBucket)
+    .first<{ count: number }>();
+  if ((updatedProj?.count ?? 1) > input.projectLimit) {
+    return { allowed: false, reason: "project" };
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
+     ON CONFLICT(bucket) DO UPDATE SET
+       count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
+       window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END`,
+  )
+    .bind(input.instanceBucket, input.nowSec, cutoff, cutoff)
+    .run();
+
+  const updatedInst = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
+    .bind(input.instanceBucket)
+    .first<{ count: number }>();
+  if ((updatedInst?.count ?? 1) > input.instanceLimit) {
+    await env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ? AND count = 1")
+      .bind(input.projectBucket)
+      .run();
+    return { allowed: false, reason: "instance" };
+  }
+
+  return { allowed: true };
+}
+
+/** Find projects that have expired pending subscribers awaiting clean-up (design/17-security.md 17.2). */
+export async function listProjectsWithExpiredPending(
+  env: Env,
+  nowIso = now(),
+  limit = 50,
+): Promise<string[]> {
+  const nowMs = Date.parse(nowIso);
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const cutoffNow = new Date(effectiveNowMs).toISOString();
+  const sevenDaysAgo = new Date(effectiveNowMs - 7 * 86_400_000).toISOString();
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT project_id FROM subscribers
+     WHERE status = 'pending'
+       AND (
+         (confirm_expires_at IS NOT NULL AND confirm_expires_at <= ?)
+         OR (confirm_expires_at IS NULL AND updated_at <= ?)
+       )
+     LIMIT ?`,
+  )
+    .bind(cutoffNow, sevenDaysAgo, limit)
+    .all<{ project_id: string }>();
+  return (results ?? []).map((r) => r.project_id);
+}
+
 export async function addSuppression(
   env: Env,
   email: string,

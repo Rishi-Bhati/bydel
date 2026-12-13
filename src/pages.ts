@@ -456,7 +456,7 @@ export function resendPage(opts: {
 <p>${
       expired
         ? "Confirmation links work for 7 days. You can send yourself a fresh one."
-        : "The link may be incomplete or has already been used. You can request a fresh confirmation link."
+        : "The link may be incomplete, expired, or has already been used. You can request a fresh confirmation link."
     }</p>
 <p class="muted">The new link goes to the address this message was sent to.</p>${form}`,
   });

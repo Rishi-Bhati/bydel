@@ -262,7 +262,8 @@ export const LIMITS = {
 
 export function normalizeEmail(raw: unknown): string | null {
   const value = String(raw ?? "").trim().toLowerCase();
-  if (!value || value.length > LIMITS.email) return null;
+  // eslint-disable-next-line no-control-regex
+  if (!value || value.length > LIMITS.email || /[\u0000-\u001f\u007f]/.test(value)) return null;
   const parts = value.split("@");
   if (parts.length !== 2) return null;
   const [local, domain] = parts as [string, string];
