@@ -287,4 +287,5 @@ export const sesAdapter: Adapter = {
   parseWebhook,
 };
 
+export { confirmSnsSubscription, snsConfirmationUrl, SNS_CONFIRM_PREFIX } from "./webhook";
 export default sesAdapter;

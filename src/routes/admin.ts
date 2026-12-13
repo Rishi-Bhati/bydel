@@ -30,6 +30,16 @@ import { renderEmail } from "../template";
 import { sendMessage, sentToday } from "../mail";
 import { estimate, queueCampaign, sendBatch } from "../campaigns";
 import { mailConfig } from "../settings";
+import {
+  createValidatedConnection,
+  getMaskedConnection,
+  listMaskedConnections,
+  removeConnection,
+  resolveConnectionRow,
+  testSavedConnection,
+  updateValidatedConnection,
+} from "../delivery";
+import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
 
 const SUB_STATUSES: SubscriberStatus[] = [
   "pending",
@@ -111,6 +121,30 @@ export async function handleAdmin(
   // --- settings ---------------------------------------------------------
   if (rest === "/settings" && method === "GET") return settings(env);
   if (rest === "/settings" && method === "PUT") return saveSettings(request, env);
+
+  // --- connections (masked; secrets never returned) ---------------------
+  if (rest === "/connections" && method === "GET") {
+    return json({ ok: true, rows: await listMaskedConnections(env) });
+  }
+  if (rest === "/connections" && method === "POST") return createConnectionRoute(request, env);
+  const connMatch = /^\/connections\/([a-zA-Z0-9_-]{1,64})(\/test)?$/.exec(rest);
+  if (connMatch) {
+    const connId = connMatch[1]!;
+    const action = connMatch[2] ?? "";
+    if (action === "" && method === "GET") {
+      const conn = await getMaskedConnection(env, connId);
+      return conn ? json({ ok: true, connection: conn }) : fail("not_found", 404);
+    }
+    if (action === "" && method === "PATCH") return updateConnectionRoute(request, env, connId);
+    if (action === "" && method === "DELETE") {
+      const deleted = await removeConnection(env, connId);
+      return deleted ? ok({ id: connId, deleted: true }) : fail("not_found", 404);
+    }
+    if (action === "/test" && method === "POST") {
+      const check = await testSavedConnection(env, connId);
+      return json({ ok: check.ok, check }, check.code === "not_found" ? 404 : 200);
+    }
+  }
 
   return fail("not_found", 404);
 }
@@ -530,7 +564,8 @@ async function cancel(db: ProjectScope, id: string): Promise<Response> {
 
 async function outbox(env: Env, db: ProjectScope): Promise<Response> {
   const rows = await db.listOutbox(50);
-  return json({ ok: true, rows, transport: env.MAIL_MODE ?? "outbox" });
+  const activeConn = await resolveConnectionRow(env, {});
+  return json({ ok: true, rows, transport: activeConn.adapter });
 }
 
 async function readOutboxMail(db: ProjectScope, id: string): Promise<Response> {
@@ -590,4 +625,75 @@ async function saveSettings(request: Request, env: Env): Promise<Response> {
   if (!entries.length) return fail("nothing_to_update");
   await writeLegacySettings(env, entries);
   return settings(env);
+}
+
+// --- connections ---------------------------------------------------------
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+async function createConnectionRoute(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const id = str(body.id, 64);
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return fail("invalid_connection_id", 400);
+  const adapter = str(body.adapter, 32);
+  const label = str(body.label, 120) || id;
+
+  const res = await createValidatedConnection(env, {
+    id,
+    adapter,
+    label,
+    settings: asRecord(body.settings) as ConnectionSettings,
+    secrets: asRecord(body.secrets) as ConnectionSecrets,
+    webhookSecret: typeof body.webhook_secret === "string" ? body.webhook_secret : null,
+    maxPerMinute: body.max_per_minute !== undefined ? int(body.max_per_minute, 60) : 60,
+    dailyCap: body.daily_cap === null || body.daily_cap === undefined ? null : int(body.daily_cap, 0),
+    queueHighWater:
+      body.queue_high_water === null || body.queue_high_water === undefined
+        ? null
+        : int(body.queue_high_water, 0),
+    isDefault: Boolean(body.is_default),
+  });
+  if (!res.ok) return fail("validation_failed", 400, { problems: res.problems });
+  return json({ ok: true, connection: res.connection }, 201);
+}
+
+async function updateConnectionRoute(request: Request, env: Env, id: string): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const res = await updateValidatedConnection(env, id, {
+    label: body.label !== undefined ? str(body.label, 120) : undefined,
+    settings: body.settings !== undefined ? (asRecord(body.settings) as ConnectionSettings) : undefined,
+    secrets: body.secrets !== undefined ? (asRecord(body.secrets) as ConnectionSecrets) : undefined,
+    webhookSecret:
+      body.webhook_secret !== undefined
+        ? typeof body.webhook_secret === "string"
+          ? body.webhook_secret
+          : null
+        : undefined,
+    maxPerMinute: body.max_per_minute !== undefined ? int(body.max_per_minute, 60) : undefined,
+    dailyCap:
+      body.daily_cap !== undefined
+        ? body.daily_cap === null
+          ? null
+          : int(body.daily_cap, 0)
+        : undefined,
+    queueHighWater:
+      body.queue_high_water !== undefined
+        ? body.queue_high_water === null
+          ? null
+          : int(body.queue_high_water, 0)
+        : undefined,
+    isDefault: body.is_default !== undefined ? Boolean(body.is_default) : undefined,
+  });
+  if (!res.ok) {
+    return fail(res.notFound ? "not_found" : "validation_failed", res.notFound ? 404 : 400, {
+      problems: res.problems,
+    });
+  }
+  return json({ ok: true, connection: res.connection });
 }

@@ -23,8 +23,13 @@ export default {
       return handleAdmin(request, env, url);
     }
 
-    if (path.startsWith("/api/webhooks/resend")) {
-      return handleWebhook(request, env);
+    if (path === "/api/webhooks/resend") {
+      return handleWebhook(request, env, "resend");
+    }
+
+    const webhookMatch = /^\/api\/webhooks\/([a-zA-Z0-9_-]{1,64})$/.exec(path);
+    if (webhookMatch) {
+      return handleWebhook(request, env, webhookMatch[1]!);
     }
 
     if (path === "/health") {

@@ -1,20 +1,117 @@
 import type { Env } from "./env";
-import { listPendingCampaignsAcrossProjects } from "./data";
-import { sendBatch } from "./campaigns";
+import {
+  listPendingCampaignsPrioritized,
+  type PendingCampaignItem,
+  type Priority,
+} from "./data";
+import {
+  pollPendingStatuses,
+  recoverStaleSending,
+  resolveDeliveryTarget,
+  sendCampaignBatch,
+  type CampaignBatchOutcome,
+  type PipelineOptions,
+} from "./delivery";
 
 /**
- * Every five minutes: advance queued campaigns by one batch.
- * Bounded so a cron run never approaches the Worker CPU or provider limits.
+ * Interleave campaigns round-robin by project within each priority tier (`immediate` -> `normal` -> `bulk`).
+ * Ensures no single project starves another and `normal` always runs before `bulk` (design section 9.5).
  */
-export async function runCron(env: Env): Promise<void> {
-  const campaigns = await listPendingCampaignsAcrossProjects(env, 3);
+export function orderCampaignsRoundRobin(items: PendingCampaignItem[]): PendingCampaignItem[] {
+  const tiers: Priority[] = ["immediate", "normal", "bulk"];
+  const ordered: PendingCampaignItem[] = [];
 
-  for (const campaign of campaigns) {
-    try {
-      const outcome = await sendBatch(env, campaign.id, undefined, campaign.project_id);
-      if (outcome.cappedByDailyLimit && outcome.attempted === 0) break;
-    } catch (error) {
-      console.error("cron: campaign batch failed", campaign.project_id, campaign.id, error);
+  for (const tier of tiers) {
+    const tierItems = items.filter((i) => i.priority === tier);
+    if (!tierItems.length) continue;
+
+    const byProject = new Map<string, PendingCampaignItem[]>();
+    const projectOrder: string[] = [];
+    for (const item of tierItems) {
+      let queue = byProject.get(item.project_id);
+      if (!queue) {
+        queue = [];
+        byProject.set(item.project_id, queue);
+        projectOrder.push(item.project_id);
+      }
+      queue.push(item);
+    }
+
+    let remaining = tierItems.length;
+    while (remaining > 0) {
+      for (const pid of projectOrder) {
+        const queue = byProject.get(pid);
+        if (queue && queue.length > 0) {
+          ordered.push(queue.shift()!);
+          remaining -= 1;
+        }
+      }
     }
   }
+
+  return ordered;
+}
+
+export interface CronRunResult {
+  recoveredUnknown: number;
+  outcomes: CampaignBatchOutcome[];
+  polled: number;
+  pollUpdated: number;
+}
+
+/**
+ * Cron worker tick:
+ * 1. Recover stale `sending` messages to `unknown` (7.6 guard).
+ * 2. Advance queued/sending campaigns round-robin across projects, `normal` before `bulk`,
+ *    respecting each connection's `max_per_minute`, `queue_high_water`, and daily caps.
+ * 3. Poll `status()` for recent `handed` messages on adapters with statusLookup and no webhooks (7.7).
+ */
+export async function runCron(
+  env: Env,
+  opts: PipelineOptions & { staleMs?: number; maxCampaigns?: number } = {},
+): Promise<CronRunResult> {
+  // 1. Stale sending recovery (7.6)
+  const { recovered } = await recoverStaleSending(env, { staleMs: opts.staleMs });
+
+  // 2. Campaign batches: normal before bulk, round-robin over projects
+  const pending = await listPendingCampaignsPrioritized(env, opts.maxCampaigns ?? 50);
+  const scheduled = orderCampaignsRoundRobin(pending);
+
+  const usedPerConnection = new Map<string, number>();
+  const connMaxPerMinute = new Map<string, number>();
+  const outcomes: CampaignBatchOutcome[] = [];
+
+  for (const item of scheduled) {
+    try {
+      const target = await resolveDeliveryTarget(env, item.project_id, item.category_id);
+      const connId = target.connectionRow.id;
+      const maxPerMin = target.connectionRow.max_per_minute;
+      connMaxPerMinute.set(connId, maxPerMin);
+      const alreadyUsed = usedPerConnection.get(connId) ?? 0;
+      const remainingBudget = Math.max(0, maxPerMin - alreadyUsed);
+      if (remainingBudget <= 0) continue;
+
+      const outcome = await sendCampaignBatch(env, item.project_id, item.id, {
+        ...opts,
+        maxForConnection: remainingBudget,
+      });
+      outcomes.push(outcome);
+
+      if (outcome.attempted > 0) {
+        usedPerConnection.set(connId, alreadyUsed + outcome.attempted);
+      }
+    } catch (error) {
+      console.error("cron: campaign batch failed", item.project_id, item.id, error);
+    }
+  }
+
+  // 3. Poll status() for adapters with statusLookup and no webhooks (7.7)
+  const poll = await pollPendingStatuses(env, { fetch: opts.fetch });
+
+  return {
+    recoveredUnknown: recovered.length,
+    outcomes,
+    polled: poll.polled,
+    pollUpdated: poll.updated,
+  };
 }

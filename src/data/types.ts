@@ -111,6 +111,87 @@ export interface OutboxRow {
   created_at: string;
 }
 
+export type ConnectionStatus = "unchecked" | "ok" | "error";
+
+export interface ConnectionRow {
+  id: string;
+  adapter: string;
+  label: string;
+  settings: string;
+  secrets_enc: string | null;
+  max_per_minute: number;
+  daily_cap: number | null;
+  queue_high_water: number | null;
+  webhook_secret_enc: string | null;
+  status: ConnectionStatus;
+  status_detail: string | null;
+  checked_at: string | null;
+  is_default: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type MessageStatus =
+  | "pending"
+  | "sending"
+  | "handed"
+  | "queued"
+  | "sent"
+  | "delivered"
+  | "failed"
+  | "bounced"
+  | "complained"
+  | "unknown"
+  | "outbox";
+
+export interface MessageRow {
+  id: string;
+  project_id: string;
+  category_id: string;
+  campaign_id: string | null;
+  subscriber_id: string | null;
+  sender_id: string;
+  connection_id: string;
+  idempotency_key: string;
+  remote_id: string | null;
+  status: MessageStatus;
+  error: string | null;
+  attempts: number;
+  to_address: string | null;
+  subject: string | null;
+  to_domain: string | null;
+  handed_at: string | null;
+  delivered_at: string | null;
+  last_event_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type StoredDeliveryEventType =
+  | "sent"
+  | "delivered"
+  | "failed"
+  | "bounced"
+  | "complained"
+  | "deferred"
+  | "opened"
+  | "clicked"
+  | "unsubscribed";
+
+export interface DeliveryEventRow {
+  id: number;
+  connection_id: string;
+  project_id: string | null;
+  message_id: string | null;
+  event_id: string | null;
+  type: StoredDeliveryEventType;
+  bounce_kind: "hard" | "soft" | null;
+  detail: string | null;
+  created_at: string;
+}
+
+export type MessageLatencyKind = "created_to_handed" | "handed_to_delivered" | "immediate_to_handed";
+
 /** Derive the build channel from a version string when the client did not send one. */
 export function buildChannelFromVersion(version: string, fallback: BuildChannel = "unknown"): BuildChannel {
   if (!version) return fallback;

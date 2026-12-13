@@ -882,7 +882,7 @@ export function scope(env: Env, projectId: string) {
     ): Promise<{ sent: number; failed: number; left: number }> {
       const counts = await one<{ sent: number; failed: number; left: number }>(
         `SELECT
-           SUM(CASE WHEN status IN ('sent','skipped') THEN 1 ELSE 0 END) AS sent,
+           SUM(CASE WHEN status IN ('handed','sent','skipped') THEN 1 ELSE 0 END) AS sent,
            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
            SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS left
          FROM campaign_recipients WHERE project_id = ? AND campaign_id = ?`,
@@ -956,6 +956,24 @@ export function scope(env: Env, projectId: string) {
 
     listSenders(): Promise<SenderRow[]> {
       return all<SenderRow>("SELECT * FROM senders WHERE project_id = ? ORDER BY id ASC", projectId);
+    },
+
+    getSender(id: string): Promise<SenderRow | null> {
+      return one<SenderRow>("SELECT * FROM senders WHERE project_id = ? AND id = ?", projectId, id);
+    },
+
+    getCategory(id: string): Promise<CategoryRow | null> {
+      return one<CategoryRow>("SELECT * FROM categories WHERE project_id = ? AND id = ?", projectId, id);
+    },
+
+    async isTopicOptedOut(subscriberId: string, categoryId: string): Promise<boolean> {
+      const row = await one<{ hit: number }>(
+        "SELECT 1 AS hit FROM subscriber_topics WHERE project_id = ? AND subscriber_id = ? AND category_id = ?",
+        projectId,
+        subscriberId,
+        categoryId,
+      );
+      return row?.hit === 1;
     },
 
     async createSender(input: {
