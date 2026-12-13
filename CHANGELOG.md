@@ -28,6 +28,12 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - SendGrid (signed ECDSA event webhook) and Mailgun (status polling, HMAC-signed webhooks) delivery adapters.
 - Unsent delivery adapter (Worker service binding or HTTP URL) with contract tests.
 - Multi-project clash test suite (`test/clash.test.ts`, 61 tests) and mutation check (`scripts/clash-mutation-check.mjs`).
+- Delivery core: pluggable connections with encrypted secrets, capability and suppression rules, per-message
+  records with rollups, webhook routing, and the outbox adapter.
+- Public API v1 for subscribers (`/v1/subscribe`, `/v1/status`, `/v1/events`) with per-project tokens, CORS,
+  rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
+- TypeScript (`clients/typescript/`) and Rust (`clients/rust/`) client libraries.
+- New admin and public-page design ("Precision", design 20): herald banner, blackletter titles, light and dark.
 
 ### Removed
 
