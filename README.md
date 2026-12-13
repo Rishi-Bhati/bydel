@@ -3,8 +3,8 @@
 Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.
 
 > **Status: pre-alpha, not ready to deploy.** The code here is a working single-project newsletter engine that
-> is being turned into Bydel. The plan is in [`docs/PLAN.md`](docs/PLAN.md) and the current state is in
-> [`docs/HANDOFF.md`](docs/HANDOFF.md).
+> is being turned into Bydel. The docs index is [`docs/README.md`](docs/README.md) and the current state
+> is in [`docs/HANDOFF.md`](docs/HANDOFF.md).
 
 ## What it will do
 

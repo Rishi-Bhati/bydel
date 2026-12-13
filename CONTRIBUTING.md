@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. Start with `docs/HANDOFF.md` (current state) and `docs/PLAN.md` (design and tasks).
+Thanks for helping. Start with `docs/HANDOFF.md` (current state) and `docs/README.md` (docs index: roadmap, decisions, design).
 
 - **Sign your commits** with the Developer Certificate of Origin: `git commit -s`. The `Signed-off-by` line
   says you wrote the change, or have the right to submit it, under this project's license (AGPL-3.0-only for

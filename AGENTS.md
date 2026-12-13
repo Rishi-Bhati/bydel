@@ -1,7 +1,13 @@
 # Bydel: notes for agents
 
-Start with `docs/HANDOFF.md` (the state file), then `docs/PLAN.md` (the design and task list). Keep
-`docs/HANDOFF.md` current whenever a task starts, finishes or a decision is made.
+Start with `docs/HANDOFF.md` (the state file), then `docs/README.md` (the docs index: roadmap, decisions,
+design). Keep the docs current:
+
+- `docs/HANDOFF.md` when a task starts or lands.
+- `docs/roadmap.md` when a task is added, changed or done.
+- `docs/decisions.md` (append only) when a decision is made.
+- The matching `docs/design/` file in the same change as the code, so it describes what is built.
+- `CHANGELOG.md` for anything users would notice.
 
 ## Rules
 
