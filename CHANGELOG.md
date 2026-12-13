@@ -26,6 +26,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Public API v1 contract for client libraries: `clients/SPEC.md`, `clients/openapi.yaml`, 50 shared
   conformance fixtures and a fake Bydel server for library tests.
 - SendGrid (signed ECDSA event webhook) and Mailgun (status polling, HMAC-signed webhooks) delivery adapters.
+- Unsent delivery adapter (Worker service binding or HTTP URL) with contract tests.
+- Multi-project clash test suite (`test/clash.test.ts`, 61 tests) and mutation check (`scripts/clash-mutation-check.mjs`).
 
 ### Removed
 
