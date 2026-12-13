@@ -4,7 +4,6 @@ export interface Env {
   ENVIRONMENT?: string;
 
   /** All secrets are Worker secrets. See README.md for how they are generated. */
-  ADMIN_PASSWORD_HASH: string;
   SESSION_SECRET: string;
   MANAGE_SECRET: string;
 

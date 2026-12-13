@@ -12,14 +12,17 @@ import {
 } from "../db";
 import { fail, html, int, json, ok, readJson, str, ADMIN_HEADER, methodNotAllowed } from "../http";
 import {
+  adminPasswordState,
+  checkAdminPassword,
   clearCookie,
   isAdmin,
   jsonWithCookie,
+  newPasswordProblem,
   readCookie,
   requireAdmin,
   sessionCookie,
+  setAdminPassword,
   signSession,
-  verifyPassword,
 } from "../auth";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
@@ -50,8 +53,12 @@ export async function handleAdmin(request: Request, env: Env, url: URL): Promise
     return json({ ok: true }, 200, { "set-cookie": clearCookie() });
   }
   if (rest === "/session" && method === "GET") {
-    return json({ ok: true, admin: await isAdmin(request, env) });
+    // Only a signed-in admin learns whether the default password is still in use.
+    const state = await adminPasswordState(env);
+    const admin = await isAdmin(request, env, state);
+    return json({ ok: true, admin, ...(admin ? { must_change_password: state.isDefault } : {}) });
   }
+  if (rest === "/password" && method === "POST") return changePassword(request, env);
 
   const denied = await requireAdmin(request, env);
   if (denied) return denied;
@@ -110,12 +117,31 @@ async function login(request: Request, env: Env): Promise<Response> {
   const body = await readJson(request);
   const password = str(body?.password, 200);
   if (!password) return fail("password_required", 400);
-  if (!env.ADMIN_PASSWORD_HASH) return fail("admin_not_configured", 500);
-  if (!(await verifyPassword(password, env.ADMIN_PASSWORD_HASH))) {
+  const state = await adminPasswordState(env);
+  if (!(await checkAdminPassword(state, password))) {
     return fail("invalid_password", 401);
   }
-  const token = await signSession(env);
-  return jsonWithCookie({ ok: true, admin: true }, sessionCookie(token));
+  const token = await signSession(env, state.generation);
+  return jsonWithCookie({ ok: true, admin: true, must_change_password: state.isDefault }, sessionCookie(token));
+}
+
+/** Set a new admin password. Required on first sign-in, allowed any time after. Ends every other session. */
+async function changePassword(request: Request, env: Env): Promise<Response> {
+  const state = await adminPasswordState(env);
+  const denied = await requireAdmin(request, env, { allowDefaultPassword: true, state });
+  if (denied) return denied;
+  if (!(await allow(env, request, "admin_password", 10, 900))) {
+    return fail("too_many_attempts", 429);
+  }
+  const body = await readJson(request);
+  const current = typeof body?.current_password === "string" ? body.current_password : "";
+  const next = typeof body?.new_password === "string" ? body.new_password : "";
+  if (!(await checkAdminPassword(state, current))) return fail("invalid_password", 401);
+  const problem = newPasswordProblem(next, current);
+  if (problem) return fail(problem, 400);
+  const generation = await setAdminPassword(env, state, next);
+  const token = await signSession(env, generation);
+  return jsonWithCookie({ ok: true, admin: true, must_change_password: false }, sessionCookie(token));
 }
 
 function paging(url: URL): { limit: number; offset: number; page: number } {
@@ -719,7 +745,11 @@ async function readOutboxMail(env: Env, id: string): Promise<Response> {
 // --- settings ------------------------------------------------------------
 
 async function settings(env: Env): Promise<Response> {
-  const rows = await all<{ key: string; value: string }>(env.DB, "SELECT key, value FROM settings");
+  // Admin credentials live in the same table and never leave the server.
+  const rows = await all<{ key: string; value: string }>(
+    env.DB,
+    "SELECT key, value FROM settings WHERE substr(key, 1, 6) <> 'admin_'",
+  );
   const values = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   const config = await mailConfig(env);
   return json({

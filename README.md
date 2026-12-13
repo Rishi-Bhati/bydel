@@ -36,12 +36,23 @@ npm run check                 # typecheck + repo rules
 Local secrets go in `.dev.vars` (gitignored):
 
 ```sh
-ADMIN_PASSWORD_HASH=...       # npm run hash-password -- '<password>'
 SESSION_SECRET=...            # openssl rand -hex 32
 MANAGE_SECRET=...             # openssl rand -hex 32
 MAIL_MODE=outbox
 SITE_ORIGIN=http://127.0.0.1:8787
 ```
+
+## Admin password
+
+Every new instance starts with the admin password **`bydel`**. The first sign-in at `/admin` asks for a new
+password (at least 12 characters), and nothing else in the admin works until it is set. Changing it signs out
+every other session.
+
+Set your own password right after the first deploy: until you do, anyone who finds the address can sign in
+with the default.
+
+Forgot it? `npm run reset-password:remote` (or `reset-password:local`) puts the instance back on the default
+password, so sign in and set a new one at once.
 
 ## Repo rules
 

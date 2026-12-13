@@ -11,6 +11,8 @@ const SECTIONS = ["overview", "subscribers", "campaigns", "outbox", "settings"];
 const state = {
   authed: null, // null = checking, false = login, true = ready
   loginError: "",
+  passwordForm: null, // null, "required" (default password still in use) or "voluntary"
+  defaultPasswordTyped: "", // kept in memory only, so the first change does not ask for it twice
   route: { section: "overview", param: null },
   runtime: null,
   counts: { subscribers: null, campaigns: null, outbox: null },
@@ -240,6 +242,10 @@ async function api(path, opts = {}) {
     render();
     throw Object.assign(new Error("unauthorized"), { status: 401, code: "unauthorized" });
   }
+  if (res.status === 403 && data?.error === "password_change_required" && state.passwordForm !== "required") {
+    state.passwordForm = "required";
+    render();
+  }
   if (!res.ok || (data && data.ok === false)) {
     const code = data?.error || `http_${res.status}`;
     throw Object.assign(new Error(code), { status: res.status, code, data });
@@ -284,12 +290,18 @@ function renderLogin() {
         submitBtn.disabled = true;
         errEl.textContent = "";
         try {
-          await api("/login", { method: "POST", body: { password: pwInput.value } });
+          const res = await api("/login", { method: "POST", body: { password: pwInput.value } });
           state.authed = true;
           state.loginError = "";
+          if (res.must_change_password) {
+            state.passwordForm = "required";
+            state.defaultPasswordTyped = pwInput.value;
+            render();
+            return;
+          }
           await bootstrapAfterLogin();
         } catch (err) {
-          errEl.textContent = err.status === 401 ? "Wrong password." : err.status === 429 ? "Too many attempts. Try again in 15 minutes." : err.code === "admin_not_configured" ? "Admin password hash is not configured." : `Sign in failed (${err.code}).`;
+          errEl.textContent = err.status === 401 ? "Wrong password." : err.status === 429 ? "Too many attempts. Try again in 15 minutes." : `Sign in failed (${err.code}).`;
           pwInput.select();
         } finally {
           submitBtn.disabled = false;
@@ -305,6 +317,70 @@ function renderLogin() {
     el("main", { class: "login-wrap" }, el("section", { class: "login-box" }, el("div", { class: "login-head" }, el("div", { class: "wordmark" }, "Bydel"), el("h1", {}, "Newsletter logbook"), el("p", { class: "prose-note" }, "Operator access for subscriber records, campaigns, and mail transport.")), form)),
   );
   pwInput.focus();
+}
+
+const PASSWORD_ERRORS = {
+  invalid_password: "The current password is wrong.",
+  password_too_short: "Use at least 12 characters.",
+  password_too_long: "Use at most 200 characters.",
+  password_not_new: "Choose a password that is not the default or your current one.",
+  too_many_attempts: "Too many attempts. Try again in 15 minutes.",
+};
+
+function renderPasswordChange() {
+  const required = state.passwordForm === "required";
+  const knowsCurrent = required && Boolean(state.defaultPasswordTyped);
+  const currentInput = el("input", { id: "pw-current", type: "password", autocomplete: "current-password", required: true });
+  const newInput = el("input", { id: "pw-new", type: "password", autocomplete: "new-password", minlength: "12", required: true });
+  const repeatInput = el("input", { id: "pw-repeat", type: "password", autocomplete: "new-password", minlength: "12", required: true });
+  const errEl = el("div", { class: "field-error", role: "alert" }, "");
+  const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, required ? "Set password" : "Change password");
+  const cancelBtn = required ? null : el("button", { type: "button", class: "btn btn-ghost", onClick: () => { state.passwordForm = null; render(); } }, "Cancel");
+
+  const form = el(
+    "form",
+    {
+      class: "login-form",
+      onSubmit: async (e) => {
+        e.preventDefault();
+        errEl.textContent = "";
+        if (newInput.value.length < 12) { errEl.textContent = PASSWORD_ERRORS.password_too_short; newInput.focus(); return; }
+        if (newInput.value !== repeatInput.value) { errEl.textContent = "The two new passwords do not match."; repeatInput.focus(); return; }
+        submitBtn.disabled = true;
+        try {
+          await api("/password", {
+            method: "POST",
+            body: { current_password: knowsCurrent ? state.defaultPasswordTyped : currentInput.value, new_password: newInput.value },
+          });
+          const wasRequired = required;
+          state.passwordForm = null;
+          state.defaultPasswordTyped = "";
+          toast("Password saved. Other sessions are signed out.");
+          if (wasRequired) await bootstrapAfterLogin();
+          else render();
+        } catch (err) {
+          if (err.status === 401 && err.code === "unauthorized") return;
+          errEl.textContent = PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
+        } finally {
+          submitBtn.disabled = false;
+        }
+      },
+    },
+    knowsCurrent ? null : fieldWrap("pw-current", "Current password", currentInput),
+    fieldWrap("pw-new", "New password", newInput),
+    fieldWrap("pw-repeat", "New password again", repeatInput),
+    errEl,
+    el("div", { class: "btn-row" }, submitBtn, cancelBtn),
+  );
+
+  const title = required ? "Set your admin password" : "Change admin password";
+  const note = required
+    ? "This instance still uses the default password. Choose your own (12 characters or more) before you continue."
+    : "Changing the password signs out every other session.";
+  appEl.replaceChildren(
+    el("main", { class: "login-wrap" }, el("section", { class: "login-box" }, el("div", { class: "login-head" }, el("div", { class: "wordmark" }, "Bydel"), el("h1", {}, title), el("p", { class: "prose-note" }, note)), form)),
+  );
+  (knowsCurrent ? newInput : currentInput).focus();
 }
 
 // --- Section: Overview ---------------------------------------------------
@@ -931,7 +1007,10 @@ function buildRail() {
     )),
     el("div", { class: "rail-foot" }, el("button", {
       type: "button", class: "btn btn-ghost btn-sm",
-      onClick: async () => { try { await api("/logout", { method: "POST", body: {} }); } catch {} closeDrawer({ restoreFocus: false }); state.authed = false; state.loginError = ""; render(); },
+      onClick: () => { closeDrawer({ restoreFocus: false }); state.passwordForm = "voluntary"; render(); },
+    }, "Change password"), el("button", {
+      type: "button", class: "btn btn-ghost btn-sm",
+      onClick: async () => { try { await api("/logout", { method: "POST", body: {} }); } catch {} closeDrawer({ restoreFocus: false }); state.authed = false; state.loginError = ""; state.passwordForm = null; state.defaultPasswordTyped = ""; render(); },
     }, icon("logout"), "Log out")),
   );
 }
@@ -939,6 +1018,7 @@ function buildRail() {
 function render() {
   if (state.authed === null) { appEl.replaceChildren(el("div", { class: "login-wrap" }, el("div", { class: "mono muted" }, "Checking session..."))); return; }
   if (!state.authed) { renderLogin(); return; }
+  if (state.passwordForm) { renderPasswordChange(); return; }
   const sec = state.route.section;
   const canvas = el("main", { class: "canvas" });
   if (sec === "overview") renderOverview(canvas);
@@ -963,7 +1043,7 @@ function navigate(hash) {
 async function onRoute() {
   closeDrawer({ restoreFocus: false });
   state.route = parseHash();
-  if (!state.authed) return;
+  if (!state.authed || state.passwordForm === "required") return;
   const { section, param } = state.route;
   if (section === "overview") await loadOverview();
   else if (section === "subscribers") { render(); await loadSubscribers(); }
@@ -1000,7 +1080,8 @@ document.addEventListener("keydown", (e) => {
   try {
     const sess = await api("/session");
     state.authed = Boolean(sess.admin);
-    if (state.authed) await bootstrapAfterLogin();
+    if (state.authed && sess.must_change_password) { state.passwordForm = "required"; render(); }
+    else if (state.authed) await bootstrapAfterLogin();
     else render();
   } catch (err) {
     state.authed = false;

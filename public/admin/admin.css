@@ -291,6 +291,12 @@ textarea.mono-area {
   gap: 14px;
 }
 
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .field {
   display: grid;
   gap: 6px;
@@ -413,6 +419,8 @@ textarea.mono-area {
 .rail-foot {
   padding: 12px 16px;
   border-top: 1px solid var(--hairline);
+  display: grid;
+  gap: 4px;
 }
 
 .rail-foot .btn {
@@ -1098,6 +1106,7 @@ table.data-table tbody tr.is-active td:first-child {
     padding: 8px 14px;
     display: flex;
     justify-content: flex-end;
+    gap: 6px;
   }
 
   .rail-foot .btn {

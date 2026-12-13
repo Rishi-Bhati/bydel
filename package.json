@@ -16,7 +16,8 @@
     "migrate:local": "wrangler d1 migrations apply DB --local --persist-to \"${BYDEL_DATA_DIR:-.bydel-data}/wrangler\"",
     "migrate:remote": "wrangler d1 migrations apply DB --remote",
     "export:remote": "mkdir -p \"${BYDEL_DATA_DIR:-.bydel-data}/backups\" && wrangler d1 export DB --remote --output \"${BYDEL_DATA_DIR:-.bydel-data}/backups/bydel-$(date +%F).sql\"",
-    "hash-password": "node scripts/hash-password.mjs"
+    "reset-password:local": "wrangler d1 execute DB --local --persist-to \"${BYDEL_DATA_DIR:-.bydel-data}/wrangler\" --command \"DELETE FROM settings WHERE key IN ('admin_password_hash','admin_password_set_at')\"",
+    "reset-password:remote": "wrangler d1 execute DB --remote --command \"DELETE FROM settings WHERE key IN ('admin_password_hash','admin_password_set_at')\""
   },
   "engines": {
     "node": ">=20"
