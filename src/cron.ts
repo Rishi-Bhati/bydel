@@ -1,6 +1,8 @@
 import type { Env } from "./env";
 import {
   listPendingCampaignsPrioritized,
+  listProjectsWithExpiredPending,
+  scope,
   type PendingCampaignItem,
   type Priority,
 } from "./data";
@@ -54,6 +56,7 @@ export function orderCampaignsRoundRobin(items: PendingCampaignItem[]): PendingC
 
 export interface CronRunResult {
   recoveredUnknown: number;
+  deletedPending: number;
   outcomes: CampaignBatchOutcome[];
   polled: number;
   pollUpdated: number;
@@ -62,18 +65,27 @@ export interface CronRunResult {
 /**
  * Cron worker tick:
  * 1. Recover stale `sending` messages to `unknown` (7.6 guard).
- * 2. Advance queued/sending campaigns round-robin across projects, `normal` before `bulk`,
+ * 2. Delete pending subscribers unconfirmed after 7 days (17.2).
+ * 3. Advance queued/sending campaigns round-robin across projects, `normal` before `bulk`,
  *    respecting each connection's `max_per_minute`, `queue_high_water`, and daily caps.
- * 3. Poll `status()` for recent `handed` messages on adapters with statusLookup and no webhooks (7.7).
+ * 4. Poll `status()` for recent `handed` messages on adapters with statusLookup and no webhooks (7.7).
  */
 export async function runCron(
   env: Env,
-  opts: PipelineOptions & { staleMs?: number; maxCampaigns?: number } = {},
+  opts: PipelineOptions & { staleMs?: number; maxCampaigns?: number; nowMs?: number } = {},
 ): Promise<CronRunResult> {
   // 1. Stale sending recovery (7.6)
-  const { recovered } = await recoverStaleSending(env, { staleMs: opts.staleMs });
+  const { recovered } = await recoverStaleSending(env, { staleMs: opts.staleMs, nowMs: opts.nowMs });
 
-  // 2. Campaign batches: normal before bulk, round-robin over projects
+  // 2. Pending subscriber clean-up after 7 days without confirmation (17.2)
+  const nowIso = new Date(opts.nowMs ?? Date.now()).toISOString();
+  let deletedPending = 0;
+  const projectsWithExpired = await listProjectsWithExpiredPending(env, nowIso);
+  for (const projectId of projectsWithExpired) {
+    deletedPending += await scope(env, projectId).cleanupExpiredPending(nowIso);
+  }
+
+  // 3. Campaign batches: normal before bulk, round-robin over projects
   const pending = await listPendingCampaignsPrioritized(env, opts.maxCampaigns ?? 50);
   const scheduled = orderCampaignsRoundRobin(pending);
 
@@ -105,11 +117,12 @@ export async function runCron(
     }
   }
 
-  // 3. Poll status() for adapters with statusLookup and no webhooks (7.7)
+  // 4. Poll status() for adapters with statusLookup and no webhooks (7.7)
   const poll = await pollPendingStatuses(env, { fetch: opts.fetch });
 
   return {
     recoveredUnknown: recovered.length,
+    deletedPending,
     outcomes,
     polled: poll.polled,
     pollUpdated: poll.updated,

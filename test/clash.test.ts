@@ -159,6 +159,53 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(bView?.linkedInstalls).toBe(1);
   },
 
+  async cleanupExpiredPending(ctx) {
+    const expiredId = "66666666-6666-4666-8666-666666666666";
+    const oldAt = "2026-12-01T00:00:00.000Z";
+    const expiredAt = "2026-12-08T00:00:00.000Z";
+    const futureAt = "2026-12-25T00:00:00.000Z";
+
+    // Identical expired pending subscriber ID and email in both A and B.
+    await ctx.scopeA.createSubscriber({
+      id: expiredId,
+      email: "expired-pending@example.com",
+      name: "Expired A",
+      status: "pending",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: "hash-a",
+      confirmExpiresAt: expiredAt,
+      at: oldAt,
+    });
+    await ctx.scopeA.touchPlatform(expiredId, "linux", "1.0.0", "stable", oldAt);
+    await ctx.scopeA.linkInstall("inst-expired-clash", expiredId, "linux", "1.0.0", "stable", oldAt);
+
+    await ctx.scopeB.createSubscriber({
+      id: expiredId,
+      email: "expired-pending@example.com",
+      name: "Expired B",
+      status: "pending",
+      channel: "beta",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: "hash-b",
+      confirmExpiresAt: futureAt,
+      at: oldAt,
+    });
+    await ctx.scopeB.touchPlatform(expiredId, "linux", "1.0.0", "beta", oldAt);
+    await ctx.scopeB.linkInstall("inst-expired-clash", expiredId, "linux", "1.0.0", "beta", oldAt);
+
+    const deleted = await ctx.scopeA.cleanupExpiredPending("2026-12-09T00:00:00.000Z");
+    expect(deleted).toBe(1);
+    expect(await ctx.scopeA.subscriberById(expiredId)).toBeNull();
+    expect(await ctx.scopeA.findInstallSubscriber("inst-expired-clash")).toBeNull();
+    expect((await ctx.scopeB.subscriberById(expiredId))?.status).toBe("pending");
+    expect(await ctx.scopeB.findInstallSubscriber("inst-expired-clash")).toBe(expiredId);
+  },
+
   async listSubscribers({ scopeA, scopeB }) {
     const aAll = await scopeA.listSubscribers({ platform: "linux", currentBuild: "stable" }, 50, 0);
     const bAll = await scopeB.listSubscribers({ platform: "linux", currentBuild: "stable" }, 50, 0);
@@ -1012,6 +1059,36 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
       expect(db.bOutbox).toHaveLength(0);
       expect(db.aShared?.last_seen_at).not.toBeNull();
       expect(db.bShared?.last_seen_at).toBeNull();
+    },
+  );
+
+  clashCase(
+    "POST /v1/subscribe confirmation throttle isolates project A from B (1/project/24h each)",
+    async (ctx) => {
+      const target = "throttle-clash@example.com";
+      const a1 = await ctx.fetchA("/v1/subscribe", jsonPost({ email: target }, { "cf-connecting-ip": "198.51.100.20" }));
+      const a2 = await ctx.fetchA("/v1/subscribe", jsonPost({ email: target }, { "cf-connecting-ip": "198.51.100.21" }));
+      // Throttled on project A must NOT consume project B's per-project allowance.
+      const b1 = await ctx.fetchB("/v1/subscribe", jsonPost({ email: target }, { "cf-connecting-ip": "198.51.100.22" }));
+      const b2 = await ctx.fetchB("/v1/subscribe", jsonPost({ email: target }, { "cf-connecting-ip": "198.51.100.23" }));
+      return {
+        a1: await a1.json(),
+        a2: await a2.json(),
+        b1: await b1.json(),
+        b2: await b2.json(),
+      };
+    },
+    async (ctx) => ({
+      aOutbox: await ctx.scopeA.listOutbox(10),
+      bOutbox: await ctx.scopeB.listOutbox(10),
+    }),
+    (res, db) => {
+      expect(res.a1).toEqual({ ok: true, next: "check_email" });
+      expect(res.a2).toEqual({ ok: true, next: "check_email" });
+      expect(res.b1).toEqual({ ok: true, next: "check_email" });
+      expect(res.b2).toEqual({ ok: true, next: "check_email" });
+      expect(db.aOutbox).toHaveLength(1);
+      expect(db.bOutbox).toHaveLength(1);
     },
   );
 

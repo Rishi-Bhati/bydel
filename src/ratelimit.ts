@@ -1,23 +1,35 @@
 import type { Env } from "./env";
-import { cleanupRateLimits, recordRateLimitHit } from "./data";
+import {
+  cleanupRateLimits,
+  consumeRollingThrottleBuckets,
+  recordRateLimitHit,
+  type ConfirmationThrottleCheck,
+} from "./data";
 
 const enc = new TextEncoder();
+const CONFIRM_WINDOW_SECONDS = 86_400;
+const CONFIRM_PROJECT_LIMIT = 1;
+const CONFIRM_INSTANCE_LIMIT = 3;
 
 export interface RateLimitResult {
   allowed: boolean;
   retryAfter: number;
 }
 
-async function bucketId(env: Env, ip: string, action: string, windowStart: number): Promise<string> {
+async function hmacHex(secret: string, message: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(env.SESSION_SECRET),
+    enc.encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
   );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${ip}|${action}|${windowStart}`));
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function bucketId(env: Env, ip: string, action: string, windowStart: number): Promise<string> {
+  return hmacHex(env.SESSION_SECRET, `${ip}|${action}|${windowStart}`);
 }
 
 export function clientIp(request: Request): string {
@@ -82,4 +94,38 @@ export async function checkPublicRateLimit(
   if (!globalCheck.allowed) return globalCheck;
 
   return checkRateLimit(env, request, `${projectId}:${endpoint}`, projectLimit, windowSeconds);
+}
+
+/**
+ * Confirmation throttle (design/17-security.md 17.2, 17.3):
+ * At most 1 confirmation email per address per project per 24 hours,
+ * and at most 3 per address across the whole instance per 24 hours.
+ * Keyed by an HMAC of the normalised email address, never the address itself.
+ */
+export async function checkConfirmationThrottle(
+  env: Env,
+  projectId: string,
+  email: string,
+  nowMs = Date.now(),
+): Promise<ConfirmationThrottleCheck> {
+  const normalized = email.trim().toLowerCase();
+  const [projectDigest, instanceDigest] = await Promise.all([
+    hmacHex(env.SESSION_SECRET, `confirm-project|${projectId}|${normalized}`),
+    hmacHex(env.SESSION_SECRET, `confirm-instance|${normalized}`),
+  ]);
+  const nowSec = Math.floor(nowMs / 1000);
+  const res = await consumeRollingThrottleBuckets(env, {
+    projectBucket: `ct:${projectDigest}`,
+    instanceBucket: `ct:${instanceDigest}`,
+    nowSec,
+    windowSeconds: CONFIRM_WINDOW_SECONDS,
+    projectLimit: CONFIRM_PROJECT_LIMIT,
+    instanceLimit: CONFIRM_INSTANCE_LIMIT,
+  });
+
+  if (Math.random() < 0.02) {
+    await cleanupRateLimits(env, nowSec - CONFIRM_WINDOW_SECONDS);
+  }
+
+  return res;
 }

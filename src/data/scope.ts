@@ -241,6 +241,53 @@ export function scope(env: Env, projectId: string) {
       ]);
     },
 
+    /** Delete pending subscribers that were not confirmed within 7 days (design/17-security.md 17.2). */
+    async cleanupExpiredPending(nowIso = now(), limit = 500): Promise<number> {
+      const nowMs = Date.parse(nowIso);
+      const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+      const cutoffNow = new Date(effectiveNowMs).toISOString();
+      const sevenDaysAgo = new Date(effectiveNowMs - 7 * 86_400_000).toISOString();
+      const rows = await all<{ id: string }>(
+        `SELECT id FROM subscribers
+         WHERE project_id = ? AND status = 'pending'
+           AND (
+             (confirm_expires_at IS NOT NULL AND confirm_expires_at <= ?)
+             OR (confirm_expires_at IS NULL AND updated_at <= ?)
+           )
+         ORDER BY updated_at ASC
+         LIMIT ?`,
+        projectId,
+        cutoffNow,
+        sevenDaysAgo,
+        limit,
+      );
+      if (!rows.length) return 0;
+
+      const ids = rows.map((r) => r.id);
+      for (let i = 0; i < ids.length; i += 80) {
+        const chunk = ids.slice(i, i + 80);
+        const placeholders = chunk.map(() => "?").join(",");
+        await db.batch([
+          db
+            .prepare(`DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
+            .bind(projectId, ...chunk),
+          db
+            .prepare(`DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
+            .bind(projectId, ...chunk),
+          db
+            .prepare(`DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
+            .bind(projectId, ...chunk),
+          db
+            .prepare(`DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
+            .bind(projectId, ...chunk),
+          db
+            .prepare(`DELETE FROM subscribers WHERE project_id = ? AND id IN (${placeholders})`)
+            .bind(projectId, ...chunk),
+        ]);
+      }
+      return ids.length;
+    },
+
     async listSubscribers(
       filter: SubscriberFilterInput,
       limit: number,
@@ -675,7 +722,7 @@ export function scope(env: Env, projectId: string) {
            SUM(CASE WHEN status = 'complained' THEN 1 ELSE 0 END) AS complained,
            SUM(CASE WHEN status = 'subscribed' AND channel = 'beta' THEN 1 ELSE 0 END) AS beta_pref,
            SUM(CASE WHEN status = 'subscribed' AND signup_build_channel = 'beta' THEN 1 ELSE 0 END) AS beta_signup,
-           SUM(CASE WHEN signup_build_channel = 'website' THEN 1 ELSE 0 END) AS website
+           SUM(CASE WHEN status = 'subscribed' AND signup_build_channel = 'website' THEN 1 ELSE 0 END) AS website
          FROM subscribers WHERE project_id = ?`,
         projectId,
       );
@@ -717,7 +764,7 @@ export function scope(env: Env, projectId: string) {
 
       const series = await all<{ day: string; n: number }>(
         `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM subscribers
-         WHERE project_id = ? AND substr(created_at, 1, 10) >= ?
+         WHERE project_id = ? AND status = 'subscribed' AND substr(created_at, 1, 10) >= ?
          GROUP BY day ORDER BY day`,
         projectId,
         since,

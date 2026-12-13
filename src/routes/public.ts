@@ -32,7 +32,7 @@ import {
   unsubscribedPage,
   type PageContext,
 } from "../pages";
-import { checkPublicRateLimit } from "../ratelimit";
+import { checkConfirmationThrottle, checkPublicRateLimit } from "../ratelimit";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import { renderMarkdown, renderText } from "../markdown";
@@ -48,8 +48,6 @@ import {
 
 const DAY_MS = 86_400_000;
 const CONFIRM_TTL_MS = 7 * DAY_MS;
-const CONFIRM_RECENT_MS = 10 * 60_000;
-const ALREADY_SUBSCRIBED_WINDOW_MS = 10 * 60_000;
 const TOKEN_MAX = 512;
 const INSTALL_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
 const PLATFORM_RE = /^[a-z0-9][a-z0-9_-]{0,19}$/;
@@ -565,6 +563,11 @@ async function issueConfirmation(env: Env, projectId: string, subscriberId: stri
   };
 }
 
+function trustedEmailOrigin(env: Env, url: URL, resolved: ResolvedProject): string {
+  if (resolved.via === "host") return url.origin || siteOrigin(env);
+  return env.SITE_ORIGIN ? siteOrigin(env) : (url.origin || siteOrigin(env));
+}
+
 async function deliverConfirmation(
   env: Env,
   url: URL,
@@ -573,7 +576,7 @@ async function deliverConfirmation(
   token: string,
   subscriberId?: string,
 ): Promise<boolean> {
-  const origin = url.origin || siteOrigin(env);
+  const origin = trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const confirmUrl = `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`;
@@ -738,7 +741,7 @@ async function deliverAlreadySubscribed(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
 ): Promise<void> {
-  const origin = url.origin || siteOrigin(env);
+  const origin = trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
@@ -1030,9 +1033,9 @@ async function subscribeV1(
     if (confirmRequired) {
       next = "check_email";
       if (existing.status === "pending") {
-        await refreshPending(env, url, db, resolved, existing, name, at);
+        await refreshPending(env, url, db, resolved, existing, at);
       } else if (existing.status === "subscribed") {
-        await refreshSubscribed(env, url, db, resolved, existing, name, at);
+        await refreshSubscribed(env, url, db, resolved, existing, at);
       } else if (existing.status === "unsubscribed") {
         await restartSubscription(env, url, db, resolved, existing, name, at);
       }
@@ -1041,9 +1044,18 @@ async function subscribeV1(
       // Single opt-in (11.5)
       if (existing.status === "pending") {
         await db.promotePendingToSubscribed(existing.id, name, consentSource, at);
+        if (optedOutTopics !== null) {
+          await db.setSubscriberOptedOutTopics(existing.id, optedOutTopics, at);
+        }
+        if (platform) {
+          await db.touchPlatform(existing.id, platform, version, observed, at);
+        }
+        if (installId) {
+          await db.linkInstall(installId, existing.id, platform, version, observed, at);
+        }
         next = "done";
       } else if (existing.status === "subscribed") {
-        await db.refreshSubscribedSubscriber(existing.id, name, at);
+        await db.refreshSubscribedSubscriber(existing.id, null, at);
         next = "done";
       } else if (existing.status === "unsubscribed" || existing.status === "complained") {
         // Rule 11.4.7: previously unsubscribed/complained MUST re-confirm via email
@@ -1053,18 +1065,6 @@ async function subscribeV1(
         // bounced: silent accept, no mail
         next = "done";
       }
-    }
-
-    if (existing.status !== "bounced" && existing.status !== "complained") {
-      if (optedOutTopics !== null) {
-        await db.setSubscriberOptedOutTopics(existing.id, optedOutTopics, at);
-      }
-      if (platform) {
-        await db.touchPlatform(existing.id, platform, version, observed, at);
-      }
-    }
-    if (installId) {
-      await db.linkInstall(installId, existing.id, platform, version, observed, at);
     }
   } else {
     subscriberId = uuid();
@@ -1087,7 +1087,10 @@ async function subscribeV1(
         consentAt: null,
         at,
       });
-      await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
+      const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
+      if (throttle.allowed) {
+        await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
+      }
     } else {
       next = "done";
       await db.createSubscriber({
@@ -1132,19 +1135,13 @@ async function refreshPending(
   db: ProjectScope,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
-  name: string | null,
   at: string,
 ): Promise<void> {
-  const expiresAt = subscriber.confirm_expires_at ? Date.parse(subscriber.confirm_expires_at) : Number.NaN;
-  const recentlySent =
-    Number.isFinite(expiresAt) && expiresAt > Date.now() + CONFIRM_TTL_MS - CONFIRM_RECENT_MS;
-  if (recentlySent) {
-    await db.updateSubscriberName(subscriber.id, name, at);
-    return;
-  }
+  const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
+  if (!throttle.allowed) return;
 
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
-  await db.updatePendingConfirmation(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
+  await db.updatePendingConfirmation(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
   await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 
@@ -1154,13 +1151,13 @@ async function refreshSubscribed(
   db: ProjectScope,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
-  name: string | null,
   at: string,
 ): Promise<void> {
-  const lastSeen = subscriber.last_seen_at ? Date.parse(subscriber.last_seen_at) : Number.NaN;
-  const maySend = !Number.isFinite(lastSeen) || Date.now() - lastSeen >= ALREADY_SUBSCRIBED_WINDOW_MS;
-  await db.refreshSubscribedSubscriber(subscriber.id, name, at);
-  if (maySend) await deliverAlreadySubscribed(env, url, resolved, subscriber);
+  await db.refreshSubscribedSubscriber(subscriber.id, null, at);
+  const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
+  if (throttle.allowed) {
+    await deliverAlreadySubscribed(env, url, resolved, subscriber);
+  }
 }
 
 async function restartSubscription(
@@ -1172,6 +1169,9 @@ async function restartSubscription(
   name: string | null,
   at: string,
 ): Promise<void> {
+  const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
+  if (!throttle.allowed) return;
+
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
   await db.restartSubscriber(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
   await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
@@ -1463,8 +1463,8 @@ async function confirmGet(
     return pageResponse(confirmPage({ ctx, token }));
   }
 
-  const expired = Boolean(lookup && lookup.hashMatches && confirmExpired(lookup.subscriber));
-  return pageResponse(resendPage({ ctx, token, state: expired ? "expired" : "invalid" }), 400);
+  // Design 17.5: a bad token must show the exact same page as an expired one.
+  return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
 }
 
 async function confirmPost(
@@ -1485,16 +1485,19 @@ async function confirmPost(
     if (!lookup?.hashMatches || lookup.subscriber.status !== "pending") {
       return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
     }
-    const confirmation = await issueConfirmation(env, resolved.project.id, lookup.subscriber.id);
-    await db.updatePendingConfirmation(
-      lookup.subscriber.id,
-      null,
-      confirmation.hash,
-      confirmation.expiresAt,
-      now(),
-      true,
-    );
-    await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
+    const throttle = await checkConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
+    if (throttle.allowed) {
+      const confirmation = await issueConfirmation(env, resolved.project.id, lookup.subscriber.id);
+      await db.updatePendingConfirmation(
+        lookup.subscriber.id,
+        null,
+        confirmation.hash,
+        confirmation.expiresAt,
+        now(),
+        true,
+      );
+      await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
+    }
     return pageResponse(resendPage({ ctx, token, state: "sent" }));
   }
 
@@ -1512,12 +1515,8 @@ async function confirmPost(
     return pageResponse(confirmResultPage({ ctx, kind: "already", manageHref: manageUrl }));
   }
 
-  if (lookup.subscriber.status !== "pending") {
+  if (lookup.subscriber.status !== "pending" || confirmExpired(lookup.subscriber)) {
     return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
-  }
-
-  if (confirmExpired(lookup.subscriber)) {
-    return pageResponse(resendPage({ ctx, token, state: "expired" }), 400);
   }
 
   await db.confirmSubscriber(lookup.subscriber.id, now());
