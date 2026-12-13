@@ -1,0 +1,1651 @@
+/**
+ * Shared multi-project clash test suite (task H13, isolation rule 5.11).
+ *
+ * Every new public or admin endpoint adds a case here.
+ * Use `clashCase` / `adminClashCase` from `./clash-helpers` to prove that two
+ * projects with identical emails, subscriber ids, install ids, campaign ids,
+ * categories, and senders never read, list, count, mutate, or delete each other's rows.
+ */
+import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:test";
+import { scope, type ProjectScope } from "../src/data";
+import { linkToken, newConfirmToken, nonceHash } from "../src/tokens";
+import {
+  adminClashCase,
+  clashCase,
+  createClashContext,
+  formPost,
+  jsonPatch,
+  jsonPost,
+  jsonPut,
+  type ClashContext,
+} from "./clash-helpers";
+
+type ScopeMethodName = {
+  [K in keyof ProjectScope]: ProjectScope[K] extends (...args: never[]) => unknown ? K : never;
+}[keyof ProjectScope];
+
+const T1 = "2026-12-14T01:00:00.000Z";
+const T2 = "2026-12-14T02:00:00.000Z";
+const SUB_ONLY_A = "aaaaaaaa-1111-4111-8111-111111111111";
+const SUB_ONLY_B = "bbbbbbbb-1111-4111-8111-111111111111";
+const CAMP_ONLY_A = "aaaaaaaa-2222-4222-8222-222222222222";
+const OUTBOX_A = "aaaaaaaa-3333-4333-8333-333333333333";
+const OUTBOX_B = "bbbbbbbb-3333-4333-8333-333333333333";
+
+async function seedPendingShared(ctx: ClashContext): Promise<{
+  id: string;
+  hashA: string;
+  hashB: string;
+}> {
+  const id = "55555555-5555-4555-8555-555555555555";
+  const hashA = await nonceHash("nonce-alpha-1234567890abcdef");
+  const hashB = await nonceHash("nonce-beta-1234567890abcdef");
+  const exp = new Date(Date.now() + 86_400_000).toISOString();
+  await ctx.scopeA.createSubscriber({
+    id,
+    email: "pending-shared@example.com",
+    name: "Pending Alpha",
+    status: "pending",
+    channel: "stable",
+    signupBuildChannel: "website",
+    source: "website",
+    signupVersion: null,
+    confirmHash: hashA,
+    confirmExpiresAt: exp,
+    at: T1,
+  });
+  await ctx.scopeB.createSubscriber({
+    id,
+    email: "pending-shared@example.com",
+    name: "Pending Beta",
+    status: "pending",
+    channel: "beta",
+    signupBuildChannel: "website",
+    source: "website",
+    signupVersion: null,
+    confirmHash: hashB,
+    confirmExpiresAt: exp,
+    at: T1,
+  });
+  return { id, hashA, hashB };
+}
+
+const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>> = {
+  async subscriberByEmail({ fixture, scopeA, scopeB }) {
+    expect((await scopeA.subscriberByEmail(fixture.sharedEmail))?.name).toBe("Alpha Reader");
+    expect((await scopeB.subscriberByEmail(fixture.sharedEmail))?.name).toBe("Beta Project Reader");
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "only-a@example.com",
+      name: "Only A",
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    expect(await scopeB.subscriberByEmail("only-a@example.com")).toBeNull();
+  },
+
+  async subscriberById({ fixture, scopeA, scopeB }) {
+    expect((await scopeA.subscriberById(fixture.sharedSubscriberId))?.name).toBe("Alpha Reader");
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.name).toBe("Beta Project Reader");
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "only-a@example.com",
+      name: "Only A",
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    expect(await scopeB.subscriberById(SUB_ONLY_A)).toBeNull();
+  },
+
+  async createSubscriber({ fixture, scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "created-in-a@example.com",
+      name: "Created A",
+      status: "pending",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: "h-a",
+      confirmExpiresAt: T2,
+      at: T1,
+    });
+    expect((await scopeA.listSubscribers({}, 50, 0)).total).toBe(2);
+    expect((await scopeB.listSubscribers({}, 50, 0)).total).toBe(1);
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.name).toBe("Beta Project Reader");
+  },
+
+  async updateSubscriberFields({ fixture, scopeA, scopeB }) {
+    await scopeA.updateSubscriberFields(fixture.sharedSubscriberId, {
+      name: "Alpha Renamed",
+      channel: "beta",
+      status: "unsubscribed",
+      at: T1,
+    });
+    const a = await scopeA.subscriberById(fixture.sharedSubscriberId);
+    const b = await scopeB.subscriberById(fixture.sharedSubscriberId);
+    expect(a?.name).toBe("Alpha Renamed");
+    expect(a?.status).toBe("unsubscribed");
+    expect(b?.name).toBe("Beta Project Reader");
+    expect(b?.channel).toBe("beta");
+    expect(b?.status).toBe("subscribed");
+  },
+
+  async deleteSubscriber({ fixture, scopeA, scopeB }) {
+    await scopeA.deleteSubscriber(fixture.sharedSubscriberId);
+    expect(await scopeA.subscriberById(fixture.sharedSubscriberId)).toBeNull();
+    expect(await scopeA.findInstallSubscriber(fixture.sharedInstallId)).toBeNull();
+
+    const b = await scopeB.subscriberById(fixture.sharedSubscriberId);
+    expect(b?.name).toBe("Beta Project Reader");
+    expect(b?.status).toBe("subscribed");
+    expect(await scopeB.findInstallSubscriber(fixture.sharedInstallId)).toBe(fixture.sharedSubscriberId);
+    const [bView] = await scopeB.decorateSubscribers([b!]);
+    expect(bView?.platforms).toHaveLength(1);
+    expect(bView?.linkedInstalls).toBe(1);
+  },
+
+  async listSubscribers({ scopeA, scopeB }) {
+    const aAll = await scopeA.listSubscribers({ platform: "linux", currentBuild: "stable" }, 50, 0);
+    const bAll = await scopeB.listSubscribers({ platform: "linux", currentBuild: "stable" }, 50, 0);
+    expect(aAll.total).toBe(1);
+    expect(aAll.rows).toHaveLength(1);
+    expect(aAll.rows[0]?.name).toBe("Alpha Reader");
+    expect(bAll.total).toBe(1);
+    expect(bAll.rows).toHaveLength(1);
+    expect(bAll.rows[0]?.name).toBe("Beta Project Reader");
+  },
+
+  async decorateSubscribers({ fixture, scopeA, scopeB }) {
+    await scopeB.touchPlatform(fixture.sharedSubscriberId, "android", "2.0.0", "beta", T1);
+    await scopeB.linkInstall("inst-extra-b", fixture.sharedSubscriberId, "android", "2.0.0", "beta", T1);
+    const subA = (await scopeA.subscriberById(fixture.sharedSubscriberId))!;
+    const subB = (await scopeB.subscriberById(fixture.sharedSubscriberId))!;
+    const [viewA] = await scopeA.decorateSubscribers([subA]);
+    const [viewB] = await scopeB.decorateSubscribers([subB]);
+    expect(viewA?.platforms).toHaveLength(1);
+    expect(viewA?.linkedInstalls).toBe(1);
+    expect(viewB?.platforms).toHaveLength(2);
+    expect(viewB?.linkedInstalls).toBe(2);
+  },
+
+  async touchPlatform({ fixture, scopeA, scopeB }) {
+    await scopeA.touchPlatform(fixture.sharedSubscriberId, "linux", "9.9.9", "beta", T1);
+    const [viewA] = await scopeA.decorateSubscribers([(await scopeA.subscriberById(fixture.sharedSubscriberId))!]);
+    const [viewB] = await scopeB.decorateSubscribers([(await scopeB.subscriberById(fixture.sharedSubscriberId))!]);
+    expect(viewA?.platforms[0]?.version).toBe("9.9.9");
+    expect(viewB?.platforms[0]?.version).toBe("1.0.0");
+  },
+
+  async touchSeenPlatform({ fixture, scopeA, scopeB }) {
+    await scopeA.touchSeenPlatform(fixture.sharedSubscriberId, "linux", "3.1.0", "beta", T1);
+    const [viewA] = await scopeA.decorateSubscribers([(await scopeA.subscriberById(fixture.sharedSubscriberId))!]);
+    const [viewB] = await scopeB.decorateSubscribers([(await scopeB.subscriberById(fixture.sharedSubscriberId))!]);
+    expect(viewA?.platforms[0]?.version).toBe("3.1.0");
+    expect(viewB?.platforms[0]?.version).toBe("1.0.0");
+  },
+
+  async linkInstall({ fixture, scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "second-a@example.com",
+      name: "Second A",
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    await scopeA.linkInstall(fixture.sharedInstallId, SUB_ONLY_A, "linux", "1.1.0", "stable", T1);
+    expect(await scopeA.findInstallSubscriber(fixture.sharedInstallId)).toBe(SUB_ONLY_A);
+    expect(await scopeB.findInstallSubscriber(fixture.sharedInstallId)).toBe(fixture.sharedSubscriberId);
+  },
+
+  async findInstallSubscriber({ fixture, scopeA, scopeB }) {
+    await scopeA.linkInstall("inst-only-a", fixture.sharedSubscriberId, "linux", "1.0.0", "stable", T1);
+    expect(await scopeA.findInstallSubscriber("inst-only-a")).toBe(fixture.sharedSubscriberId);
+    expect(await scopeB.findInstallSubscriber("inst-only-a")).toBeNull();
+  },
+
+  async recordInstallEvent({ fixture, scopeA, scopeB }) {
+    await scopeA.recordInstallEvent({
+      installId: fixture.sharedInstallId,
+      event: "prompt_shown",
+      platform: "linux",
+      version: "1.0.0",
+      buildChannel: "stable",
+      at: T1,
+    });
+    await scopeA.recordInstallEvent({
+      installId: "inst-deferred-a",
+      event: "deferred",
+      platform: "linux",
+      version: "1.0.0",
+      buildChannel: "stable",
+      at: T1,
+    });
+    const statsA = await scopeA.overviewStats("2026-12-01");
+    const statsB = await scopeB.overviewStats("2026-12-01");
+    expect(statsA.promptEvents?.shown).toBe(1);
+    expect(statsA.skippedInstalls).toBe(1);
+    expect(statsB.promptEvents?.shown).toBe(0);
+    expect(statsB.skippedInstalls).toBe(0);
+  },
+
+  async touchSubscriberLastSeen({ fixture, scopeA, scopeB }) {
+    await scopeA.touchSubscriberLastSeen(fixture.sharedSubscriberId, T1);
+    expect((await scopeA.subscriberById(fixture.sharedSubscriberId))?.last_seen_at).toBe(T1);
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.last_seen_at).toBeNull();
+  },
+
+  async updateSubscriberName({ fixture, scopeA, scopeB }) {
+    await scopeA.updateSubscriberName(fixture.sharedSubscriberId, "Alpha Updated Name", T1);
+    expect((await scopeA.subscriberById(fixture.sharedSubscriberId))?.name).toBe("Alpha Updated Name");
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.name).toBe("Beta Project Reader");
+  },
+
+  async updatePendingConfirmation(ctx) {
+    const { id, hashB } = await seedPendingShared(ctx);
+    await ctx.scopeA.updatePendingConfirmation(id, "Renamed Pending A", "hash-a-v2", T2, T1, false);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe("hash-a-v2");
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(hashB);
+
+    await ctx.scopeA.updatePendingConfirmation(id, null, "hash-a-v3", T2, T1, true);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe("hash-a-v3");
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(hashB);
+  },
+
+  async refreshSubscribedSubscriber({ fixture, scopeA, scopeB }) {
+    await scopeA.refreshSubscribedSubscriber(fixture.sharedSubscriberId, "Alpha Refreshed", T1);
+    const a = await scopeA.subscriberById(fixture.sharedSubscriberId);
+    const b = await scopeB.subscriberById(fixture.sharedSubscriberId);
+    expect(a?.name).toBe("Alpha Refreshed");
+    expect(a?.last_seen_at).toBe(T1);
+    expect(b?.name).toBe("Beta Project Reader");
+    expect(b?.last_seen_at).toBeNull();
+  },
+
+  async restartSubscriber({ fixture, scopeA, scopeB }) {
+    await scopeA.restartSubscriber(fixture.sharedSubscriberId, "Alpha Restarted", "new-hash", T2, T1);
+    expect((await scopeA.subscriberById(fixture.sharedSubscriberId))?.status).toBe("pending");
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.status).toBe("subscribed");
+  },
+
+  async confirmSubscriber(ctx) {
+    const { id } = await seedPendingShared(ctx);
+    await ctx.scopeA.confirmSubscriber(id, T1);
+    expect((await ctx.scopeA.subscriberById(id))?.status).toBe("subscribed");
+    expect((await ctx.scopeB.subscriberById(id))?.status).toBe("pending");
+  },
+
+  async unsubscribeSubscriber({ fixture, scopeA, scopeB }) {
+    await scopeA.unsubscribeSubscriber(fixture.sharedSubscriberId, T1);
+    expect((await scopeA.subscriberById(fixture.sharedSubscriberId))?.status).toBe("unsubscribed");
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.status).toBe("subscribed");
+  },
+
+  async updateSubscriberPreferences({ fixture, scopeA, scopeB }) {
+    await scopeA.updateSubscriberPreferences(fixture.sharedSubscriberId, "Alpha Prefs", "beta", T1);
+    await scopeB.updateSubscriberPreferences(fixture.sharedSubscriberId, "Beta Prefs", "stable", T1);
+    const a = await scopeA.subscriberById(fixture.sharedSubscriberId);
+    const b = await scopeB.subscriberById(fixture.sharedSubscriberId);
+    expect(a?.name).toBe("Alpha Prefs");
+    expect(a?.channel).toBe("beta");
+    expect(b?.name).toBe("Beta Prefs");
+    expect(b?.channel).toBe("stable");
+  },
+
+  async overviewStats({ scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "extra-a@example.com",
+      name: "Extra A",
+      status: "pending",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: "h",
+      confirmExpiresAt: T2,
+      at: T1,
+    });
+    const statsA = await scopeA.overviewStats("2026-12-01");
+    const statsB = await scopeB.overviewStats("2026-12-01");
+    expect(statsA.counts?.subscribed).toBe(1);
+    expect(statsA.counts?.pending).toBe(1);
+    expect(statsA.recentCampaigns.map((c) => c.subject)).toEqual(["Alpha Issue 1"]);
+    expect(statsB.counts?.subscribed).toBe(1);
+    expect(statsB.counts?.pending).toBe(0);
+    expect(statsB.recentCampaigns.map((c) => c.subject)).toEqual(["Beta Project Issue 1"]);
+  },
+
+  async listCampaigns({ scopeA, scopeB }) {
+    const listA = await scopeA.listCampaigns(50);
+    const listB = await scopeB.listCampaigns(50);
+    expect(listA.map((c) => c.subject)).toEqual(["Alpha Issue 1"]);
+    expect(listB.map((c) => c.subject)).toEqual(["Beta Project Issue 1"]);
+  },
+
+  async getCampaign({ fixture, scopeA, scopeB }) {
+    expect((await scopeA.getCampaign(fixture.sharedCampaignId))?.subject).toBe("Alpha Issue 1");
+    expect((await scopeB.getCampaign(fixture.sharedCampaignId))?.subject).toBe("Beta Project Issue 1");
+    await scopeA.createCampaign({
+      id: CAMP_ONLY_A,
+      categoryId: fixture.sharedCategoryId,
+      subject: "Only A Campaign",
+      preview: "",
+      bodyMd: "",
+      audience: "all",
+      platform: null,
+      at: T1,
+    });
+    expect(await scopeB.getCampaign(CAMP_ONLY_A)).toBeNull();
+  },
+
+  async createCampaign({ fixture, scopeA, scopeB }) {
+    await scopeA.createCampaign({
+      id: CAMP_ONLY_A,
+      categoryId: fixture.sharedCategoryId,
+      subject: "Only A Campaign",
+      preview: "",
+      bodyMd: "",
+      audience: "all",
+      platform: null,
+      at: T1,
+    });
+    expect(await scopeA.listCampaigns(50)).toHaveLength(2);
+    expect(await scopeB.listCampaigns(50)).toHaveLength(1);
+  },
+
+  async updateCampaignFields({ fixture, scopeA, scopeB }) {
+    await scopeA.updateCampaignFields(fixture.sharedCampaignId, ["subject = ?"], ["Alpha Edited"], T1);
+    expect((await scopeA.getCampaign(fixture.sharedCampaignId))?.subject).toBe("Alpha Edited");
+    expect((await scopeB.getCampaign(fixture.sharedCampaignId))?.subject).toBe("Beta Project Issue 1");
+  },
+
+  async deleteCampaign({ fixture, scopeA, scopeB }) {
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeA.deleteCampaign(fixture.sharedCampaignId);
+    expect(await scopeA.getCampaign(fixture.sharedCampaignId)).toBeNull();
+    expect(await scopeA.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(0);
+    expect((await scopeB.getCampaign(fixture.sharedCampaignId))?.subject).toBe("Beta Project Issue 1");
+    expect(await scopeB.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(1);
+  },
+
+  async cancelCampaign({ fixture, scopeA, scopeB }) {
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    const cancelled = await scopeA.cancelCampaign(fixture.sharedCampaignId, T2);
+    expect(cancelled).toBe(1);
+    expect((await scopeA.getCampaign(fixture.sharedCampaignId))?.status).toBe("cancelled");
+    expect((await scopeB.getCampaign(fixture.sharedCampaignId))?.status).toBe("queued");
+    expect(await scopeB.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(1);
+  },
+
+  async estimateAudience({ scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "extra-stable@example.com",
+      name: "Extra Stable",
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    expect(await scopeA.estimateAudience("all", null)).toBe(2);
+    expect(await scopeA.estimateAudience("stable", null)).toBe(2);
+    expect(await scopeB.estimateAudience("all", null)).toBe(1);
+    expect(await scopeB.estimateAudience("beta", null)).toBe(1);
+  },
+
+  async queueCampaignRecipients({ fixture, scopeA, scopeB }) {
+    const queued = await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    expect(queued).toBe(1);
+    expect((await scopeA.getCampaign(fixture.sharedCampaignId))?.status).toBe("queued");
+    expect((await scopeB.getCampaign(fixture.sharedCampaignId))?.status).toBe("draft");
+    expect(await scopeB.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(0);
+  },
+
+  async getPendingRecipients({ fixture, scopeA, scopeB }) {
+    await scopeB.createSubscriber({
+      id: SUB_ONLY_B,
+      email: "only-b@example.com",
+      name: "Only B",
+      status: "subscribed",
+      channel: "beta",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    expect(await scopeA.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(1);
+    expect(await scopeB.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(2);
+  },
+
+  async markRecipientsSkipped({ fixture, scopeA, scopeB }) {
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeA.markRecipientsSkipped(fixture.sharedCampaignId, [fixture.sharedSubscriberId]);
+    expect(await scopeA.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(0);
+    expect(await scopeB.getPendingRecipients(fixture.sharedCampaignId, 10)).toHaveLength(1);
+  },
+
+  async setCampaignStatus({ fixture, scopeA, scopeB }) {
+    await scopeA.setCampaignStatus(fixture.sharedCampaignId, "sent", T1, { sent: 1, failed: 0 });
+    expect((await scopeA.getCampaign(fixture.sharedCampaignId))?.status).toBe("sent");
+    expect((await scopeB.getCampaign(fixture.sharedCampaignId))?.status).toBe("draft");
+  },
+
+  async recordRecipientSendOutcome({ fixture, scopeA, scopeB }) {
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeA.recordRecipientSendOutcome({
+      campaignId: fixture.sharedCampaignId,
+      categoryId: fixture.sharedCategoryId,
+      subscriberId: fixture.sharedSubscriberId,
+      existingMessageId: null,
+      providerId: "prov-a-1",
+      connectionId: "outbox-default",
+      senderId: fixture.sharedSenderId,
+      at: T1,
+    });
+    expect(await scopeA.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
+      sent: 1,
+      failed: 0,
+      left: 0,
+    });
+    expect(await scopeB.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
+      sent: 0,
+      failed: 0,
+      left: 1,
+    });
+  },
+
+  async getCampaignRecipientCounts({ fixture, scopeA, scopeB }) {
+    await scopeB.createSubscriber({
+      id: SUB_ONLY_B,
+      email: "only-b@example.com",
+      name: "Only B",
+      status: "subscribed",
+      channel: "beta",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    expect(await scopeA.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
+      sent: 0,
+      failed: 0,
+      left: 1,
+    });
+    expect(await scopeB.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
+      sent: 0,
+      failed: 0,
+      left: 2,
+    });
+  },
+
+  async getCampaignBreakdown({ fixture, scopeA, scopeB }) {
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeA.markRecipientsSkipped(fixture.sharedCampaignId, [fixture.sharedSubscriberId]);
+    expect(await scopeA.getCampaignBreakdown(fixture.sharedCampaignId)).toEqual([{ status: "skipped", n: 1 }]);
+    expect(await scopeB.getCampaignBreakdown(fixture.sharedCampaignId)).toEqual([{ status: "queued", n: 1 }]);
+  },
+
+  async insertOutbox({ fixture, scopeA, scopeB }) {
+    await scopeA.insertOutbox([
+      {
+        id: OUTBOX_A,
+        categoryId: "updates",
+        to: fixture.sharedEmail,
+        from: "Alpha <news@example.com>",
+        subject: "Outbox Alpha",
+        html: "<p>A</p>",
+        text: "A",
+        createdAt: T1,
+      },
+    ]);
+    expect(await scopeA.listOutbox(50)).toHaveLength(1);
+    expect(await scopeB.listOutbox(50)).toHaveLength(0);
+  },
+
+  async listOutbox({ fixture, scopeA, scopeB }) {
+    await scopeA.insertOutbox([
+      {
+        id: OUTBOX_A,
+        categoryId: "updates",
+        to: fixture.sharedEmail,
+        from: "Alpha <news@example.com>",
+        subject: "Outbox Alpha",
+        html: "<p>A</p>",
+        text: "A",
+        createdAt: T1,
+      },
+    ]);
+    await scopeB.insertOutbox([
+      {
+        id: OUTBOX_B,
+        categoryId: "updates",
+        to: fixture.sharedEmail,
+        from: "Beta <news@example.com>",
+        subject: "Outbox Beta",
+        html: "<p>B</p>",
+        text: "B",
+        createdAt: T1,
+      },
+    ]);
+    expect((await scopeA.listOutbox(50)).map((r) => r.subject)).toEqual(["Outbox Alpha"]);
+    expect((await scopeB.listOutbox(50)).map((r) => r.subject)).toEqual(["Outbox Beta"]);
+  },
+
+  async getOutboxItem({ fixture, scopeA, scopeB }) {
+    await scopeA.insertOutbox([
+      {
+        id: OUTBOX_A,
+        categoryId: "updates",
+        to: fixture.sharedEmail,
+        from: "Alpha <news@example.com>",
+        subject: "Outbox Alpha",
+        html: "<p>A</p>",
+        text: "A",
+        createdAt: T1,
+      },
+    ]);
+    expect((await scopeA.getOutboxItem(OUTBOX_A))?.subject).toBe("Outbox Alpha");
+    expect(await scopeB.getOutboxItem(OUTBOX_A)).toBeNull();
+  },
+
+  async clearOutbox({ fixture, scopeA, scopeB }) {
+    await scopeA.insertOutbox([
+      {
+        id: OUTBOX_A,
+        categoryId: "updates",
+        to: fixture.sharedEmail,
+        from: "Alpha <news@example.com>",
+        subject: "Outbox Alpha",
+        html: "<p>A</p>",
+        text: "A",
+        createdAt: T1,
+      },
+    ]);
+    await scopeB.insertOutbox([
+      {
+        id: OUTBOX_B,
+        categoryId: "updates",
+        to: fixture.sharedEmail,
+        from: "Beta <news@example.com>",
+        subject: "Outbox Beta",
+        html: "<p>B</p>",
+        text: "B",
+        createdAt: T1,
+      },
+    ]);
+    await scopeA.clearOutbox();
+    expect(await scopeA.listOutbox(50)).toHaveLength(0);
+    expect(await scopeB.listOutbox(50)).toHaveLength(1);
+  },
+
+  async listSenders({ scopeA, scopeB }) {
+    const sendersA = await scopeA.listSenders();
+    const sendersB = await scopeB.listSenders();
+    expect(sendersA.map((s) => s.label)).toEqual(["Alpha News"]);
+    expect(sendersB.map((s) => s.label)).toEqual(["Beta Project News"]);
+  },
+
+  async createSender({ scopeA, scopeB }) {
+    await scopeA.createSender({
+      id: "transactional-a",
+      label: "A Only Sender",
+      fromName: "Alpha Tx",
+      fromAddress: "tx@example.com",
+    });
+    expect((await scopeA.listSenders()).map((s) => s.id)).toContain("transactional-a");
+    expect((await scopeB.listSenders()).map((s) => s.id)).not.toContain("transactional-a");
+  },
+
+  async createLayout({ scopeA, scopeB }) {
+    await scopeA.createLayout({
+      id: "layout-a-only",
+      name: "A Only Layout",
+      html: "{{content}}",
+      text: "{{content}}",
+    });
+    await expect(
+      scopeA.createCategory({
+        id: "cat-with-layout-a",
+        type: "topic",
+        label: "Layout Test",
+        layoutId: "layout-a-only",
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      scopeB.createCategory({
+        id: "cat-with-layout-a",
+        type: "topic",
+        label: "Layout Test",
+        layoutId: "layout-a-only",
+      }),
+    ).rejects.toThrow(/layout_id/);
+  },
+
+  async listCategories({ scopeA, scopeB }) {
+    await scopeA.createCategory({
+      id: "promo-a",
+      type: "topic",
+      label: "Alpha Promos",
+    });
+    expect((await scopeA.listCategories()).map((c) => c.id)).toContain("promo-a");
+    expect((await scopeB.listCategories()).map((c) => c.id)).not.toContain("promo-a");
+  },
+
+  async createCategory({ scopeA, scopeB }) {
+    await scopeA.createCategory({
+      id: "alerts-only-a",
+      type: "important",
+      label: "Alerts A",
+    });
+    expect((await scopeA.listCategories()).map((c) => c.id)).toContain("alerts-only-a");
+    expect((await scopeB.listCategories()).map((c) => c.id)).not.toContain("alerts-only-a");
+  },
+};
+
+describe("H13 clash suite: scope() data layer", () => {
+  it("covers every exported method of scope() without gaps", () => {
+    const instance = scope(env, "alpha");
+    const actualMethods = Object.keys(instance)
+      .filter((k) => typeof instance[k as keyof ProjectScope] === "function")
+      .sort();
+    const testedMethods = Object.keys(SCOPE_CASES).sort();
+    expect(testedMethods).toEqual(actualMethods);
+  });
+
+  for (const [method, runCase] of Object.entries(SCOPE_CASES)) {
+    it(`scope.${method}() isolates project A and project B`, async () => {
+      const ctx = await createClashContext();
+      await runCase(ctx);
+    });
+  }
+});
+
+describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and legacy)", () => {
+  clashCase(
+    "POST /v1/subscribe isolates new and existing clashing emails across path, host, and legacy routes",
+    async (ctx) => {
+      const rA = await ctx.fetchA("/v1/subscribe", jsonPost({ email: "fresh@example.com", name: "Fresh A" }));
+      const rHostA = await ctx.fetchHostA("/v1/subscribe", jsonPost({ email: ctx.fixture.sharedEmail }));
+      const rLegacy = await ctx.fetchDefault(
+        "/api/newsletter/subscribe",
+        jsonPost({ email: "fresh@example.com", name: "Fresh Default" }),
+      );
+      return { rA: rA.status, rHostA: rHostA.status, rLegacy: rLegacy.status };
+    },
+    async (ctx) => ({
+      aFresh: await ctx.scopeA.subscriberByEmail("fresh@example.com"),
+      bFresh: await ctx.scopeB.subscriberByEmail("fresh@example.com"),
+      defFresh: await ctx.scopeDefault.subscriberByEmail("fresh@example.com"),
+      aOutbox: await ctx.scopeA.listOutbox(10),
+      bOutbox: await ctx.scopeB.listOutbox(10),
+      aShared: await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId),
+      bShared: await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId),
+    }),
+    (statuses, db) => {
+      expect(statuses).toEqual({ rA: 200, rHostA: 200, rLegacy: 200 });
+      expect(db.aFresh?.name).toBe("Fresh A");
+      expect(db.bFresh).toBeNull();
+      expect(db.defFresh?.name).toBe("Fresh Default");
+      expect(db.aOutbox).toHaveLength(2);
+      expect(db.bOutbox).toHaveLength(0);
+      expect(db.aShared?.last_seen_at).not.toBeNull();
+      expect(db.bShared?.last_seen_at).toBeNull();
+    },
+  );
+
+  clashCase(
+    "GET & POST /subscribe/confirm rejects project A token under project B and legacy paths without touching A",
+    async (ctx) => {
+      const { id } = await seedPendingShared(ctx);
+      const tokenA = newConfirmToken(id, "nonce-alpha-1234567890abcdef");
+      const getCross = await ctx.fetchB(`/subscribe/confirm?t=${encodeURIComponent(tokenA)}`);
+      const postCross = await ctx.fetchB("/subscribe/confirm", formPost({ t: tokenA }));
+      const resendCross = await ctx.fetchB("/subscribe/confirm", formPost({ t: tokenA, resend: "1" }));
+      const legacyCross = await ctx.fetchDefault("/subscribe/confirm", formPost({ t: tokenA }));
+      return {
+        getCross: getCross.status,
+        postCross: postCross.status,
+        resendCross: resendCross.status,
+        legacyCross: legacyCross.status,
+        id,
+        tokenA,
+      };
+    },
+    async (ctx) => {
+      const id = "55555555-5555-4555-8555-555555555555";
+      const tokenA = newConfirmToken(id, "nonce-alpha-1234567890abcdef");
+      const beforeA = await ctx.scopeA.subscriberById(id);
+      const beforeB = await ctx.scopeB.subscriberById(id);
+      const okA = await ctx.fetchA("/subscribe/confirm", formPost({ t: tokenA }));
+      return {
+        beforeAStatus: beforeA?.status,
+        beforeBStatus: beforeB?.status,
+        okAStatus: okA.status,
+        afterAStatus: (await ctx.scopeA.subscriberById(id))?.status,
+        afterBStatus: (await ctx.scopeB.subscriberById(id))?.status,
+        bOutbox: await ctx.scopeB.listOutbox(10),
+      };
+    },
+    (cross, own) => {
+      expect(cross.getCross).toBe(400);
+      expect(cross.postCross).toBe(400);
+      expect(cross.resendCross).toBe(400);
+      expect(cross.legacyCross).toBe(400);
+      expect(own.beforeAStatus).toBe("pending");
+      expect(own.beforeBStatus).toBe("pending");
+      expect(own.okAStatus).toBe(200);
+      expect(own.afterAStatus).toBe("subscribed");
+      expect(own.afterBStatus).toBe("pending");
+      expect(own.bOutbox).toHaveLength(0);
+    },
+  );
+
+  clashCase(
+    "GET & POST /subscribe/unsubscribe with A-only or shared token never unsubscribes A when hit on B or legacy",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "only-a@example.com",
+        name: "Only A",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      const onlyAToken = await linkToken(env, SUB_ONLY_A, "unsubscribe");
+      const sharedToken = await linkToken(env, ctx.fixture.sharedSubscriberId, "unsubscribe");
+
+      const getOnlyAOnB = await ctx.fetchB(`/subscribe/unsubscribe?t=${encodeURIComponent(onlyAToken)}`);
+      const postOnlyAOnB = await ctx.fetchB("/subscribe/unsubscribe", formPost({ t: onlyAToken }));
+      const postOnlyAOnLegacy = await ctx.fetchDefault("/subscribe/unsubscribe", formPost({ t: onlyAToken }));
+      const postSharedOnB = await ctx.fetchB("/subscribe/unsubscribe", formPost({ t: sharedToken }));
+      return {
+        getOnlyAOnB: getOnlyAOnB.status,
+        postOnlyAOnB: postOnlyAOnB.status,
+        postOnlyAOnLegacy: postOnlyAOnLegacy.status,
+        postSharedOnB: postSharedOnB.status,
+      };
+    },
+    async (ctx) => ({
+      onlyA: await ctx.scopeA.subscriberById(SUB_ONLY_A),
+      sharedA: await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId),
+      sharedB: await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId),
+      sharedDefault: await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId),
+    }),
+    (res, db) => {
+      expect(res.getOnlyAOnB).toBe(400);
+      expect(res.postOnlyAOnB).toBe(400);
+      expect(res.postOnlyAOnLegacy).toBe(400);
+      expect(res.postSharedOnB).toBe(200);
+      expect(db.onlyA?.status).toBe("subscribed");
+      expect(db.sharedA?.status).toBe("subscribed");
+      expect(db.sharedB?.status).toBe("unsubscribed");
+      expect(db.sharedDefault?.status).toBe("subscribed");
+    },
+    { seedDefault: true },
+  );
+
+  clashCase(
+    "GET & POST /subscribe/manage isolates subscriber reads and updates across A, B, and legacy",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "only-a@example.com",
+        name: "Only A",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      const onlyAToken = await linkToken(env, SUB_ONLY_A, "manage");
+      const sharedToken = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage");
+
+      const getOnlyAOnB = await ctx.fetchB(`/subscribe/manage?t=${encodeURIComponent(onlyAToken)}`);
+      const postOnlyAOnB = await ctx.fetchB("/subscribe/manage", formPost({ t: onlyAToken, name: "Hijack" }));
+      const getA = await ctx.fetchA(`/subscribe/manage?t=${encodeURIComponent(sharedToken)}`);
+      const getB = await ctx.fetchB(`/subscribe/manage?t=${encodeURIComponent(sharedToken)}`);
+      const postA = await ctx.fetchA(
+        "/subscribe/manage",
+        formPost({ t: sharedToken, name: "Alpha Managed", channel: "beta" }),
+      );
+      const postLegacy = await ctx.fetchDefault(
+        "/subscribe/manage",
+        formPost({ t: sharedToken, name: "Default Managed", channel: "stable" }),
+      );
+      return {
+        getOnlyAOnB: getOnlyAOnB.status,
+        postOnlyAOnB: postOnlyAOnB.status,
+        htmlA: await getA.text(),
+        htmlB: await getB.text(),
+        postAStatus: postA.status,
+        postLegacyStatus: postLegacy.status,
+      };
+    },
+    async (ctx) => ({
+      onlyA: await ctx.scopeA.subscriberById(SUB_ONLY_A),
+      subA: await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId),
+      subB: await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId),
+      subDefault: await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId),
+    }),
+    (res, db) => {
+      expect(res.getOnlyAOnB).toBe(400);
+      expect(res.postOnlyAOnB).toBe(400);
+      expect(res.htmlA).toContain("Alpha Reader");
+      expect(res.htmlA).not.toContain("Beta Project Reader");
+      expect(res.htmlB).toContain("Beta Project Reader");
+      expect(res.htmlB).not.toContain("Alpha Reader");
+      expect(res.postAStatus).toBe(200);
+      expect(res.postLegacyStatus).toBe(200);
+      expect(db.onlyA?.name).toBe("Only A");
+      expect(db.subA?.name).toBe("Alpha Managed");
+      expect(db.subA?.channel).toBe("beta");
+      expect(db.subB?.name).toBe("Beta Project Reader");
+      expect(db.subB?.channel).toBe("beta");
+      expect(db.subDefault?.name).toBe("Default Managed");
+    },
+    { seedDefault: true },
+  );
+
+  clashCase(
+    "POST /v1/status and legacy /api/newsletter/status isolate clashing install_ids",
+    async (ctx) => {
+      await ctx.scopeA.linkInstall("inst-only-a", ctx.fixture.sharedSubscriberId, "linux", "1.0.0", "stable", T1);
+      const crossB = await ctx.fetchB("/v1/status", jsonPost({ install_id: "inst-only-a" }));
+      const aSeenAfterCrossB = (await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId))?.last_seen_at ?? null;
+
+      const statusA = await ctx.fetchA(
+        "/v1/status",
+        jsonPost({ install_id: ctx.fixture.sharedInstallId, platform: "android", version: "2.5.0" }),
+      );
+      const bSeenAfterA = (await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId))?.last_seen_at ?? null;
+      const defSeenAfterA =
+        (await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId))?.last_seen_at ?? null;
+
+      const statusB = await ctx.fetchB("/v1/status", jsonPost({ install_id: ctx.fixture.sharedInstallId }));
+      const defSeenAfterB =
+        (await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId))?.last_seen_at ?? null;
+
+      const statusLegacy = await ctx.fetchDefault(
+        "/api/newsletter/status",
+        jsonPost({ install_id: ctx.fixture.sharedInstallId }),
+      );
+      return {
+        crossB: await crossB.json(),
+        aSeenAfterCrossB,
+        statusA: await statusA.json(),
+        bSeenAfterA,
+        defSeenAfterA,
+        statusB: await statusB.json(),
+        defSeenAfterB,
+        statusLegacy: await statusLegacy.json(),
+      };
+    },
+    async (ctx) => ({
+      subA: await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId),
+      subB: await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId),
+      subDefault: await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId),
+    }),
+    (res, db) => {
+      expect(res.crossB).toEqual({ ok: true, state: "not_asked" });
+      expect(res.aSeenAfterCrossB).toBeNull();
+      expect(res.statusA).toEqual({ ok: true, state: "subscribed", channel: "stable" });
+      expect(res.bSeenAfterA).toBeNull();
+      expect(res.defSeenAfterA).toBeNull();
+      expect(res.statusB).toEqual({ ok: true, state: "subscribed", channel: "beta" });
+      expect(res.defSeenAfterB).toBeNull();
+      expect(res.statusLegacy).toEqual({ ok: true, state: "subscribed", channel: "stable" });
+      expect(db.subA?.last_seen_at).not.toBeNull();
+      expect(db.subB?.last_seen_at).not.toBeNull();
+      expect(db.subDefault?.last_seen_at).not.toBeNull();
+    },
+    { seedDefault: true },
+  );
+
+  clashCase(
+    "POST /v1/events and legacy /api/newsletter/events isolate install_events per project",
+    async (ctx) => {
+      const rA = await ctx.fetchA(
+        "/v1/events",
+        jsonPost({ install_id: ctx.fixture.sharedInstallId, event: "prompt_shown", platform: "linux" }),
+      );
+      const rLegacy = await ctx.fetchDefault(
+        "/api/newsletter/events",
+        jsonPost({ install_id: ctx.fixture.sharedInstallId, event: "settings_opened", platform: "linux" }),
+      );
+      return { rA: rA.status, rLegacy: rLegacy.status };
+    },
+    async (ctx) => ({
+      statsA: await ctx.scopeA.overviewStats("2026-12-01"),
+      statsB: await ctx.scopeB.overviewStats("2026-12-01"),
+      statsDefault: await ctx.scopeDefault.overviewStats("2026-12-01"),
+    }),
+    (statuses, stats) => {
+      expect(statuses).toEqual({ rA: 200, rLegacy: 200 });
+      expect(stats.statsA.promptEvents?.shown).toBe(1);
+      expect(stats.statsB.promptEvents?.shown).toBe(0);
+      expect(stats.statsDefault.promptEvents?.shown).toBe(0);
+    },
+    { seedDefault: true },
+  );
+});
+
+describe("H13 clash suite: admin endpoints (/api/newsletter/admin/*)", () => {
+  adminClashCase(
+    "GET /api/newsletter/admin/overview reports only default project counts and recent campaigns",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "extra-a@example.com",
+        name: "Extra A",
+        status: "pending",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: "h",
+        confirmExpiresAt: T2,
+        at: T1,
+      });
+      await ctx.scopeB.createCampaign({
+        id: "bbbbbbbb-2222-4222-8222-222222222222",
+        categoryId: ctx.fixture.sharedCategoryId,
+        subject: "Beta Secret Campaign",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      });
+      const res = await ctx.adminFetch("/api/newsletter/admin/overview");
+      return { status: res.status, body: (await res.json()) as { cards: { subscribed: number; pending: number }; recent: { subject: string }[] } };
+    },
+    async (ctx) => ctx.scopeA.overviewStats("2026-12-01"),
+    (admin, aStats) => {
+      expect(admin.status).toBe(200);
+      expect(admin.body.cards.subscribed).toBe(1);
+      expect(admin.body.cards.pending).toBe(0);
+      expect(admin.body.recent.map((c) => c.subject)).toEqual(["Default Issue 1"]);
+      expect(aStats.counts?.pending).toBe(1);
+    },
+  );
+
+  adminClashCase(
+    "GET /api/newsletter/admin/subscribers and .csv never leak alpha or beta-proj rows",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "alpha-only@example.com",
+        name: "Alpha Secret",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      const listRes = await ctx.adminFetch("/api/newsletter/admin/subscribers");
+      const queryRes = await ctx.adminFetch("/api/newsletter/admin/subscribers?query=alpha-only");
+      const csvRes = await ctx.adminFetch("/api/newsletter/admin/subscribers.csv");
+      return {
+        list: (await listRes.json()) as { total: number; rows: { name: string }[] },
+        query: (await queryRes.json()) as { total: number; rows: unknown[] },
+        csv: await csvRes.text(),
+      };
+    },
+    async (ctx) => ctx.scopeA.listSubscribers({}, 50, 0),
+    (admin, aList) => {
+      expect(admin.list.total).toBe(1);
+      expect(admin.list.rows.map((r) => r.name)).toEqual(["Default Reader"]);
+      expect(admin.query.total).toBe(0);
+      expect(admin.csv).toContain("Default Reader");
+      expect(admin.csv).not.toContain("Alpha Reader");
+      expect(admin.csv).not.toContain("Beta Project Reader");
+      expect(admin.csv).not.toContain("Alpha Secret");
+      expect(aList.total).toBe(2);
+    },
+  );
+
+  adminClashCase(
+    "PATCH & DELETE /api/newsletter/admin/subscribers/:id act only on default, never alpha or beta-proj",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "alpha-only@example.com",
+        name: "Alpha Secret",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      const patchMissing = await ctx.adminFetch(
+        `/api/newsletter/admin/subscribers/${SUB_ONLY_A}`,
+        jsonPatch({ name: "Hijacked" }),
+      );
+      const patchShared = await ctx.adminFetch(
+        `/api/newsletter/admin/subscribers/${ctx.fixture.sharedSubscriberId}`,
+        jsonPatch({ name: "Default Patched" }),
+      );
+      const delOnlyA = await ctx.adminFetch(`/api/newsletter/admin/subscribers/${SUB_ONLY_A}`, { method: "DELETE" });
+      const delShared = await ctx.adminFetch(
+        `/api/newsletter/admin/subscribers/${ctx.fixture.sharedSubscriberId}`,
+        { method: "DELETE" },
+      );
+      return {
+        patchMissing: patchMissing.status,
+        patchShared: patchShared.status,
+        delOnlyA: delOnlyA.status,
+        delShared: delShared.status,
+      };
+    },
+    async (ctx) => ({
+      defShared: await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId),
+      aOnly: await ctx.scopeA.subscriberById(SUB_ONLY_A),
+      aShared: await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId),
+      bShared: await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId),
+    }),
+    (res, db) => {
+      expect(res.patchMissing).toBe(404);
+      expect(res.patchShared).toBe(200);
+      expect(res.delOnlyA).toBe(200);
+      expect(res.delShared).toBe(200);
+      expect(db.defShared).toBeNull();
+      expect(db.aOnly?.name).toBe("Alpha Secret");
+      expect(db.aShared?.name).toBe("Alpha Reader");
+      expect(db.bShared?.name).toBe("Beta Project Reader");
+    },
+  );
+
+  adminClashCase(
+    "GET, POST, PATCH, DELETE /api/newsletter/admin/campaigns* act only on default",
+    async (ctx) => {
+      await ctx.scopeA.createCampaign({
+        id: CAMP_ONLY_A,
+        categoryId: ctx.fixture.sharedCategoryId,
+        subject: "Alpha Secret Campaign",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      });
+      const listRes = await ctx.adminFetch("/api/newsletter/admin/campaigns");
+      const getMissing = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${CAMP_ONLY_A}`);
+      const getShared = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${ctx.fixture.sharedCampaignId}`);
+      const patchMissing = await ctx.adminFetch(
+        `/api/newsletter/admin/campaigns/${CAMP_ONLY_A}`,
+        jsonPatch({ subject: "Hijacked" }),
+      );
+      const patchShared = await ctx.adminFetch(
+        `/api/newsletter/admin/campaigns/${ctx.fixture.sharedCampaignId}`,
+        jsonPatch({ subject: "Default Updated" }),
+      );
+      const createRes = await ctx.adminFetch(
+        "/api/newsletter/admin/campaigns",
+        jsonPost({ subject: "Created In Default" }),
+      );
+      const delMissing = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${CAMP_ONLY_A}`, { method: "DELETE" });
+      const delShared = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${ctx.fixture.sharedCampaignId}`, {
+        method: "DELETE",
+      });
+      return {
+        list: (await listRes.json()) as { rows: { subject: string }[] },
+        getMissing: getMissing.status,
+        getShared: (await getShared.json()) as { campaign: { subject: string } },
+        patchMissing: patchMissing.status,
+        patchShared: patchShared.status,
+        createStatus: createRes.status,
+        delMissing: delMissing.status,
+        delShared: delShared.status,
+      };
+    },
+    async (ctx) => ({
+      defList: await ctx.scopeDefault.listCampaigns(50),
+      aOnly: await ctx.scopeA.getCampaign(CAMP_ONLY_A),
+      aShared: await ctx.scopeA.getCampaign(ctx.fixture.sharedCampaignId),
+      bShared: await ctx.scopeB.getCampaign(ctx.fixture.sharedCampaignId),
+    }),
+    (res, db) => {
+      expect(res.list.rows.map((r) => r.subject)).toEqual(["Default Issue 1"]);
+      expect(res.getMissing).toBe(404);
+      expect(res.getShared.campaign.subject).toBe("Default Issue 1");
+      expect(res.patchMissing).toBe(404);
+      expect(res.patchShared).toBe(200);
+      expect(res.createStatus).toBe(201);
+      expect(res.delMissing).toBe(404);
+      expect(res.delShared).toBe(200);
+      expect(db.defList.map((c) => c.subject)).toEqual(["Created In Default"]);
+      expect(db.aOnly?.subject).toBe("Alpha Secret Campaign");
+      expect(db.aShared?.subject).toBe("Alpha Issue 1");
+      expect(db.bShared?.subject).toBe("Beta Project Issue 1");
+    },
+  );
+
+  adminClashCase(
+    "POST /api/newsletter/admin/campaigns/:id/{preview,test,queue,batch,cancel} act only on default",
+    async (ctx) => {
+      await ctx.scopeA.createCampaign({
+        id: CAMP_ONLY_A,
+        categoryId: ctx.fixture.sharedCategoryId,
+        subject: "Alpha Secret Campaign",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      });
+      const id = ctx.fixture.sharedCampaignId;
+      const previewShared = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${id}/preview`, jsonPost({}));
+      const previewMissing = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${CAMP_ONLY_A}/preview`, jsonPost({}));
+      const testShared = await ctx.adminFetch(
+        `/api/newsletter/admin/campaigns/${id}/test`,
+        jsonPost({ to: "qa@example.com" }),
+      );
+      const testMissing = await ctx.adminFetch(
+        `/api/newsletter/admin/campaigns/${CAMP_ONLY_A}/test`,
+        jsonPost({ to: "qa@example.com" }),
+      );
+      const queueShared = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${id}/queue`, { method: "POST" });
+      const queueMissing = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${CAMP_ONLY_A}/queue`, {
+        method: "POST",
+      });
+      const batchShared = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${id}/batch`, jsonPost({ size: 10 }));
+      const batchMissing = await ctx.adminFetch(
+        `/api/newsletter/admin/campaigns/${CAMP_ONLY_A}/batch`,
+        jsonPost({ size: 10 }),
+      );
+      const cancelMissing = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${CAMP_ONLY_A}/cancel`, {
+        method: "POST",
+      });
+      // Create a second draft campaign in default + shared id in A/B? Instead cancel a fresh queued one in default.
+      const cancelId = "cccccccc-2222-4222-8222-222222222222";
+      await ctx.scopeDefault.createCampaign({
+        id: cancelId,
+        categoryId: ctx.fixture.sharedCategoryId,
+        subject: "Cancelable Default",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      });
+      await ctx.scopeA.createCampaign({
+        id: cancelId,
+        categoryId: ctx.fixture.sharedCategoryId,
+        subject: "Cancelable Alpha",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      });
+      const cancelShared = await ctx.adminFetch(`/api/newsletter/admin/campaigns/${cancelId}/cancel`, { method: "POST" });
+
+      return {
+        previewShared: (await previewShared.json()) as { subject: string },
+        previewMissing: previewMissing.status,
+        testShared: testShared.status,
+        testMissing: testMissing.status,
+        queueShared: (await queueShared.json()) as { total: number },
+        queueMissing: queueMissing.status,
+        batchShared: (await batchShared.json()) as { sent: number },
+        batchMissing: batchMissing.status,
+        cancelMissing: cancelMissing.status,
+        cancelShared: cancelShared.status,
+        cancelId,
+      };
+    },
+    async (ctx) => ({
+      defOutbox: await ctx.scopeDefault.listOutbox(50),
+      aOutbox: await ctx.scopeA.listOutbox(50),
+      bOutbox: await ctx.scopeB.listOutbox(50),
+      aCampaign: await ctx.scopeA.getCampaign(ctx.fixture.sharedCampaignId),
+      bCampaign: await ctx.scopeB.getCampaign(ctx.fixture.sharedCampaignId),
+      aCancel: await ctx.scopeA.getCampaign("cccccccc-2222-4222-8222-222222222222"),
+      defCancel: await ctx.scopeDefault.getCampaign("cccccccc-2222-4222-8222-222222222222"),
+    }),
+    (res, db) => {
+      expect(res.previewShared.subject).toBe("Default Issue 1");
+      expect(res.previewMissing).toBe(404);
+      expect(res.testShared).toBe(200);
+      expect(res.testMissing).toBe(404);
+      expect(res.queueShared.total).toBe(1);
+      expect(res.queueMissing).toBe(404);
+      expect(res.batchShared.sent).toBe(1);
+      expect(res.batchMissing).toBe(404);
+      expect(res.cancelMissing).toBe(404);
+      expect(res.cancelShared).toBe(200);
+      expect(db.defOutbox).toHaveLength(2);
+      expect(db.aOutbox).toHaveLength(0);
+      expect(db.bOutbox).toHaveLength(0);
+      expect(db.aCampaign?.status).toBe("draft");
+      expect(db.bCampaign?.status).toBe("draft");
+      expect(db.defCancel?.status).toBe("cancelled");
+      expect(db.aCancel?.status).toBe("draft");
+    },
+  );
+
+  adminClashCase(
+    "GET, GET/:id, DELETE /api/newsletter/admin/outbox isolate outbox items per project",
+    async (ctx) => {
+      await ctx.scopeDefault.insertOutbox([
+        {
+          id: "dddddddd-3333-4333-8333-333333333333",
+          categoryId: "updates",
+          to: ctx.fixture.sharedEmail,
+          from: "Default <news@example.com>",
+          subject: "Default Outbox Item",
+          html: "<p>D</p>",
+          text: "D",
+          createdAt: T1,
+        },
+      ]);
+      await ctx.scopeA.insertOutbox([
+        {
+          id: OUTBOX_A,
+          categoryId: "updates",
+          to: ctx.fixture.sharedEmail,
+          from: "Alpha <news@example.com>",
+          subject: "Alpha Outbox Item",
+          html: "<p>A</p>",
+          text: "A",
+          createdAt: T1,
+        },
+      ]);
+      const listRes = await ctx.adminFetch("/api/newsletter/admin/outbox");
+      const getMissing = await ctx.adminFetch(`/api/newsletter/admin/outbox/${OUTBOX_A}`);
+      const getOwn = await ctx.adminFetch("/api/newsletter/admin/outbox/dddddddd-3333-4333-8333-333333333333");
+      const delRes = await ctx.adminFetch("/api/newsletter/admin/outbox", { method: "DELETE" });
+      return {
+        list: (await listRes.json()) as { rows: { subject: string }[] },
+        getMissing: getMissing.status,
+        getOwn: getOwn.status,
+        delStatus: delRes.status,
+      };
+    },
+    async (ctx) => ({
+      defOutbox: await ctx.scopeDefault.listOutbox(50),
+      aOutbox: await ctx.scopeA.listOutbox(50),
+    }),
+    (res, db) => {
+      expect(res.list.rows.map((r) => r.subject)).toEqual(["Default Outbox Item"]);
+      expect(res.getMissing).toBe(404);
+      expect(res.getOwn).toBe(200);
+      expect(res.delStatus).toBe(200);
+      expect(db.defOutbox).toHaveLength(0);
+      expect(db.aOutbox.map((r) => r.subject)).toEqual(["Alpha Outbox Item"]);
+    },
+  );
+
+  adminClashCase(
+    "GET & PUT /api/newsletter/admin/settings updates default sender without touching alpha or beta-proj",
+    async (ctx) => {
+      const getRes = await ctx.adminFetch("/api/newsletter/admin/settings");
+      const putRes = await ctx.adminFetch(
+        "/api/newsletter/admin/settings",
+        jsonPut({ from_name: "Updated Default", from_address: "def-updated@example.com" }),
+      );
+      return { getStatus: getRes.status, putStatus: putRes.status };
+    },
+    async (ctx) => ({
+      defSenders: await ctx.scopeDefault.listSenders(),
+      aSenders: await ctx.scopeA.listSenders(),
+      bSenders: await ctx.scopeB.listSenders(),
+    }),
+    (res, db) => {
+      expect(res.getStatus).toBe(200);
+      expect(res.putStatus).toBe(200);
+      expect(db.defSenders[0]?.from_address).toBe("def-updated@example.com");
+      expect(db.aSenders[0]?.from_address).toBe("news@example.com");
+      expect(db.bSenders[0]?.from_address).toBe("news@example.com");
+    },
+  );
+});
+
+describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
+  it("rule 5.3 triggers reject all cross-project category, sender, layout, campaign, recipient, and topic references", async () => {
+    const { fixture, scopeA, scopeB } = await createClashContext();
+
+    await scopeB.createSender({
+      id: "sender-only-b",
+      label: "B Sender",
+      fromName: "B",
+      fromAddress: "b-only@example.com",
+    });
+    await scopeB.createLayout({
+      id: "layout-only-b",
+      name: "B Layout",
+      html: "{{content}}",
+      text: "{{content}}",
+    });
+    await scopeB.createCategory({
+      id: "cat-only-b",
+      type: "topic",
+      label: "B Cat",
+    });
+    await scopeB.createSubscriber({
+      id: SUB_ONLY_B,
+      email: "sub-only-b@example.com",
+      name: "Sub B",
+      status: "subscribed",
+      channel: "beta",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: T1,
+    });
+    await scopeB.createCampaign({
+      id: "bbbbbbbb-2222-4222-8222-222222222222",
+      categoryId: "cat-only-b",
+      subject: "B Only Camp",
+      preview: "",
+      bodyMd: "",
+      audience: "all",
+      platform: null,
+      at: T1,
+    });
+    await scopeA.createCategory({
+      id: "system-cat-a",
+      type: "system",
+      label: "System A",
+    });
+
+    // Category INSERT / UPDATE cross-project sender_id and layout_id
+    await expect(
+      scopeA.createCategory({ id: "bad-1", type: "topic", label: "Bad", senderId: "sender-only-b" }),
+    ).rejects.toThrow(/sender_id/);
+    await expect(
+      env.DB.prepare("UPDATE categories SET sender_id = ? WHERE project_id = ? AND id = ?")
+        .bind("sender-only-b", fixture.projectA, fixture.sharedCategoryId)
+        .run(),
+    ).rejects.toThrow(/sender_id/);
+
+    await expect(
+      scopeA.createCategory({ id: "bad-2", type: "topic", label: "Bad", layoutId: "layout-only-b" }),
+    ).rejects.toThrow(/layout_id/);
+    await expect(
+      env.DB.prepare("UPDATE categories SET layout_id = ? WHERE project_id = ? AND id = ?")
+        .bind("layout-only-b", fixture.projectA, fixture.sharedCategoryId)
+        .run(),
+    ).rejects.toThrow(/layout_id/);
+
+    // Campaign INSERT / UPDATE cross-project category_id and layout_id
+    await expect(
+      scopeA.createCampaign({
+        id: CAMP_ONLY_A,
+        categoryId: "cat-only-b",
+        subject: "Bad",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      }),
+    ).rejects.toThrow(/category_id/);
+    await expect(
+      env.DB.prepare("UPDATE campaigns SET category_id = ? WHERE project_id = ? AND id = ?")
+        .bind("cat-only-b", fixture.projectA, fixture.sharedCampaignId)
+        .run(),
+    ).rejects.toThrow(/category_id/);
+
+    await expect(
+      scopeA.createCampaign({
+        id: CAMP_ONLY_A,
+        categoryId: fixture.sharedCategoryId,
+        layoutId: "layout-only-b",
+        subject: "Bad",
+        preview: "",
+        bodyMd: "",
+        audience: "all",
+        platform: null,
+        at: T1,
+      }),
+    ).rejects.toThrow(/layout_id/);
+    await expect(
+      env.DB.prepare("UPDATE campaigns SET layout_id = ? WHERE project_id = ? AND id = ?")
+        .bind("layout-only-b", fixture.projectA, fixture.sharedCampaignId)
+        .run(),
+    ).rejects.toThrow(/layout_id/);
+
+    // Campaign recipient INSERT / UPDATE cross-project campaign_id and subscriber_id
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status) VALUES (?, ?, ?, 'queued')",
+      )
+        .bind(fixture.projectA, "bbbbbbbb-2222-4222-8222-222222222222", fixture.sharedSubscriberId)
+        .run(),
+    ).rejects.toThrow(/campaign_id/);
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status) VALUES (?, ?, ?, 'queued')",
+      )
+        .bind(fixture.projectA, fixture.sharedCampaignId, SUB_ONLY_B)
+        .run(),
+    ).rejects.toThrow(/subscriber_id/);
+
+    // Valid recipient in A cannot be updated to point at B's campaign or subscriber
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await expect(
+      env.DB.prepare(
+        "UPDATE campaign_recipients SET campaign_id = ? WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?",
+      )
+        .bind("bbbbbbbb-2222-4222-8222-222222222222", fixture.projectA, fixture.sharedCampaignId, fixture.sharedSubscriberId)
+        .run(),
+    ).rejects.toThrow(/campaign_id/);
+    await expect(
+      env.DB.prepare(
+        "UPDATE campaign_recipients SET subscriber_id = ? WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?",
+      )
+        .bind(SUB_ONLY_B, fixture.projectA, fixture.sharedCampaignId, fixture.sharedSubscriberId)
+        .run(),
+    ).rejects.toThrow(/subscriber_id/);
+
+    // Subscriber topics INSERT cross-project subscriber_id / category_id / non-topic category
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at) VALUES (?, ?, ?, ?)",
+      )
+        .bind(fixture.projectA, SUB_ONLY_B, fixture.sharedCategoryId, T1)
+        .run(),
+    ).rejects.toThrow(/subscriber_id/);
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at) VALUES (?, ?, ?, ?)",
+      )
+        .bind(fixture.projectA, fixture.sharedSubscriberId, "cat-only-b", T1)
+        .run(),
+    ).rejects.toThrow(/category_id/);
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at) VALUES (?, ?, ?, ?)",
+      )
+        .bind(fixture.projectA, fixture.sharedSubscriberId, "system-cat-a", T1)
+        .run(),
+    ).rejects.toThrow(/topic/);
+  });
+
+  clashCase(
+    "rule 5.4: project slugs in request bodies are ignored on public and admin endpoints",
+    async (ctx) => {
+      const token = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage");
+      const subRes = await ctx.fetchA(
+        "/v1/subscribe",
+        jsonPost({
+          email: "body-slug@example.com",
+          project: ctx.fixture.projectB,
+          project_id: ctx.fixture.projectB,
+          slug: ctx.fixture.projectB,
+        }),
+      );
+      const evtRes = await ctx.fetchA(
+        "/v1/events",
+        jsonPost({
+          install_id: "inst-body-slug-1",
+          event: "prompt_shown",
+          project: ctx.fixture.projectB,
+          project_id: ctx.fixture.projectB,
+        }),
+      );
+      const statusRes = await ctx.fetchA(
+        "/v1/status",
+        jsonPost({
+          install_id: ctx.fixture.sharedInstallId,
+          project: ctx.fixture.projectB,
+          project_id: ctx.fixture.projectB,
+        }),
+      );
+      const manageRes = await ctx.fetchA(
+        "/subscribe/manage",
+        jsonPost({
+          t: token,
+          name: "Kept In Alpha",
+          channel: "beta",
+          project: ctx.fixture.projectB,
+          project_id: ctx.fixture.projectB,
+        }),
+      );
+      const adminCampRes = await ctx.adminFetch(
+        "/api/newsletter/admin/campaigns",
+        jsonPost({
+          subject: "Body Slug Campaign",
+          project: ctx.fixture.projectA,
+          project_id: ctx.fixture.projectA,
+        }),
+      );
+      return {
+        sub: subRes.status,
+        evt: evtRes.status,
+        statusBody: await statusRes.json(),
+        manage: manageRes.status,
+        adminCamp: adminCampRes.status,
+      };
+    },
+    async (ctx) => ({
+      aBodySub: await ctx.scopeA.subscriberByEmail("body-slug@example.com"),
+      bBodySub: await ctx.scopeB.subscriberByEmail("body-slug@example.com"),
+      aStats: await ctx.scopeA.overviewStats("2026-12-01"),
+      bStats: await ctx.scopeB.overviewStats("2026-12-01"),
+      aShared: await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId),
+      bShared: await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId),
+      aCampaigns: await ctx.scopeA.listCampaigns(50),
+      defCampaigns: await ctx.scopeDefault.listCampaigns(50),
+    }),
+    (res, db) => {
+      expect(res.sub).toBe(200);
+      expect(res.evt).toBe(200);
+      expect(res.statusBody).toEqual({ ok: true, state: "subscribed", channel: "stable" });
+      expect(res.manage).toBe(200);
+      expect(res.adminCamp).toBe(201);
+      expect(db.aBodySub).not.toBeNull();
+      expect(db.bBodySub).toBeNull();
+      expect(db.aStats.promptEvents?.shown).toBe(1);
+      expect(db.bStats.promptEvents?.shown).toBe(0);
+      expect(db.aShared?.name).toBe("Kept In Alpha");
+      expect(db.bShared?.name).toBe("Beta Project Reader");
+      expect(db.aCampaigns.map((c) => c.subject)).toEqual(["Alpha Issue 1"]);
+      expect(db.defCampaigns.map((c) => c.subject)).toContain("Body Slug Campaign");
+    },
+    { seedDefault: true, withAdmin: true },
+  );
+
+  it("rule 5.6: rate limit buckets include projectId for subscribe and events", async () => {
+    const ctx = await createClashContext();
+
+    // Exhaust subscribe bucket (limit 10) for IP 198.51.100.10 in project A.
+    const subIp = { "cf-connecting-ip": "198.51.100.10" };
+    for (let i = 0; i < 10; i++) {
+      const r = await ctx.fetchA(
+        "/v1/subscribe",
+        jsonPost({ email: `rl-${i}@example.com` }, subIp),
+      );
+      expect(r.status).toBe(200);
+    }
+    const blockedSubA = await ctx.fetchA(
+      "/v1/subscribe",
+      jsonPost({ email: "rl-blocked@example.com" }, subIp),
+    );
+    expect(blockedSubA.status).toBe(429);
+
+    // Same IP in project B has an independent bucket and succeeds.
+    const allowedSubB = await ctx.fetchB(
+      "/v1/subscribe",
+      jsonPost({ email: "rl-allowed-b@example.com" }, subIp),
+    );
+    expect(allowedSubB.status).toBe(200);
+
+    // Exhaust events bucket (limit 120) for IP 198.51.100.11 in project A.
+    const evtIp = { "cf-connecting-ip": "198.51.100.11" };
+    for (let i = 0; i < 120; i++) {
+      const r = await ctx.fetchA(
+        "/v1/events",
+        jsonPost({ install_id: `inst-rl-${String(i).padStart(4, "0")}`, event: "prompt_shown" }, evtIp),
+      );
+      expect(r.status).toBe(200);
+    }
+    const blockedEvtA = await ctx.fetchA(
+      "/v1/events",
+      jsonPost({ install_id: "inst-rl-blocked", event: "prompt_shown" }, evtIp),
+    );
+    expect(blockedEvtA.status).toBe(429);
+
+    // Same IP in project B has an independent events bucket and succeeds.
+    const allowedEvtB = await ctx.fetchB(
+      "/v1/events",
+      jsonPost({ install_id: "inst-rl-allowed-b", event: "prompt_shown" }, evtIp),
+    );
+    expect(allowedEvtB.status).toBe(200);
+  });
+});
