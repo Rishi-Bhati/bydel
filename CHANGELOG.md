@@ -33,6 +33,11 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Public API v1 for subscribers (`/v1/subscribe`, `/v1/status`, `/v1/events`) with per-project tokens, CORS,
   rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
 - TypeScript (`clients/typescript/`) and Rust (`clients/rust/`) client libraries.
+- Public signup abuse protection (S1): per-address confirmation throttling (1 per project / 3 per instance
+  per 24 hours, HMAC-keyed), confirmation emails never include requester-supplied text or untrusted origins,
+  identical replies in every subscribe state, and automatic 7-day clean-up of unconfirmed signups.
+- Tiered public rate limits, automatic and manual attack mode (signups then require a verification challenge),
+  and an opt-in editable disposable-domain blocklist.
 - Email configuration: 5-level lookup order with provenance, category types, presets and built-ins, escaped
   HTML/Markdown layouts and templates, adapter sender checks, and safety rules 11.4.1-11.4.9 wired into the
   send paths.
