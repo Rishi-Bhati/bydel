@@ -7,6 +7,11 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- Multi-project database (`0002_multi_project.sql`). An existing single-project database upgrades with no
+  data loss into the `default` project.
+- Project routing by path (`/p/<slug>/...`) or custom host, project config validation, and `/health` with
+  the version and schema version.
+- Automated tests on the Workers runtime with real D1 (`npm test`) and a local seed script (`npm run seed:local`).
 - Repository set up from a working single-project newsletter engine (signup, confirm, unsubscribe and manage
   pages, admin, campaigns, outbox transport). Not ready to deploy; see `docs/HANDOFF.md`.
 - Every new instance starts with the admin password `bydel`; the first sign-in must set a new one before
