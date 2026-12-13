@@ -33,6 +33,9 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Public API v1 for subscribers (`/v1/subscribe`, `/v1/status`, `/v1/events`) with per-project tokens, CORS,
   rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
 - TypeScript (`clients/typescript/`) and Rust (`clients/rust/`) client libraries.
+- Email configuration: 5-level lookup order with provenance, category types, presets and built-ins, escaped
+  HTML/Markdown layouts and templates, adapter sender checks, and safety rules 11.4.1-11.4.9 wired into the
+  send paths.
 - New admin and public-page design ("Precision", design 20): herald banner, blackletter titles, light and dark.
 
 ### Removed
