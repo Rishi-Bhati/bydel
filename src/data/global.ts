@@ -6,7 +6,17 @@
  */
 import type { Env } from "../env";
 import { now } from "../env";
-import type { ConfigHistoryRow, DisposableDomainRow, InstanceRow, ProjectRow, ProjectStatus } from "./types";
+import type {
+  ConfigHistoryRow,
+  DeliveryEventRow,
+  DisposableDomainRow,
+  InstanceRow,
+  ProjectHostRow,
+  ProjectRow,
+  ProjectStatus,
+  SuppressionReason,
+  SuppressionRow,
+} from "./types";
 
 export const DEFAULT_PROJECT_ID = "default";
 
@@ -72,6 +82,326 @@ export async function addProjectHost(
   )
     .bind(host.trim().toLowerCase(), projectId, isPrimary ? 1 : 0)
     .run();
+}
+
+export async function updateInstance(
+  env: Env,
+  patch: { name?: string; public_url?: string; setup_done_at?: string | null },
+): Promise<InstanceRow | null> {
+  const existing = await env.DB.prepare(
+    "SELECT id, name, public_url, setup_done_at, schema_version FROM instance LIMIT 1",
+  ).first<InstanceRow>();
+  if (!existing) return null;
+  const sets: string[] = [];
+  const args: unknown[] = [];
+  if (patch.name !== undefined) {
+    sets.push("name = ?");
+    args.push(patch.name);
+  }
+  if (patch.public_url !== undefined) {
+    sets.push("public_url = ?");
+    args.push(patch.public_url);
+  }
+  if (patch.setup_done_at !== undefined) {
+    sets.push("setup_done_at = ?");
+    args.push(patch.setup_done_at);
+  }
+  if (sets.length) {
+    args.push(existing.id);
+    await env.DB.prepare(`UPDATE instance SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+  }
+  return (
+    (await env.DB.prepare(
+      "SELECT id, name, public_url, setup_done_at, schema_version FROM instance WHERE id = ?",
+    )
+      .bind(existing.id)
+      .first<InstanceRow>()) ?? null
+  );
+}
+
+export async function updateProject(
+  env: Env,
+  projectId: string,
+  patch: { name?: string; status?: ProjectStatus; config?: string },
+): Promise<ProjectRow | null> {
+  const sets: string[] = [];
+  const args: unknown[] = [];
+  if (patch.name !== undefined) {
+    sets.push("name = ?");
+    args.push(patch.name);
+  }
+  if (patch.status !== undefined) {
+    sets.push("status = ?");
+    args.push(patch.status);
+  }
+  if (patch.config !== undefined) {
+    sets.push("config = ?");
+    args.push(patch.config);
+  }
+  if (!sets.length) return getProject(env, projectId);
+  sets.push("updated_at = ?");
+  args.push(now(), projectId);
+  await env.DB.prepare(`UPDATE projects SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+  return getProject(env, projectId);
+}
+
+export async function listProjectHosts(env: Env, projectId?: string): Promise<ProjectHostRow[]> {
+  if (projectId !== undefined) {
+    const { results } = await env.DB.prepare(
+      "SELECT host, project_id, is_primary FROM project_hosts WHERE project_id = ? ORDER BY is_primary DESC, host ASC",
+    )
+      .bind(projectId)
+      .all<ProjectHostRow>();
+    return (results ?? []) as ProjectHostRow[];
+  }
+  const { results } = await env.DB.prepare(
+    "SELECT host, project_id, is_primary FROM project_hosts ORDER BY project_id ASC, is_primary DESC, host ASC",
+  ).all<ProjectHostRow>();
+  return (results ?? []) as ProjectHostRow[];
+}
+
+export async function getProjectHost(env: Env, host: string): Promise<ProjectHostRow | null> {
+  return (
+    (await env.DB.prepare("SELECT host, project_id, is_primary FROM project_hosts WHERE lower(host) = ?")
+      .bind(host.trim().toLowerCase())
+      .first<ProjectHostRow>()) ?? null
+  );
+}
+
+export async function removeProjectHost(env: Env, projectId: string, host: string): Promise<boolean> {
+  const res = await env.DB.prepare(
+    "DELETE FROM project_hosts WHERE project_id = ? AND lower(host) = ?",
+  )
+    .bind(projectId, host.trim().toLowerCase())
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function replaceProjectHosts(
+  env: Env,
+  projectId: string,
+  hosts: { host: string; isPrimary?: boolean }[],
+): Promise<void> {
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare("DELETE FROM project_hosts WHERE project_id = ?").bind(projectId),
+  ];
+  for (const h of hosts) {
+    statements.push(
+      env.DB.prepare(
+        "INSERT INTO project_hosts (host, project_id, is_primary) VALUES (?, ?, ?)",
+      ).bind(h.host.trim().toLowerCase(), projectId, h.isPrimary ? 1 : 0),
+    );
+  }
+  await env.DB.batch(statements);
+}
+
+export async function getSuppression(env: Env, email: string): Promise<SuppressionRow | null> {
+  return (
+    (await env.DB.prepare(
+      "SELECT email, reason, project_id, created_at FROM suppressions WHERE email = ?",
+    )
+      .bind(email.trim().toLowerCase())
+      .first<SuppressionRow>()) ?? null
+  );
+}
+
+export async function removeSuppression(env: Env, email: string): Promise<boolean> {
+  const res = await env.DB.prepare("DELETE FROM suppressions WHERE email = ?")
+    .bind(email.trim().toLowerCase())
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function countSuppressions(env: Env): Promise<number> {
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM suppressions").first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export async function listSuppressions(
+  env: Env,
+  opts: { query?: string; reason?: SuppressionReason | string; projectId?: string; limit?: number; offset?: number } = {},
+): Promise<{ total: number; rows: SuppressionRow[] }> {
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 10_000);
+  const offset = Math.max(opts.offset ?? 0, 0);
+  const where: string[] = [];
+  const args: unknown[] = [];
+  const q = opts.query?.trim().toLowerCase();
+  if (q) {
+    where.push("email LIKE ?");
+    args.push(`%${q}%`);
+  }
+  if (opts.reason) {
+    where.push("reason = ?");
+    args.push(opts.reason);
+  }
+  if (opts.projectId) {
+    where.push(
+      "(project_id = ? OR EXISTS (SELECT 1 FROM subscribers sub WHERE sub.project_id = ? AND sub.email = suppressions.email))",
+    );
+    args.push(opts.projectId, opts.projectId);
+  }
+  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS n FROM suppressions ${clause}`)
+    .bind(...args)
+    .first<{ n: number }>();
+  const { results } = await env.DB.prepare(
+    `SELECT email, reason, project_id, created_at
+     FROM suppressions ${clause}
+     ORDER BY created_at DESC
+     LIMIT ? OFFSET ?`,
+  )
+    .bind(...args, limit, offset)
+    .all<SuppressionRow>();
+  return { total: totalRow?.n ?? 0, rows: (results ?? []) as SuppressionRow[] };
+}
+
+export async function getConfigHistoryById(env: Env, id: number): Promise<ConfigHistoryRow | null> {
+  return (
+    (await env.DB.prepare(
+      "SELECT id, project_id, entity, entity_id, before_json, after_json, changed_at FROM config_history WHERE id = ?",
+    )
+      .bind(id)
+      .first<ConfigHistoryRow>()) ?? null
+  );
+}
+
+export async function listConfigHistoryPaged(
+  env: Env,
+  opts: { projectId?: string | null; entity?: string; limit?: number; offset?: number } = {},
+): Promise<{ total: number; rows: ConfigHistoryRow[] }> {
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (opts.projectId !== undefined) {
+    if (opts.projectId === null) {
+      where.push("project_id IS NULL");
+    } else {
+      where.push("project_id = ?");
+      args.push(opts.projectId);
+    }
+  }
+  if (opts.entity) {
+    where.push("entity = ?");
+    args.push(opts.entity);
+  }
+  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+  const offset = Math.max(opts.offset ?? 0, 0);
+  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS n FROM config_history ${clause}`)
+    .bind(...args)
+    .first<{ n: number }>();
+  const { results } = await env.DB.prepare(
+    `SELECT id, project_id, entity, entity_id, before_json, after_json, changed_at
+     FROM config_history ${clause}
+     ORDER BY id DESC LIMIT ? OFFSET ?`,
+  )
+    .bind(...args, limit, offset)
+    .all<ConfigHistoryRow>();
+  return { total: totalRow?.n ?? 0, rows: (results ?? []) as ConfigHistoryRow[] };
+}
+
+export async function listRecentDeliveryEvents(
+  env: Env,
+  connectionId: string,
+  limit = 50,
+): Promise<DeliveryEventRow[]> {
+  const clamped = Math.min(Math.max(limit, 1), 200);
+  const { results } = await env.DB.prepare(
+    `SELECT id, connection_id, project_id, message_id, event_id, type, bounce_kind, detail, created_at
+     FROM delivery_events
+     WHERE connection_id = ?
+     ORDER BY id DESC
+     LIMIT ?`,
+  )
+    .bind(connectionId, clamped)
+    .all<DeliveryEventRow>();
+  return (results ?? []) as DeliveryEventRow[];
+}
+
+export interface ProjectSummaryStats {
+  project_id: string;
+  subscribed: number;
+  pending: number;
+  unsubscribed: number;
+  bounced: number;
+  complained: number;
+  campaigns_total: number;
+  campaigns_sent: number;
+}
+
+export async function allProjectsOverviewStats(env: Env): Promise<Map<string, ProjectSummaryStats>> {
+  const [subRes, campRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT project_id,
+         SUM(CASE WHEN status = 'subscribed' THEN 1 ELSE 0 END) AS subscribed,
+         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN status = 'unsubscribed' THEN 1 ELSE 0 END) AS unsubscribed,
+         SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) AS bounced,
+         SUM(CASE WHEN status = 'complained' THEN 1 ELSE 0 END) AS complained
+       FROM subscribers
+       GROUP BY project_id`,
+    ).all<{
+      project_id: string;
+      subscribed: number;
+      pending: number;
+      unsubscribed: number;
+      bounced: number;
+      complained: number;
+    }>(),
+    env.DB.prepare(
+      `SELECT project_id,
+         COUNT(*) AS campaigns_total,
+         SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS campaigns_sent
+       FROM campaigns
+       GROUP BY project_id`,
+    ).all<{ project_id: string; campaigns_total: number; campaigns_sent: number }>(),
+  ]);
+
+  const map = new Map<string, ProjectSummaryStats>();
+  const ensure = (projectId: string): ProjectSummaryStats => {
+    let item = map.get(projectId);
+    if (!item) {
+      item = {
+        project_id: projectId,
+        subscribed: 0,
+        pending: 0,
+        unsubscribed: 0,
+        bounced: 0,
+        complained: 0,
+        campaigns_total: 0,
+        campaigns_sent: 0,
+      };
+      map.set(projectId, item);
+    }
+    return item;
+  };
+
+  for (const r of (subRes.results ?? []) as Array<{
+    project_id: string;
+    subscribed: number;
+    pending: number;
+    unsubscribed: number;
+    bounced: number;
+    complained: number;
+  }>) {
+    const item = ensure(r.project_id);
+    item.subscribed = r.subscribed ?? 0;
+    item.pending = r.pending ?? 0;
+    item.unsubscribed = r.unsubscribed ?? 0;
+    item.bounced = r.bounced ?? 0;
+    item.complained = r.complained ?? 0;
+  }
+
+  for (const r of (campRes.results ?? []) as Array<{
+    project_id: string;
+    campaigns_total: number;
+    campaigns_sent: number;
+  }>) {
+    const item = ensure(r.project_id);
+    item.campaigns_total = r.campaigns_total ?? 0;
+    item.campaigns_sent = r.campaigns_sent ?? 0;
+  }
+
+  return map;
 }
 
 /** Cron scans pending campaigns across active projects, then delegates to each project's scope. */
