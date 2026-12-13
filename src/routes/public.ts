@@ -44,6 +44,7 @@ import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import { renderMarkdown, renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
+import { handleProjectSend } from "../send-api";
 import {
   linkToken,
   newConfirmToken,
@@ -105,6 +106,12 @@ export async function handlePublic(
         ...SECURITY_HEADERS,
       },
     });
+  }
+
+  // --- Project Send API (design/12-send-api.md, H15) ----------------------
+  if (path === "/v1/send") {
+    if (method !== "POST") return methodNotAllowed(["POST"]);
+    return handleProjectSend(request, env, resolved);
   }
 
   // --- Versioned Public API v1 (/v1/*) ------------------------------------

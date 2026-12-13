@@ -72,6 +72,18 @@ export interface TemplateRow {
   updated_at: string;
 }
 
+export interface ProjectApiKeyRow {
+  project_id: string;
+  id: string;
+  label: string;
+  key_prefix: string;
+  key_hash: string;
+  categories: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
 export interface ConfigHistoryRow {
   id: number;
   project_id: string | null;
