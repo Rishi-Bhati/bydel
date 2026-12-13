@@ -1,6 +1,6 @@
 # Unsent adapter
 
-Delivers email through [Unsent](https://github.com/Reportary/unsent) — a self-hosted email queue and failover Worker on Cloudflare — using the Unsent HTTP API (or a Cloudflare Workers service binding) with zero external dependencies.
+Delivers email through Unsent — a self-hosted email queue and failover Worker on Cloudflare — using the Unsent HTTP API (or a Cloudflare Workers service binding) with zero external dependencies.
 
 ## Settings
 
