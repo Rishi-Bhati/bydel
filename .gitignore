@@ -13,5 +13,5 @@ wrangler.jsonc
 # Optional local list of names that must never appear in this repo (see scripts/check-repo-rules.mjs).
 .operator-denylist
 
-# Notes about your own deployment (hosts, accounts, projects). Never committed; see docs/README.md.
-docs/local/
+# Docs (handoff, roadmap, design, decisions, local notes) stay on the maintainer's machine. Never pushed.
+docs/

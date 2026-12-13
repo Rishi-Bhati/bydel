@@ -4,8 +4,7 @@ Self-hosted, multi-project email engine for Cloudflare Workers and D1: subscribe
 kind of email your projects send.
 
 > **Status: pre-alpha, not ready to deploy.** The code here is a working single-project newsletter engine that
-> is being turned into Bydel. The docs index is [`docs/README.md`](docs/README.md) and the current state
-> is in [`docs/HANDOFF.md`](docs/HANDOFF.md).
+> is being turned into Bydel.
 
 ## What it will do
 
