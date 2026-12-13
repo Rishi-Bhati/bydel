@@ -22,4 +22,4 @@ CREATE TABLE public_request_log (
 );
 CREATE INDEX public_request_log_project_idx ON public_request_log(project_id, id DESC);
 
-UPDATE instance SET schema_version = 3;
+UPDATE instance SET schema_version = 4;
