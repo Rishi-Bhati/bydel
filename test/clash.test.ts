@@ -1938,4 +1938,45 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
     );
     expect(allowedEvtB.status).toBe(200);
   });
+
+  clashCase(
+    "public GET /embed/v1.js injects only the resolved project URL and never leaks across projects",
+    async (ctx) => {
+      const [resA, resB, hostA, hostB] = await Promise.all([
+        ctx.fetchA("/embed/v1.js"),
+        ctx.fetchB("/embed/v1.js"),
+        ctx.fetchHostA("/embed/v1.js"),
+        ctx.fetchHostB("/embed/v1.js"),
+      ]);
+      const [bodyA, bodyB, hostBodyA, hostBodyB] = await Promise.all([
+        resA.text(),
+        resB.text(),
+        hostA.text(),
+        hostB.text(),
+      ]);
+      return {
+        statusA: resA.status,
+        statusB: resB.status,
+        bodyA,
+        bodyB,
+        hostBodyA,
+        hostBodyB,
+        urlA: `https://example.com/p/${ctx.fixture.projectA}`,
+        urlB: `https://example.com/p/${ctx.fixture.projectB}`,
+      };
+    },
+    async () => ({}),
+    (res) => {
+      expect(res.statusA).toBe(200);
+      expect(res.statusB).toBe(200);
+      expect(res.bodyA).toContain(res.urlA);
+      expect(res.bodyA).not.toContain(res.urlB);
+      expect(res.bodyB).toContain(res.urlB);
+      expect(res.bodyB).not.toContain(res.urlA);
+      expect(res.hostBodyA).toContain("https://alpha.example.com");
+      expect(res.hostBodyA).not.toContain("https://beta.example.com");
+      expect(res.hostBodyB).toContain("https://beta.example.com");
+      expect(res.hostBodyB).not.toContain("https://alpha.example.com");
+    },
+  );
 });

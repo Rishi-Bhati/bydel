@@ -555,11 +555,13 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     expect(unsubPost.status).toBe(200);
     expect((await dbA.subscriberById(sub.id))?.status).toBe("unsubscribed");
 
-    // Embed script placeholder
+    // Embed script v1 (real bundle with project URL injected)
     const embedRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/embed/v1.js`);
     expect(embedRes.status).toBe(200);
     expect(embedRes.headers.get("content-type")).toContain("application/javascript");
-    expect(await embedRes.text()).toContain("Bydel embed script v1 placeholder");
+    const embedText = await embedRes.text();
+    expect(embedText).toContain(`https://bydel.example.com/p/${clash.projectA}`);
+    expect(embedText).toContain("data-bydel-form");
   });
 
   // -------------------------------------------------------------------------
