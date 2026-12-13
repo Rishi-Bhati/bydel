@@ -1,0 +1,121 @@
+# `bydel-client`
+
+Zero-dependency TypeScript/JavaScript client library for [Bydel](../../README.md) (web, Electron, Node.js), plus an optional accessible `<BydelPrompt>` React component.
+
+Conforms to [`clients/SPEC.md`](../SPEC.md) (Public API v1) and passes all 50 shared conformance fixtures in [`clients/fixtures/`](../fixtures/).
+
+## Features
+
+- **Zero runtime dependencies** (~4.6 KB gzipped core ESM)
+- **Browser-safe core entry (`bydel-client`)** with zero `node:*` imports
+- **Node/Electron file storage (`bydel-client/node`)** via `fileStorage(path)`
+- **Optional React component (`bydel-client/react`)** (`<BydelPrompt>`, styled or headless render-prop, accessible & keyboard-usable, React as an optional peer dependency)
+- Full prompt state machine (`not_asked`, `later`, `never`, `pending`, `subscribed`)
+- Server-driven `prompt_policy` timing (`first_ask_after_days`, `reask_after_days`, `max_asks`)
+- Daily `sync()` throttling (24h) with `ETag` / `If-None-Match` and clock-skew safety
+- Offline queue (50-item cap, event deduplication, FIFO flush, exponential backoff with jitter, `Retry-After`)
+- `challenge_required` browser handoff via `openUrl`
+- Storage v1 schema, corruption recovery, v0→v1 migration, and forward-compatibility
+- Injectable `fetch` (or `http`), `now`/`clock`, `random`/`rng`, and `uuid` for deterministic tests
+
+## Installation
+
+```sh
+npm install bydel-client
+```
+
+## Quick Start (Web / Browser)
+
+```ts
+import { Bydel, localStorageStorage } from "bydel-client";
+
+const bydel = new Bydel({
+  projectUrl: "https://news.example.com", // or "https://bydel.example.com/p/example"
+  platform: "website",
+  storage: localStorageStorage(),
+});
+
+await bydel.sync();
+
+if (bydel.prompt.shouldAsk({ goodMoment: true })) {
+  bydel.prompt.shown();
+  // Show your own UI, or use <BydelPrompt client={bydel} />
+}
+
+const result = await bydel.prompt.subscribe({
+  email: "user@example.com",
+  name: "Alex",
+});
+```
+
+## Quick Start (Electron / Node.js)
+
+```ts
+import { Bydel } from "bydel-client";
+import { fileStorage } from "bydel-client/node";
+
+const bydel = new Bydel({
+  projectUrl: "https://news.example.com",
+  platform: "linux",
+  version: "3.1.0-beta.2",
+  buildChannel: "beta",
+  storage: fileStorage("/path/to/app-config/bydel.json"),
+  openUrl: (url) => {
+    // e.g. Electron shell.openExternal(url)
+  },
+});
+
+await bydel.sync();
+```
+
+## React Component (`bydel-client/react`)
+
+```tsx
+import { BydelPrompt } from "bydel-client/react";
+
+export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
+  return (
+    <BydelPrompt
+      client={bydel}
+      goodMoment={true}
+      onSubscribe={(res) => console.log(res)}
+    />
+  );
+}
+```
+
+Or use headless mode via a `children` render prop:
+
+```tsx
+<BydelPrompt client={bydel} goodMoment={true}>
+  {({ email, setEmail, submit, later, never, error, view }) => (
+    /* Render your own UI */
+    null
+  )}
+</BydelPrompt>
+```
+
+## API Overview
+
+- `new Bydel(options)` / `await Bydel.create(options)` (for async storage adapters)
+- `await bydel.sync({ force?: boolean })`
+- `bydel.prompt.shouldAsk({ goodMoment })`
+- `bydel.prompt.shown()`
+- `await bydel.prompt.subscribe({ email, name?, channel?, topics?, turnstileToken? })`
+- `bydel.prompt.later()`
+- `bydel.prompt.never()`
+- `bydel.settingsOpened()`
+- `bydel.state()`
+- `bydel.config()`
+- `bydel.installId()`
+
+### Storage Adapters
+
+- `memoryStorage(initial?)` (`bydel-client`)
+- `localStorageStorage(key?)` / `localStorageAdapter(key?)` (`bydel-client`)
+- `fileStorage(filePath)` (`bydel-client/node`)
+- Custom sync or async `BydelStorage`: `{ get(): string | null | Promise<string | null>; set(val: string): void | Promise<void> }`
+
+## License
+
+`bydel-client` is licensed under the **MIT** License (see [`LICENSE`](./LICENSE)), so apps and websites can embed it freely. The Bydel server itself is licensed under **AGPL-3.0-only**.

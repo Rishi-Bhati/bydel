@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to `bydel-client` will be documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-14
+
+### Added
+
+- Core `Bydel` client implementing Public API v1 (`SPEC.md`): state machine, `prompt_policy` timing, daily `sync()` with `ETag` caching, offline queue (50-item cap, deduplication, exponential backoff with jitter, `Retry-After`), `challenge_required` `openUrl` handoff, storage v1 migration, and privacy rules (`events: false`, random `install_id`, no stored email except while queued offline).
+- Storage adapters: `memoryStorage()`, `localStorageStorage()` / `localStorageAdapter()`, and `fileStorage(path)` in `bydel-client/node`.
+- Async storage initialization support via `Bydel.create(options)` and `bydel.init()`.
+- Optional accessible `<BydelPrompt>` React component in `bydel-client/react` (styled or headless render-prop, keyboard usable, React peer dependency only).
+- ESM, CJS, and `.d.ts` build pipeline (`dist/`).
+- Conformance test harness running all 50 shared fixtures against `clients/fake-server/server.mjs` plus unit and bundle-size tests.
