@@ -1,23 +1,25 @@
 /**
  * Delivery target resolution (design 11.1 + 7.8):
- * Resolves sender, reply-to, connection, adapter, route, priority, and project config.
+ * Delegates to `resolveEmailConfig` for the full 5-row lookup order with provenance,
+ * and maps it to the delivery pipeline's `ResolvedDeliveryTarget`.
  */
 import type { Env } from "../env";
-import { parseProjectConfig, type ProjectConfig } from "../config";
-import { getAdapter } from "../adapters/registry";
+import type { ProjectConfig } from "../config";
 import type { Adapter, Priority as AdapterPriority } from "../adapters/types";
 import {
   DEFAULT_PROJECT_ID,
-  getProject,
-  scope,
-  type CategoryRow,
   type CategoryType,
   type ConnectionRow,
+  type LayoutRow,
   type Priority,
   type SenderRow,
 } from "../data";
+import {
+  resolveEmailConfig,
+  type ConfigSource,
+  type ResolvedEmailConfig,
+} from "../email-config";
 import { mailConfig } from "../settings";
-import { resolveConnectionRow } from "./connections";
 
 export interface ResolvedDeliveryTarget {
   projectId: string;
@@ -27,14 +29,21 @@ export interface ResolvedDeliveryTarget {
   categoryPriority: Priority;
   adapterPriority: AdapterPriority;
   categoryDailyShare: number | null;
+  categoryLabel: string;
+  categoryDescription: string;
   senderId: string;
+  senderRow: SenderRow | null;
+  senderSource: ConfigSource;
   from: string;
   replyTo?: string;
   route?: string;
   connectionRow: ConnectionRow;
   adapter: Adapter;
+  layout: Pick<LayoutRow, "id" | "name" | "html" | "text">;
+  layoutSource: ConfigSource;
   footerAddress: string;
   unsubscribeMailto: string;
+  emailConfig: ResolvedEmailConfig;
 }
 
 function mapAdapterPriority(p: Priority): AdapterPriority {
@@ -43,95 +52,60 @@ function mapAdapterPriority(p: Priority): AdapterPriority {
   return "normal";
 }
 
-function inferCategoryType(categoryId: string): CategoryType {
-  if (
-    categoryId === "confirm" ||
-    categoryId === "already_subscribed" ||
-    categoryId === "welcome" ||
-    categoryId === "preferences_saved" ||
-    categoryId === "unsubscribed" ||
-    categoryId === "test"
-  ) {
-    return "system";
-  }
-  return "topic";
-}
-
-function inferPriority(type: CategoryType): Priority {
-  return type === "system" || type === "transactional" ? "immediate" : "normal";
-}
-
 export async function resolveDeliveryTarget(
   env: Env,
   projectId: string,
   categoryId: string,
-  overrides?: { replyTo?: string; connectionId?: string },
+  overrides?: { replyTo?: string; connectionId?: string; campaignLayoutId?: string | null },
 ): Promise<ResolvedDeliveryTarget> {
-  const projectRow = await getProject(env, projectId);
-  const projectConfig = parseProjectConfig(projectRow?.config ?? "{}");
-  const db = scope(env, projectId);
+  const emailConfig = await resolveEmailConfig(env, projectId, categoryId, {
+    campaignLayoutId: overrides?.campaignLayoutId ?? null,
+    replyToOverride: overrides?.replyTo ?? null,
+    connectionIdOverride: overrides?.connectionId ?? null,
+  });
 
-  const category: CategoryRow | null = await db.getCategory(categoryId);
-  const categoryType: CategoryType = category?.type ?? inferCategoryType(categoryId);
-  const categoryPriority: Priority = category?.priority ?? inferPriority(categoryType);
-
-  // 11.1 Sender: category.sender_id -> project defaults.sender_id -> 'default'
-  const senderId = category?.sender_id ?? projectConfig.defaults.sender_id ?? "default";
-  const sender: SenderRow | null = await db.getSender(senderId);
-
+  const sender = emailConfig.sender.value;
   let fromName: string;
   let fromAddress: string;
-  let resolvedReplyTo: string | undefined;
+  let resolvedReplyTo: string | undefined = emailConfig.replyTo.effectiveValue ?? undefined;
   let footerAddress: string;
 
   if (projectId === DEFAULT_PROJECT_ID) {
     const legacy = await mailConfig(env);
     fromName = sender?.from_name || legacy.fromName;
     fromAddress = sender?.from_address || legacy.fromAddress;
-    // 11.1 Reply-to: override -> category.reply_to -> sender.reply_to -> legacy replyTo
-    resolvedReplyTo =
-      overrides?.replyTo ??
-      category?.reply_to ??
-      sender?.reply_to ??
-      legacy.replyTo ??
-      undefined;
+    if (!resolvedReplyTo && emailConfig.replyTo.source === "none" && emailConfig.adapter.capabilities.replyTo) {
+      resolvedReplyTo = legacy.replyTo ?? undefined;
+    }
     footerAddress = legacy.footerAddress;
   } else {
-    fromName = sender?.from_name || projectConfig.brand.wordmark || "Bydel";
-    fromAddress = sender?.from_address || "news@example.com";
-    resolvedReplyTo = overrides?.replyTo ?? category?.reply_to ?? sender?.reply_to ?? undefined;
-    footerAddress = projectConfig.brand.footer_address || "Example Ltd, City, Country";
+    fromName = sender?.from_name || emailConfig.projectConfig.brand.wordmark || "Bydel";
+    fromAddress = sender?.from_address || "";
+    footerAddress = emailConfig.projectConfig.brand.footer_address || "Example Ltd, City, Country";
   }
-
-  // 7.8 Connection: override -> sender.connection_id -> project.defaults.connection_id -> instance default
-  const connectionRow = await resolveConnectionRow(env, {
-    senderConnectionId: overrides?.connectionId ?? sender?.connection_id ?? null,
-    projectConnectionId: projectConfig.defaults.connection_id ?? null,
-  });
-
-  const adapter = getAdapter(connectionRow.adapter);
-  if (!adapter) {
-    throw new Error(`unknown_adapter:${connectionRow.adapter}`);
-  }
-
-  // 7.3: if adapter lacks replyTo capability, drop reply-to cleanly.
-  const effectiveReplyTo = adapter.capabilities.replyTo ? resolvedReplyTo : undefined;
 
   return {
     projectId,
-    projectConfig,
+    projectConfig: emailConfig.projectConfig,
     categoryId,
-    categoryType,
-    categoryPriority,
-    adapterPriority: mapAdapterPriority(categoryPriority),
-    categoryDailyShare: category?.daily_share ?? null,
-    senderId: sender?.id ?? senderId,
-    from: `${fromName} <${fromAddress}>`,
-    replyTo: effectiveReplyTo,
-    route: sender?.route ?? undefined,
-    connectionRow,
-    adapter,
+    categoryType: emailConfig.categoryType,
+    categoryPriority: emailConfig.categoryPriority,
+    adapterPriority: mapAdapterPriority(emailConfig.categoryPriority),
+    categoryDailyShare: emailConfig.category?.daily_share ?? null,
+    categoryLabel: emailConfig.category?.label ?? categoryId,
+    categoryDescription: emailConfig.category?.description ?? "",
+    senderId: sender?.id ?? emailConfig.projectConfig.defaults.sender_id ?? "default",
+    senderRow: sender,
+    senderSource: emailConfig.sender.source,
+    from: fromAddress ? `${fromName} <${fromAddress}>` : "",
+    replyTo: resolvedReplyTo,
+    route: emailConfig.route.value ?? undefined,
+    connectionRow: emailConfig.connection.value,
+    adapter: emailConfig.adapter,
+    layout: emailConfig.layout.value,
+    layoutSource: emailConfig.layout.source,
     footerAddress,
-    unsubscribeMailto: projectConfig.unsubscribe_mailto || "unsubscribe@example.com",
+    unsubscribeMailto: emailConfig.projectConfig.unsubscribe_mailto || "unsubscribe@example.com",
+    emailConfig,
   };
 }

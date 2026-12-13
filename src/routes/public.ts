@@ -35,6 +35,8 @@ import {
 import { checkPublicRateLimit } from "../ratelimit";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
+import { renderMarkdown, renderText } from "../markdown";
+import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
 import {
   linkToken,
   newConfirmToken,
@@ -574,28 +576,159 @@ async function deliverConfirmation(
   const origin = url.origin || siteOrigin(env);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const rendered = renderSystemEmail({
-    heading: `Confirm your ${wordmark} subscription`,
-    body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
-    actionLabel: "Confirm subscription",
-    actionUrl: `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`,
-    footnote: "This link works for 7 days.",
-    footerAddress,
-    reason: `You asked to confirm this address for ${wordmark} news.`,
-  });
+  const confirmUrl = `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`;
+  const db = scope(env, resolved.project.id);
+  const customTemplate = await db.getTemplate("confirm");
+
+  let subject = `Confirm your ${wordmark} subscription`;
+  let renderedHtml: string;
+  let renderedText: string;
+
+  if (customTemplate) {
+    const emailCfg = await resolveEmailConfig(env, resolved.project.id, "confirm");
+    const tpl = renderTemplate(customTemplate, {
+      confirmUrl,
+      footerAddress,
+      brand: resolved.config.brand,
+      subscriber: { email: to },
+      category: {
+        id: "confirm",
+        label: emailCfg.category?.label ?? "Confirmation",
+        description: emailCfg.category?.description ?? "",
+      },
+    });
+    const laid = renderLayout(emailCfg.layout.value, {
+      contentHtml: renderMarkdown(tpl.bodyMd),
+      contentText: renderText(tpl.bodyMd),
+      subject: tpl.subject,
+      preheader: tpl.preheader,
+      confirmUrl,
+      footerAddress,
+      brand: resolved.config.brand,
+      subscriber: { email: to },
+      category: {
+        id: "confirm",
+        label: emailCfg.category?.label ?? "Confirmation",
+        description: emailCfg.category?.description ?? "",
+      },
+    });
+    subject = tpl.subject;
+    renderedHtml = laid.html;
+    renderedText = laid.text;
+  } else {
+    const rendered = renderSystemEmail({
+      heading: `Confirm your ${wordmark} subscription`,
+      body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
+      actionLabel: "Confirm subscription",
+      actionUrl: confirmUrl,
+      footnote: "This link works for 7 days.",
+      footerAddress,
+      reason: `You asked to confirm this address for ${wordmark} news.`,
+    });
+    renderedHtml = rendered.html;
+    renderedText = rendered.text;
+  }
+
   try {
     const result = await sendImmediateMessage(env, {
       projectId: resolved.project.id,
       categoryId: "confirm",
       to,
-      subject: `Confirm your ${wordmark} subscription`,
-      html: rendered.html,
-      text: rendered.text,
+      subject,
+      html: renderedHtml,
+      text: renderedText,
       subscriberId: subscriberId ?? null,
     });
     return result.ok;
   } catch {
     return false;
+  }
+}
+
+async function deliverWelcomeIfEnabled(
+  env: Env,
+  url: URL,
+  resolved: ResolvedProject,
+  to: string,
+  subscriberId: string,
+  name: string | null,
+): Promise<void> {
+  const db = scope(env, resolved.project.id);
+  const welcomeCat = await db.getCategory("welcome");
+  if (!welcomeCat || welcomeCat.enabled !== 1) return;
+
+  const origin = url.origin || siteOrigin(env);
+  const wordmark = resolved.config.brand.wordmark || "Bydel";
+  const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
+  const unsubUrl = `${origin}${resolved.basePath}/subscribe/unsubscribe?t=${await linkToken(
+    env,
+    subscriberId,
+    "unsubscribe",
+    resolved.project.id,
+  )}`;
+  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
+    env,
+    subscriberId,
+    "manage",
+    resolved.project.id,
+  )}`;
+
+  const customTemplate = await db.getTemplate("welcome");
+  let subject = `Welcome to ${wordmark}`;
+  let renderedHtml: string;
+  let renderedText: string;
+
+  if (customTemplate) {
+    const emailCfg = await resolveEmailConfig(env, resolved.project.id, "welcome");
+    const tpl = renderTemplate(customTemplate, {
+      unsubscribeUrl: unsubUrl,
+      manageUrl,
+      footerAddress,
+      brand: resolved.config.brand,
+      subscriber: { email: to, name },
+      category: { id: "welcome", label: welcomeCat.label, description: welcomeCat.description },
+    });
+    const laid = renderLayout(emailCfg.layout.value, {
+      contentHtml: renderMarkdown(tpl.bodyMd),
+      contentText: renderText(tpl.bodyMd),
+      subject: tpl.subject,
+      preheader: tpl.preheader,
+      unsubscribeUrl: unsubUrl,
+      manageUrl,
+      footerAddress,
+      brand: resolved.config.brand,
+      subscriber: { email: to, name },
+      category: { id: "welcome", label: welcomeCat.label, description: welcomeCat.description },
+    });
+    subject = tpl.subject;
+    renderedHtml = laid.html;
+    renderedText = laid.text;
+  } else {
+    const rendered = renderSystemEmail({
+      heading: `Welcome to ${wordmark}`,
+      body: "Not you, or changed your mind? Unsubscribe with one click below. Otherwise, you are all set.",
+      actionLabel: "Unsubscribe with one click",
+      actionUrl: unsubUrl,
+      footnote: `Manage preferences: ${manageUrl}`,
+      footerAddress,
+      reason: `You were just subscribed to ${wordmark}.`,
+    });
+    renderedHtml = rendered.html;
+    renderedText = rendered.text;
+  }
+
+  try {
+    await sendImmediateMessage(env, {
+      projectId: resolved.project.id,
+      categoryId: "welcome",
+      to,
+      subject,
+      html: renderedHtml,
+      text: renderedText,
+      subscriberId,
+    });
+  } catch {
+    // Public response must never leak delivery errors.
   }
 }
 
@@ -974,6 +1107,7 @@ async function subscribeV1(
         consentAt: at,
         at,
       });
+      await deliverWelcomeIfEnabled(env, url, resolved, email, subscriberId, name);
     }
 
     if (optedOutTopics !== null) {

@@ -54,6 +54,34 @@ export interface CategoryRow {
   builtin: number;
 }
 
+export interface LayoutRow {
+  project_id: string;
+  id: string;
+  name: string;
+  html: string;
+  text: string;
+  updated_at: string;
+}
+
+export interface TemplateRow {
+  project_id: string;
+  category_id: string;
+  subject: string;
+  preheader: string;
+  body_md: string;
+  updated_at: string;
+}
+
+export interface ConfigHistoryRow {
+  id: number;
+  project_id: string | null;
+  entity: string;
+  entity_id: string;
+  before_json: string | null;
+  after_json: string | null;
+  changed_at: string;
+}
+
 export interface SubscriberRow {
   project_id: string;
   id: string;
