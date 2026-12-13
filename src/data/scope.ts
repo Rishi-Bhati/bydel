@@ -17,6 +17,9 @@ import type {
   ProjectApiKeyRow,
   ProjectAttackStateRow,
   PublicRequestLogRow,
+  ReconfirmCampaignRow,
+  ReconfirmCampaignStatus,
+  ReconfirmRecipientRow,
   SenderRow,
   SignupRateWindowRow,
   SubscriberRow,
@@ -165,6 +168,7 @@ export function scope(env: Env, projectId: string) {
       consentMethod?: ConsentMethod;
       consentSource?: string;
       consentAt?: string | null;
+      consentTextVersion?: string | null;
       at: string;
     }): Promise<void> {
       await run(
@@ -173,7 +177,7 @@ export function scope(env: Env, projectId: string) {
             confirm_hash, confirm_expires_at, confirmed_at, unsubscribed_at,
             consent_method, consent_source, consent_at, consent_text_version,
             last_seen_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)`,
         projectId,
         input.id,
         input.email,
@@ -189,6 +193,7 @@ export function scope(env: Env, projectId: string) {
         input.consentMethod ?? "double_opt_in",
         input.consentSource ?? (input.source === "website" ? "website" : "app"),
         input.consentAt ?? null,
+        input.consentTextVersion ?? null,
         input.at,
         input.at,
       );
@@ -513,15 +518,23 @@ export function scope(env: Env, projectId: string) {
       confirmHash: string,
       confirmExpiresAt: string,
       at: string,
+      opts: { consentSource?: string; consentTextVersion?: string | null } = {},
     ): Promise<void> {
       await run(
         `UPDATE subscribers
          SET name = COALESCE(?, name), status = 'pending', confirmed_at = NULL,
-             unsubscribed_at = NULL, confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
+             unsubscribed_at = NULL, confirm_hash = ?, confirm_expires_at = ?,
+             consent_method = 'double_opt_in',
+             consent_source = COALESCE(?, consent_source),
+             consent_at = NULL,
+             consent_text_version = COALESCE(?, consent_text_version),
+             updated_at = ?
          WHERE project_id = ? AND id = ?`,
         name,
         confirmHash,
         confirmExpiresAt,
+        opts.consentSource ?? null,
+        opts.consentTextVersion ?? null,
         at,
         projectId,
         id,
@@ -533,17 +546,20 @@ export function scope(env: Env, projectId: string) {
       name: string | null,
       consentSource: string,
       at: string,
+      consentTextVersion: string | null = null,
     ): Promise<void> {
       await run(
         `UPDATE subscribers
          SET name = COALESCE(?, name), status = 'subscribed', confirmed_at = ?,
              consent_method = 'single_opt_in', consent_source = ?, consent_at = ?,
+             consent_text_version = COALESCE(?, consent_text_version),
              confirm_hash = NULL, confirm_expires_at = NULL, updated_at = ?
          WHERE project_id = ? AND id = ? AND status = 'pending'`,
         name,
         at,
         consentSource,
         at,
+        consentTextVersion,
         at,
         projectId,
         id,
@@ -1865,6 +1881,297 @@ export function scope(env: Env, projectId: string) {
         "DELETE FROM project_api_keys WHERE project_id = ? AND id = ?",
         projectId,
         id,
+      );
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    // --- Re-confirm campaigns (design/11-email-config.md 11.5, S6) --------
+
+    async countSingleOptInSubscribers(): Promise<number> {
+      const row = await one<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM subscribers
+         WHERE project_id = ? AND status = 'subscribed' AND consent_method = 'single_opt_in'`,
+        projectId,
+      );
+      return row?.n ?? 0;
+    },
+
+    listSingleOptInSubscribers(limit = 5000): Promise<SubscriberRow[]> {
+      return all<SubscriberRow>(
+        `SELECT * FROM subscribers
+         WHERE project_id = ? AND status = 'subscribed' AND consent_method = 'single_opt_in'
+         ORDER BY created_at ASC
+         LIMIT ?`,
+        projectId,
+        limit,
+      );
+    },
+
+    listReconfirmCampaigns(limit = 50): Promise<ReconfirmCampaignRow[]> {
+      return all<ReconfirmCampaignRow>(
+        `SELECT * FROM reconfirm_campaigns
+         WHERE project_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`,
+        projectId,
+        limit,
+      );
+    },
+
+    getReconfirmCampaign(id: string): Promise<ReconfirmCampaignRow | null> {
+      return one<ReconfirmCampaignRow>(
+        "SELECT * FROM reconfirm_campaigns WHERE project_id = ? AND id = ?",
+        projectId,
+        id,
+      );
+    },
+
+    async listReconfirmRecipients(
+      campaignId: string,
+      limit = 100,
+      offset = 0,
+    ): Promise<{ total: number; rows: ReconfirmRecipientRow[] }> {
+      const total = await one<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM reconfirm_recipients WHERE project_id = ? AND campaign_id = ?",
+        projectId,
+        campaignId,
+      );
+      const rows = await all<ReconfirmRecipientRow>(
+        `SELECT * FROM reconfirm_recipients
+         WHERE project_id = ? AND campaign_id = ?
+         ORDER BY email ASC
+         LIMIT ? OFFSET ?`,
+        projectId,
+        campaignId,
+        limit,
+        offset,
+      );
+      return { total: total?.n ?? 0, rows };
+    },
+
+    getReconfirmRecipient(campaignId: string, subscriberId: string): Promise<ReconfirmRecipientRow | null> {
+      return one<ReconfirmRecipientRow>(
+        "SELECT * FROM reconfirm_recipients WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?",
+        projectId,
+        campaignId,
+        subscriberId,
+      );
+    },
+
+    async createReconfirmCampaign(input: {
+      id: string;
+      subject: string;
+      bodyMd: string;
+      deadlineDays: number;
+      deadlineAt: string;
+      autoUnsubscribe: boolean;
+      status: ReconfirmCampaignStatus;
+      total: number;
+      at: string;
+    }): Promise<void> {
+      await run(
+        `INSERT INTO reconfirm_campaigns
+           (project_id, id, subject, body_md, deadline_days, deadline_at, auto_unsubscribe,
+            status, total, sent_count, confirmed_count, unsubscribed_count, created_at, updated_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, NULL)`,
+        projectId,
+        input.id,
+        input.subject,
+        input.bodyMd,
+        input.deadlineDays,
+        input.deadlineAt,
+        input.autoUnsubscribe ? 1 : 0,
+        input.status,
+        input.total,
+        input.at,
+        input.at,
+      );
+    },
+
+    async addReconfirmRecipients(
+      campaignId: string,
+      recipients: { subscriberId: string; email: string; tokenHash: string }[],
+    ): Promise<void> {
+      if (!recipients.length) return;
+      const stmt = db.prepare(
+        `INSERT OR IGNORE INTO reconfirm_recipients
+           (project_id, campaign_id, subscriber_id, email, token_hash, status)
+         VALUES (?, ?, ?, ?, ?, 'pending')`,
+      );
+      const batch: D1PreparedStatement[] = [];
+      for (const r of recipients) {
+        batch.push(stmt.bind(projectId, campaignId, r.subscriberId, r.email, r.tokenHash));
+        if (batch.length >= 100) {
+          await db.batch(batch.splice(0, batch.length));
+        }
+      }
+      if (batch.length) await db.batch(batch);
+    },
+
+    async markReconfirmRecipientSent(campaignId: string, subscriberId: string, at: string): Promise<void> {
+      await run(
+        `UPDATE reconfirm_recipients
+         SET status = 'sent', sent_at = ?
+         WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status = 'pending'`,
+        at,
+        projectId,
+        campaignId,
+        subscriberId,
+      );
+    },
+
+    async markReconfirmRecipientFailed(campaignId: string, subscriberId: string): Promise<void> {
+      await run(
+        `UPDATE reconfirm_recipients
+         SET status = 'failed'
+         WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status = 'pending'`,
+        projectId,
+        campaignId,
+        subscriberId,
+      );
+    },
+
+    async updateReconfirmCampaignState(
+      campaignId: string,
+      patch: { status?: ReconfirmCampaignStatus; sentCount?: number; completedAt?: string | null; at: string },
+    ): Promise<void> {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+      if (patch.status !== undefined) {
+        sets.push("status = ?");
+        args.push(patch.status);
+      }
+      if (patch.sentCount !== undefined) {
+        sets.push("sent_count = ?");
+        args.push(patch.sentCount);
+      }
+      if (patch.completedAt !== undefined) {
+        sets.push("completed_at = ?");
+        args.push(patch.completedAt);
+      }
+      sets.push("updated_at = ?");
+      args.push(patch.at, projectId, campaignId);
+      await run(`UPDATE reconfirm_campaigns SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+    },
+
+    /**
+     * Record a subscriber's one-click re-confirmation ("Yes, keep me subscribed").
+     * Upgrades their consent_method from single_opt_in to double_opt_in with the new consent_at timestamp.
+     */
+    async confirmReconfirmRecipient(
+      campaignId: string,
+      subscriberId: string,
+      at: string,
+    ): Promise<"confirmed" | "already" | "not_found"> {
+      const rec = await one<ReconfirmRecipientRow>(
+        "SELECT * FROM reconfirm_recipients WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?",
+        projectId,
+        campaignId,
+        subscriberId,
+      );
+      if (!rec) return "not_found";
+      if (rec.status === "confirmed") return "already";
+
+      await db.batch([
+        db
+          .prepare(
+            `UPDATE reconfirm_recipients
+             SET status = 'confirmed', confirmed_at = ?
+             WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
+          )
+          .bind(at, projectId, campaignId, subscriberId),
+        db
+          .prepare(
+            `UPDATE subscribers
+             SET status = 'subscribed', consent_method = 'double_opt_in',
+                 consent_at = ?, confirmed_at = ?, unsubscribed_at = NULL, updated_at = ?
+             WHERE project_id = ? AND id = ?`,
+          )
+          .bind(at, at, at, projectId, subscriberId),
+        db
+          .prepare(
+            `UPDATE reconfirm_campaigns
+             SET confirmed_count = (
+               SELECT COUNT(*) FROM reconfirm_recipients
+               WHERE project_id = ? AND campaign_id = ? AND status = 'confirmed'
+             ), updated_at = ?
+             WHERE project_id = ? AND id = ?`,
+          )
+          .bind(projectId, campaignId, at, projectId, campaignId),
+      ]);
+      return "confirmed";
+    },
+
+    /**
+     * Finalize a re-confirm campaign: move all non-confirmed recipients who are still
+     * single_opt_in subscribers to `unsubscribed`, and mark the campaign `completed`.
+     */
+    async finalizeReconfirmCampaign(
+      campaignId: string,
+      at: string,
+    ): Promise<{ unsubscribed: number; confirmed: number }> {
+      const nonConfirmed = await all<{ subscriber_id: string }>(
+        `SELECT subscriber_id FROM reconfirm_recipients
+         WHERE project_id = ? AND campaign_id = ? AND status IN ('pending', 'sent')`,
+        projectId,
+        campaignId,
+      );
+
+      let unsubscribed = 0;
+      const updateSub = db.prepare(
+        `UPDATE subscribers
+         SET status = 'unsubscribed', unsubscribed_at = ?, updated_at = ?
+         WHERE project_id = ? AND id = ? AND status = 'subscribed' AND consent_method = 'single_opt_in'`,
+      );
+      const updateRec = db.prepare(
+        `UPDATE reconfirm_recipients
+         SET status = 'unsubscribed', unsubscribed_at = ?
+         WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status IN ('pending', 'sent')`,
+      );
+
+      for (const row of nonConfirmed) {
+        const res = await updateSub.bind(at, at, projectId, row.subscriber_id).run();
+        await updateRec.bind(at, projectId, campaignId, row.subscriber_id).run();
+        if ((res.meta.changes ?? 0) > 0) unsubscribed += 1;
+      }
+
+      const counts = await one<{ confirmed: number; unsub: number }>(
+        `SELECT
+           SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed,
+           SUM(CASE WHEN status = 'unsubscribed' THEN 1 ELSE 0 END) AS unsub
+         FROM reconfirm_recipients
+         WHERE project_id = ? AND campaign_id = ?`,
+        projectId,
+        campaignId,
+      );
+
+      await run(
+        `UPDATE reconfirm_campaigns
+         SET status = 'completed',
+             confirmed_count = ?,
+             unsubscribed_count = ?,
+             completed_at = ?,
+             updated_at = ?
+         WHERE project_id = ? AND id = ?`,
+        counts?.confirmed ?? 0,
+        unsubscribed,
+        at,
+        at,
+        projectId,
+        campaignId,
+      );
+
+      return { unsubscribed, confirmed: counts?.confirmed ?? 0 };
+    },
+
+    async cancelReconfirmCampaign(campaignId: string, at: string): Promise<boolean> {
+      const res = await run(
+        `UPDATE reconfirm_campaigns
+         SET status = 'cancelled', updated_at = ?
+         WHERE project_id = ? AND id = ? AND status IN ('draft', 'sending', 'sent')`,
+        at,
+        projectId,
+        campaignId,
       );
       return (res.meta.changes ?? 0) > 0;
     },

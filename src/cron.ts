@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import {
   cleanupAllTurnstileUsedTokens,
+  listDueAutoUnsubscribeReconfirmCampaigns,
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
   scope,
@@ -65,6 +66,8 @@ export interface CronRunResult {
   pollUpdated: number;
   attackModeChecked: number;
   attackModeCleared: number;
+  reconfirmFinalized: number;
+  reconfirmUnsubscribed: number;
 }
 
 /**
@@ -130,6 +133,16 @@ export async function runCron(
   const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
   await cleanupAllTurnstileUsedTokens(env, nowSec - TOKEN_REUSE_TTL_SEC);
 
+  // 6. Auto-finalize due re-confirm campaigns (11.5, S6)
+  let reconfirmFinalized = 0;
+  let reconfirmUnsubscribed = 0;
+  const dueReconfirms = await listDueAutoUnsubscribeReconfirmCampaigns(env, nowIso);
+  for (const rc of dueReconfirms) {
+    const res = await scope(env, rc.project_id).finalizeReconfirmCampaign(rc.id, nowIso);
+    reconfirmFinalized += 1;
+    reconfirmUnsubscribed += res.unsubscribed;
+  }
+
   return {
     recoveredUnknown: recovered.length,
     deletedPending,
@@ -138,5 +151,7 @@ export async function runCron(
     pollUpdated: poll.updated,
     attackModeChecked: attackSweep.checked,
     attackModeCleared: attackSweep.cleared,
+    reconfirmFinalized,
+    reconfirmUnsubscribed,
   };
 }

@@ -192,4 +192,46 @@ export async function parseConfirmToken(
   return null;
 }
 
+/**
+ * Per-project signed re-confirmation token:
+ * `v1.<projectId>.<campaignId>.<subscriberId>.<nonce>.<hmac>`.
+ * Rejects tokens minted for a different project (isolation rule 5.5).
+ */
+export async function newReconfirmToken(
+  env: Env,
+  projectId: string,
+  campaignId: string,
+  subscriberId: string,
+  nonce: string,
+): Promise<string> {
+  const payload = `${TOKEN_VERSION}.${projectId}.${campaignId}.${subscriberId}.${nonce}`;
+  const sig = await projectHmac(env.MANAGE_SECRET, projectId, payload);
+  return `${payload}.${sig}`;
+}
+
+export async function parseReconfirmToken(
+  env: Env,
+  projectId: string,
+  token: string,
+): Promise<{ campaignId: string; subscriberId: string; nonce: string } | null> {
+  const parts = token.split(".");
+  if (parts.length !== 6 || parts[0] !== TOKEN_VERSION) return null;
+  const [, tokProject, campaignId, subscriberId, nonce, sig] = parts as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  if (tokProject !== projectId) return null;
+  if (!UUID_RE.test(campaignId) || !UUID_RE.test(subscriberId) || nonce.length < 20) return null;
+  const expected = await projectHmac(
+    env.MANAGE_SECRET,
+    projectId,
+    `${TOKEN_VERSION}.${tokProject}.${campaignId}.${subscriberId}.${nonce}`,
+  );
+  return timingSafeEqual(expected, sig) ? { campaignId, subscriberId, nonce } : null;
+}
+
 export const fromB64 = fromB64url;

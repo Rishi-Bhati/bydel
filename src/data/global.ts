@@ -849,3 +849,23 @@ export async function writeLegacySettings(env: Env, entries: [string, string][])
   }
   await env.DB.batch(statements);
 }
+
+/**
+ * List re-confirm campaigns across projects that have auto_unsubscribe enabled and have passed their deadline.
+ * Used by cron to finalize expired re-confirm campaigns (design/11-email-config.md 11.5, rule 5.10).
+ */
+export async function listDueAutoUnsubscribeReconfirmCampaigns(
+  env: Env,
+  nowIso = now(),
+): Promise<{ project_id: string; id: string }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT project_id, id
+     FROM reconfirm_campaigns
+     WHERE status = 'sent' AND auto_unsubscribe = 1 AND deadline_at <= ?
+     ORDER BY deadline_at ASC
+     LIMIT 50`,
+  )
+    .bind(nowIso)
+    .all<{ project_id: string; id: string }>();
+  return results;
+}

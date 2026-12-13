@@ -444,6 +444,45 @@ export function confirmResultPage(opts: {
   });
 }
 
+export function reconfirmPage(opts: { ctx: PageContext; token: string; actionPath: string }): string {
+  return layout({
+    title: `Keep your ${opts.ctx.brand.wordmark} subscription`,
+    description: `Confirm you want to stay subscribed to ${opts.ctx.brand.wordmark}.`,
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>Keep your ${esc(opts.ctx.brand.wordmark)} subscription?</h1>
+<p>Click below to confirm you want to keep receiving emails from ${esc(opts.ctx.brand.wordmark)}.</p>
+<form method="post" action="${esc(opts.actionPath)}">
+  <input type="hidden" name="t" value="${esc(opts.token)}" />
+  <div class="actions"><button class="button" type="submit">Yes, keep me subscribed</button></div>
+</form>`,
+  });
+}
+
+export function reconfirmResultPage(opts: {
+  ctx: PageContext;
+  kind: "success" | "already";
+  manageHref?: string;
+}): string {
+  const success = opts.kind === "success";
+  const action = opts.manageHref
+    ? `<a class="text-action" href="${esc(opts.manageHref)}">Manage preferences</a>`
+    : "";
+  const title = success ? "You're staying subscribed" : "Already confirmed";
+  const heading = success ? "You're staying subscribed" : "Already confirmed";
+  const body = success
+    ? `Thanks for confirming. You will continue receiving ${opts.ctx.brand.wordmark} emails.`
+    : `Your ${opts.ctx.brand.wordmark} subscription is already confirmed. Nothing else is needed.`;
+  return layout({
+    title,
+    description: body,
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(heading)}</h1>
+<p>${esc(body)}</p>${action}`,
+  });
+}
+
 export function resendPage(opts: {
   ctx: PageContext;
   token: string;

@@ -29,6 +29,7 @@ import {
   scope,
   setInstanceDefault,
   updateInstance,
+  updateProject,
   writeLegacySettings,
   type CampaignRow,
   type ProjectScope,
@@ -51,6 +52,13 @@ import {
   parseProjectConfig,
   validateProjectConfig,
 } from "../config";
+import {
+  detectConfirmationTransitions,
+  ensureWelcomeCategoryEnabled,
+  formatConfirmationSummary,
+  normalizeInstanceConfirmation,
+  resolveEffectiveConfirmationFromConfig,
+} from "../confirmation";
 import { fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
@@ -1179,6 +1187,7 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
 
   let warning: string | undefined;
   let updatedDefaults = false;
+  let confirmationTurnedOff = false;
 
   if (defInput.daily_cap !== undefined) {
     const cap = Number(defInput.daily_cap);
@@ -1237,6 +1246,44 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
     await updateInstance(env, instPatch);
   }
 
+  // Automatic protections when instance confirmation is turned off (11.5):
+  // Any active project that inherits the instance default gets Turnstile (for web) + welcome email enabled.
+  const autoProtections: {
+    turnstile_enabled_projects: string[];
+    welcome_enabled_projects: string[];
+  } = { turnstile_enabled_projects: [], welcome_enabled_projects: [] };
+  if (confirmationTurnedOff && body.apply_protections !== false) {
+    const projects = await listProjects(env);
+    for (const proj of projects) {
+      if (proj.status !== "active") continue;
+      const cfg = parseProjectConfig(proj.config);
+      const beforeEff = resolveEffectiveConfirmationFromConfig("on", cfg);
+      const afterEff = resolveEffectiveConfirmationFromConfig("off", cfg);
+      const tr = detectConfirmationTransitions(
+        beforeEff,
+        afterEff,
+        cfg.confirmation.attack_fallback,
+        cfg.confirmation.attack_fallback,
+      );
+      if (!tr.anyTurnedOff) continue;
+      if (tr.webTurnedOff && cfg.turnstile?.mode !== "always") {
+        const nextCfg = {
+          ...cfg,
+          turnstile: {
+            ...(cfg.turnstile ?? { mode: "always" as const, site_key: null, allowed_hostnames: [] }),
+            mode: "always" as const,
+          },
+        };
+        await updateProject(env, proj.id, { config: JSON.stringify(nextCfg) });
+        autoProtections.turnstile_enabled_projects.push(proj.id);
+      }
+      const projDb = scope(env, proj.id);
+      if (await ensureWelcomeCategoryEnabled(projDb)) {
+        autoProtections.welcome_enabled_projects.push(proj.id);
+      }
+    }
+  }
+
   const afterInst = await getInstance(env);
   const afterDefaults = await getInstanceDefaults(env);
   await recordConfigHistory(env, {
@@ -1247,9 +1294,14 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
     after: { instance: afterInst, defaults: afterDefaults },
   });
 
+  const hasAutoProtections =
+    autoProtections.turnstile_enabled_projects.length > 0 ||
+    autoProtections.welcome_enabled_projects.length > 0;
+
   return json({
     ok: true,
     ...(warning ? { warning } : {}),
+    ...(hasAutoProtections ? { auto_protections: autoProtections } : {}),
     ...(await buildInstancePayload(env)),
   });
 }
@@ -1381,6 +1433,28 @@ async function createProjectRoute(request: Request, env: Env): Promise<Response>
   const validated = validateProjectConfig(cfgInput);
   if (!validated.ok) return fail("invalid_config", 400, { errors: validated.errors });
 
+  const instDefaults = await getInstanceDefaults(env);
+  const instConfirm = normalizeInstanceConfirmation(instDefaults.confirmation);
+  const effectiveConf = resolveEffectiveConfirmationFromConfig(instConfirm, validated.value);
+  const anyOff = Object.values(effectiveConf).some((e) => e.value === "off");
+  const webOff = effectiveConf.website.value === "off" || effectiveConf.hosted_page.value === "off";
+  const explicitTurnstileMode =
+    body.config &&
+    typeof body.config === "object" &&
+    !Array.isArray(body.config) &&
+    (body.config as Record<string, unknown>).turnstile &&
+    typeof (body.config as Record<string, unknown>).turnstile === "object" &&
+    ((body.config as Record<string, unknown>).turnstile as Record<string, unknown>).mode !== undefined;
+
+  const autoProtections: { turnstile_mode_set?: "always"; welcome_enabled?: boolean } = {};
+  if (webOff && !explicitTurnstileMode && validated.value.turnstile?.mode !== "always") {
+    validated.value.turnstile = {
+      ...(validated.value.turnstile ?? { mode: "always", site_key: null, allowed_hostnames: [] }),
+      mode: "always",
+    };
+    autoProtections.turnstile_mode_set = "always";
+  }
+
   const hostsToAdd: { host: string; isPrimary: boolean }[] = [];
   if (Array.isArray(body.hosts)) {
     for (const rawH of body.hosts) {
@@ -1416,6 +1490,13 @@ async function createProjectRoute(request: Request, env: Env): Promise<Response>
     await seedProjectCategories(env, id);
   }
 
+  if (anyOff && body.enable_welcome !== false) {
+    const projDb = scope(env, id);
+    if (await ensureWelcomeCategoryEnabled(projDb)) {
+      autoProtections.welcome_enabled = true;
+    }
+  }
+
   const created = (await getProject(env, id))!;
   await recordConfigHistory(env, {
     projectId: id,
@@ -1425,15 +1506,20 @@ async function createProjectRoute(request: Request, env: Env): Promise<Response>
     after: created,
   });
 
+  const hasAuto = Object.keys(autoProtections).length > 0;
   return json(
     {
       ok: true,
+      ...(anyOff ? { warning: CONFIRMATION_OFF_WARNING_TEXT } : {}),
+      ...(hasAuto ? { auto_protections: autoProtections } : {}),
       project: {
         id: created.id,
         name: created.name,
         status: created.status,
         config: parseProjectConfig(created.config),
         hosts: hostsToAdd.map((h) => ({ host: h.host, is_primary: h.isPrimary })),
+        effective_confirmation: effectiveConf,
+        effective_confirmation_summary: formatConfirmationSummary(effectiveConf),
         created_at: created.created_at,
         updated_at: created.updated_at,
       },

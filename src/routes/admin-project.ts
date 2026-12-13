@@ -31,9 +31,18 @@ import {
   type SubscriberStatus,
 } from "../data";
 import { getProjectAttackModeStatus, setManualAttackMode } from "../attack-mode";
-import { parseProjectConfig, validateProjectConfig, type ConfirmationChoice } from "../config";
+import { parseProjectConfig, validateProjectConfig } from "../config";
+import {
+  ATTACK_FALLBACK_OFF_WARNING_TEXT,
+  detectConfirmationTransitions,
+  ensureWelcomeCategoryEnabled,
+  formatConfirmationSummary,
+  normalizeInstanceConfirmation,
+  resolveEffectiveConfirmationFromConfig,
+} from "../confirmation";
 import { fail, int, json, ok, readJson, str } from "../http";
-import { renderEmail } from "../template";
+import { renderEmail, renderSystemEmail } from "../template";
+import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
 import { sentToday } from "../mail";
 import { estimate, queueCampaign, sendBatch } from "../campaigns";
@@ -110,26 +119,6 @@ function subscriberFilter(url: URL): SubscriberFilterInput {
 function csvCell(value: unknown): string {
   const s = String(value ?? "");
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-function resolveEffectiveConfirmation(
-  instanceDefault: "on" | "off",
-  projectDefault: ConfirmationChoice,
-  perSource: Record<"website" | "hosted_page" | "app" | "api", ConfirmationChoice>,
-) {
-  const sources: ("website" | "hosted_page" | "app" | "api")[] = ["website", "hosted_page", "app", "api"];
-  const out: Record<string, { value: "on" | "off"; source: "source" | "project" | "instance" }> = {};
-  for (const s of sources) {
-    const srcChoice = perSource[s];
-    if (srcChoice && srcChoice !== "inherit") {
-      out[s] = { value: srcChoice, source: "source" };
-    } else if (projectDefault !== "inherit") {
-      out[s] = { value: projectDefault, source: "project" };
-    } else {
-      out[s] = { value: instanceDefault, source: "instance" };
-    }
-  }
-  return out;
 }
 
 function summarizeResolvedConfig(resolved: Awaited<ReturnType<typeof resolveEmailConfig>>) {
@@ -373,6 +362,20 @@ export async function handleProjectAdmin(
     if (action === "/cancel" && method === "POST") return cancelProjectCampaign(db, id);
   }
 
+  // --- re-confirm campaigns (11.5, S6) -----------------------------------
+  if (subPath === "/reconfirm") {
+    if (method === "GET") return listReconfirmCampaignsRoute(db);
+    if (method === "POST") return createReconfirmCampaignRoute(request, env, project, db);
+  }
+  const reconfirmMatch = /^\/reconfirm\/([a-f0-9-]{36})(\/(?:finalize|cancel))?$/.exec(subPath);
+  if (reconfirmMatch) {
+    const id = reconfirmMatch[1]!;
+    const action = reconfirmMatch[2] ?? "";
+    if (action === "" && method === "GET") return getReconfirmCampaignRoute(db, id, url);
+    if (action === "/finalize" && method === "POST") return finalizeReconfirmCampaignRoute(request, env, project, db, id);
+    if (action === "/cancel" && method === "POST") return cancelReconfirmCampaignRoute(env, project, db, id);
+  }
+
   // --- outbox ------------------------------------------------------------
   if (subPath === "/outbox") {
     if (method === "GET") {
@@ -464,7 +467,7 @@ async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope)
     getInstanceDefault(env, "confirmation"),
     db.overviewStats(new Date(Date.now() - 29 * DAY_MS).toISOString().slice(0, 10)),
   ]);
-  const instanceConfirmation: "on" | "off" = instConfirm === "off" ? "off" : "on";
+  const effectiveConfirmation = resolveEffectiveConfirmationFromConfig(instConfirm, cfg);
   return json({
     ok: true,
     project: {
@@ -473,16 +476,8 @@ async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope)
       status: project.status,
       config: cfg,
       hosts: hosts.map((h) => ({ host: h.host, is_primary: h.is_primary === 1 })),
-      effective_confirmation: resolveEffectiveConfirmation(
-        instanceConfirmation,
-        cfg.confirmation.default,
-        {
-          website: cfg.confirmation.website,
-          hosted_page: cfg.confirmation.hosted_page,
-          app: cfg.confirmation.app,
-          api: cfg.confirmation.api,
-        },
-      ),
+      effective_confirmation: effectiveConfirmation,
+      effective_confirmation_summary: formatConfirmationSummary(effectiveConfirmation),
       counts: {
         subscribed: stats.counts?.subscribed ?? 0,
         pending: stats.counts?.pending ?? 0,
@@ -516,6 +511,11 @@ async function patchProjectRoute(request: Request, env: Env, project: ProjectRow
   }
 
   let warning: string | undefined;
+  let attackFallbackWarning: string | undefined;
+  const warnings: string[] = [];
+  const autoProtections: { turnstile_mode_set?: "always"; welcome_enabled?: boolean } = {};
+  const instConfirm = normalizeInstanceConfirmation(await getInstanceDefault(env, "confirmation"));
+
   if (body.config !== undefined) {
     const currentCfg = parseProjectConfig(project.config);
     const merged =
@@ -524,13 +524,49 @@ async function patchProjectRoute(request: Request, env: Env, project: ProjectRow
         : body.config;
     const validated = validateProjectConfig(merged);
     if (!validated.ok) return fail("invalid_config", 400, { errors: validated.errors });
-    patch.config = JSON.stringify(validated.value);
-    if (
-      validated.value.confirmation.default === "off" &&
-      currentCfg.confirmation.default !== "off"
-    ) {
+
+    const beforeEff = resolveEffectiveConfirmationFromConfig(instConfirm, currentCfg);
+    const afterEff = resolveEffectiveConfirmationFromConfig(instConfirm, validated.value);
+    const transitions = detectConfirmationTransitions(
+      beforeEff,
+      afterEff,
+      currentCfg.confirmation.attack_fallback,
+      validated.value.confirmation.attack_fallback,
+    );
+
+    const explicitTurnstileMode =
+      body.config &&
+      typeof body.config === "object" &&
+      !Array.isArray(body.config) &&
+      (body.config as Record<string, unknown>).turnstile &&
+      typeof (body.config as Record<string, unknown>).turnstile === "object" &&
+      ((body.config as Record<string, unknown>).turnstile as Record<string, unknown>).mode !== undefined;
+
+    if (transitions.anyTurnedOff) {
       warning = CONFIRMATION_OFF_WARNING_TEXT;
+      warnings.push(CONFIRMATION_OFF_WARNING_TEXT);
+      if (transitions.webTurnedOff && !explicitTurnstileMode && validated.value.turnstile?.mode !== "always") {
+        validated.value.turnstile = {
+          ...(validated.value.turnstile ?? { mode: "always", site_key: null, allowed_hostnames: [] }),
+          mode: "always",
+        };
+        autoProtections.turnstile_mode_set = "always";
+      }
+      if (body.enable_welcome !== false) {
+        const projDb = scope(env, project.id);
+        if (await ensureWelcomeCategoryEnabled(projDb)) {
+          autoProtections.welcome_enabled = true;
+        }
+      }
     }
+
+    if (transitions.attackFallbackTurnedOff) {
+      attackFallbackWarning = ATTACK_FALLBACK_OFF_WARNING_TEXT;
+      warnings.push(ATTACK_FALLBACK_OFF_WARNING_TEXT);
+      if (!warning) warning = ATTACK_FALLBACK_OFF_WARNING_TEXT;
+    }
+
+    patch.config = JSON.stringify(validated.value);
   }
 
   // Optional hosts replacement
@@ -574,15 +610,23 @@ async function patchProjectRoute(request: Request, env: Env, project: ProjectRow
   });
 
   const hosts = await listProjectHosts(env, project.id);
+  const updatedCfg = parseProjectConfig(updated.config);
+  const effectiveAfter = resolveEffectiveConfirmationFromConfig(instConfirm, updatedCfg);
+  const hasAutoProtections = Object.keys(autoProtections).length > 0;
   return json({
     ok: true,
     ...(warning ? { warning } : {}),
+    ...(attackFallbackWarning ? { attack_fallback_warning: attackFallbackWarning } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(hasAutoProtections ? { auto_protections: autoProtections } : {}),
     project: {
       id: updated.id,
       name: updated.name,
       status: updated.status,
-      config: parseProjectConfig(updated.config),
+      config: updatedCfg,
       hosts: hosts.map((h) => ({ host: h.host, is_primary: h.is_primary === 1 })),
+      effective_confirmation: effectiveAfter,
+      effective_confirmation_summary: formatConfirmationSummary(effectiveAfter),
       created_at: updated.created_at,
       updated_at: updated.updated_at,
     },
@@ -1624,4 +1668,204 @@ async function cancelProjectCampaign(db: ProjectScope, id: string): Promise<Resp
   if (row.status === "sent") return fail("already_sent", 409);
   const stopped = await db.cancelCampaign(id, now());
   return ok({ id, stopped });
+}
+
+// --- re-confirm campaigns (design/11-email-config.md 11.5, S6) -----------
+
+async function listReconfirmCampaignsRoute(db: ProjectScope): Promise<Response> {
+  const [rows, eligibleCount] = await Promise.all([
+    db.listReconfirmCampaigns(50),
+    db.countSingleOptInSubscribers(),
+  ]);
+  return json({
+    ok: true,
+    eligible_single_opt_in_count: eligibleCount,
+    rows,
+  });
+}
+
+async function createReconfirmCampaignRoute(
+  request: Request,
+  env: Env,
+  project: ProjectRow,
+  db: ProjectScope,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+
+  const cfg = parseProjectConfig(project.config);
+  const wordmark = cfg.brand.wordmark || project.name || "Bydel";
+  const deadlineDays = Math.min(Math.max(int(body.deadline_days, 14), 1), 90);
+  const autoUnsubscribe = body.auto_unsubscribe === true;
+  const subject = str(body.subject, 200) || `Please confirm you want to keep receiving ${wordmark} emails`;
+  const bodyMd =
+    str(body.body_md, 10_000) ||
+    `Click below within ${deadlineDays} days to confirm you want to stay subscribed to ${wordmark}.`;
+
+  const targets = await db.listSingleOptInSubscribers(5000);
+  if (!targets.length) {
+    return fail("no_single_opt_in_subscribers", 400);
+  }
+
+  const at = now();
+  const campaignId = uuid();
+  const deadlineAt = new Date(Date.now() + deadlineDays * DAY_MS).toISOString();
+
+  await db.createReconfirmCampaign({
+    id: campaignId,
+    subject,
+    bodyMd,
+    deadlineDays,
+    deadlineAt,
+    autoUnsubscribe,
+    status: "sending",
+    total: targets.length,
+    at,
+  });
+
+  const issued: { subscriberId: string; email: string; token: string; tokenHash: string }[] = [];
+  for (const sub of targets) {
+    const nonce = randomNonce();
+    const token = await newReconfirmToken(env, project.id, campaignId, sub.id, nonce);
+    const tokenHash = await nonceHash(nonce);
+    issued.push({ subscriberId: sub.id, email: sub.email, token, tokenHash });
+  }
+  await db.addReconfirmRecipients(
+    campaignId,
+    issued.map((r) => ({ subscriberId: r.subscriberId, email: r.email, tokenHash: r.tokenHash })),
+  );
+
+  const origin = siteOrigin(env);
+  const basePath = project.id === DEFAULT_PROJECT_ID ? "" : `/p/${project.id}`;
+  const footerAddress = cfg.brand.footer_address || (await mailConfig(env)).footerAddress;
+
+  let sentCount = 0;
+  for (const r of issued) {
+    const reconfirmUrl = `${origin}${basePath}/subscribe/reconfirm?t=${encodeURIComponent(r.token)}`;
+    const unsubUrl = `${origin}${basePath}/subscribe/unsubscribe?t=${await linkToken(
+      env,
+      r.subscriberId,
+      "unsubscribe",
+      project.id,
+    )}`;
+    const rendered = renderSystemEmail({
+      heading: `Keep your ${wordmark} subscription?`,
+      body: bodyMd,
+      actionLabel: "Yes, keep me subscribed",
+      actionUrl: reconfirmUrl,
+      footnote: `This link works until ${deadlineAt.slice(0, 10)}. To stop receiving emails now, unsubscribe: ${unsubUrl}`,
+      footerAddress,
+      reason: `You are receiving this email to confirm your ${wordmark} subscription.`,
+    });
+    try {
+      const outcome = await sendImmediateMessage(env, {
+        projectId: project.id,
+        categoryId: "confirm",
+        to: r.email,
+        subject,
+        html: rendered.html,
+        text: rendered.text,
+        subscriberId: r.subscriberId,
+      });
+      if (outcome.ok) {
+        await db.markReconfirmRecipientSent(campaignId, r.subscriberId, now());
+        sentCount += 1;
+      } else {
+        await db.markReconfirmRecipientFailed(campaignId, r.subscriberId);
+      }
+    } catch {
+      await db.markReconfirmRecipientFailed(campaignId, r.subscriberId);
+    }
+  }
+
+  await db.updateReconfirmCampaignState(campaignId, { status: "sent", sentCount, at: now() });
+  const campaign = (await db.getReconfirmCampaign(campaignId))!;
+  await recordConfigHistory(env, {
+    projectId: project.id,
+    entity: "reconfirm_campaign",
+    entityId: campaignId,
+    before: null,
+    after: campaign,
+  });
+
+  return json({ ok: true, campaign }, 201);
+}
+
+async function getReconfirmCampaignRoute(db: ProjectScope, id: string, url: URL): Promise<Response> {
+  const campaign = await db.getReconfirmCampaign(id);
+  if (!campaign) return fail("not_found", 404);
+  const { limit, offset, page } = paging(url);
+  const recipients = await db.listReconfirmRecipients(id, limit, offset);
+  return json({
+    ok: true,
+    campaign,
+    recipients: {
+      page,
+      limit,
+      total: recipients.total,
+      rows: recipients.rows.map(({ token_hash: _hidden, ...rest }) => rest),
+    },
+  });
+}
+
+async function finalizeReconfirmCampaignRoute(
+  request: Request,
+  env: Env,
+  project: ProjectRow,
+  db: ProjectScope,
+  id: string,
+): Promise<Response> {
+  const campaign = await db.getReconfirmCampaign(id);
+  if (!campaign) return fail("not_found", 404);
+  if (campaign.status === "completed") return fail("already_completed", 409);
+  if (campaign.status === "cancelled") return fail("campaign_cancelled", 409);
+
+  const body = (await readJson(request)) ?? {};
+  const force = body.force === true;
+  if (!force && Date.parse(campaign.deadline_at) > Date.now()) {
+    return fail("deadline_not_reached", 409, { deadline_at: campaign.deadline_at });
+  }
+
+  const at = now();
+  const result = await db.finalizeReconfirmCampaign(id, at);
+  const after = (await db.getReconfirmCampaign(id))!;
+  await recordConfigHistory(env, {
+    projectId: project.id,
+    entity: "reconfirm_campaign",
+    entityId: id,
+    before: campaign,
+    after,
+    changedAt: at,
+  });
+
+  return json({
+    ok: true,
+    campaign: after,
+    unsubscribed: result.unsubscribed,
+    confirmed: result.confirmed,
+  });
+}
+
+async function cancelReconfirmCampaignRoute(
+  env: Env,
+  project: ProjectRow,
+  db: ProjectScope,
+  id: string,
+): Promise<Response> {
+  const campaign = await db.getReconfirmCampaign(id);
+  if (!campaign) return fail("not_found", 404);
+  if (campaign.status === "completed") return fail("already_completed", 409);
+  const at = now();
+  const cancelled = await db.cancelReconfirmCampaign(id, at);
+  if (!cancelled) return fail("cannot_cancel", 409);
+  const after = (await db.getReconfirmCampaign(id))!;
+  await recordConfigHistory(env, {
+    projectId: project.id,
+    entity: "reconfirm_campaign",
+    entityId: id,
+    before: campaign,
+    after,
+    changedAt: at,
+  });
+  return json({ ok: true, campaign: after });
 }
