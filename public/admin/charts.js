@@ -1,23 +1,14 @@
-const SVG_NS = "http://www.w3.org/2000/svg";
+// Bydel admin charts (design 20.10). Marks get CSS classes, never colours, so a theme switch recolours them
+// without a redraw. Every chart has a text alternative and every number is also written out.
 
-const reducedMotion = () =>
-  typeof window !== "undefined" &&
-  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+import { el, svg } from "./ui.js";
 
-function svgEl(tag, attrs = {}, text) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
-  }
-  if (text !== undefined) node.textContent = String(text);
-  return node;
-}
+const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const fmt = (n) => Number(n || 0).toLocaleString("en-US");
+const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 });
 
 function runTween(animate, onFrame, duration = 450) {
-  if (!animate || reducedMotion()) {
-    onFrame(1);
-    return;
-  }
+  if (!animate || reducedMotion()) { onFrame(1); return; }
   const start = performance.now();
   const step = (now) => {
     const t = Math.min(1, (now - start) / duration);
@@ -27,208 +18,257 @@ function runTween(animate, onFrame, duration = 450) {
   requestAnimationFrame(step);
 }
 
-/** Count up a numeric figure once over ~450ms; renders immediately if reduced-motion is set. */
-export function animateNumber(el, target, { animate = true } = {}) {
-  if (target === null || target === undefined) {
-    el.textContent = "—";
-    return;
-  }
+/** Count a figure up once (450ms); renders the final value at once with reduced motion. */
+export function animateNumber(node, target, { animate = true } = {}) {
+  if (target === null || target === undefined) { node.textContent = "—"; return; }
   const finalVal = Number(target) || 0;
-  if (!animate || reducedMotion() || finalVal === 0) {
-    el.textContent = finalVal.toLocaleString("en-US");
-    return;
-  }
-  runTween(true, (k) => {
-    el.textContent = Math.round(finalVal * k).toLocaleString("en-US");
+  if (!animate || reducedMotion() || finalVal === 0) { node.textContent = fmt(finalVal); return; }
+  runTween(true, (k) => { node.textContent = fmt(Math.round(finalVal * k)); });
+}
+
+/** Trailing 7-day mean (fewer days at the start of the window). */
+export function movingAverage(values, span = 7) {
+  return values.map((_, i) => {
+    const from = Math.max(0, i - span + 1);
+    const slice = values.slice(from, i + 1);
+    return slice.reduce((a, b) => a + b, 0) / slice.length;
   });
+}
+
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const steps = [5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100];
+  for (const s of steps) if (v <= s) return s;
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  return Math.ceil(v / mag) * mag;
 }
 
 /**
- * 30/60/90-day signups rendered as thin vertical ticks on a baseline
- * with a 3-level hairline grid, direct end labels, and hover/focus readout.
+ * Sparkline: values as a line with a faint area and an end dot. Width follows the container (viewBox scales,
+ * stroke stays 1.5px via vector-effect).
  */
-export function renderSignupsChart(container, series, { animate = true } = {}) {
-  container.replaceChildren();
-  const data = Array.isArray(series) ? series : [];
+export function sparkline(values, { label } = {}) {
+  const w = 160, h = 30, pad = 2.5;
+  const node = svg("svg", { class: "spark", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", role: "img", "aria-label": label || "Trend" });
+  if (!values.length) return node;
+  const max = Math.max(...values), min = Math.min(...values);
+  const span = max - min || 1;
+  const x = (i) => (values.length === 1 ? w : (i / (values.length - 1)) * w);
+  const y = (v) => h - pad - ((v - min) / span) * (h - pad * 2);
+  const pts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  node.appendChild(svg("path", { class: "spark-area", d: `M0,${h} L${pts.join(" L")} L${w},${h} Z` }));
+  node.appendChild(svg("polyline", { class: "spark-line", points: pts.join(" "), "vector-effect": "non-scaling-stroke" }));
+  return node;
+}
 
-  const totalInPeriod = data.reduce((sum, d) => sum + (d.n || 0), 0);
-  const defaultReadout = `${totalInPeriod.toLocaleString("en-US")} signups in ${data.length}d · hover a tick for daily count`;
-  const readout = document.createElement("div");
-  readout.className = "chart-head-readout";
-  readout.textContent = defaultReadout;
-  container.appendChild(readout);
+/** Dot for the sparkline end, drawn in HTML so it stays round when the SVG stretches. */
+export function sparkWithEnd(values, opts) {
+  const wrap = el("div", { style: "position:relative" });
+  const line = sparkline(values, opts);
+  wrap.appendChild(line);
+  if (values.length) {
+    const max = Math.max(...values), min = Math.min(...values);
+    const span = max - min || 1;
+    const top = 12 + 30 - 2.5 - ((values[values.length - 1] - min) / span) * 25;
+    wrap.appendChild(el("span", { "aria-hidden": "true", style: `position:absolute;right:-3px;top:${(top - 3).toFixed(1)}px;width:6px;height:6px;border-radius:50%;background:var(--ok)` }));
+  }
+  return wrap;
+}
+
+/**
+ * Daily signups: tick bars with rounded caps, a dashed magenta 7-day average and a glowing dot on today.
+ * Draws at the container's real width (crisp text and strokes) and redraws when the width changes.
+ * Fills legendEl (Total, 7-day avg, Today) and uses readoutEl for the hovered or focused day.
+ */
+export function renderSignupsChart(container, series, { animate = true, legendEl, readoutEl } = {}) {
+  const data = Array.isArray(series) ? series : [];
+  const values = data.map((d) => Number(d.n) || 0);
+  const avg = movingAverage(values);
+  const total = values.reduce((a, b) => a + b, 0);
+  const todayN = values[values.length - 1] ?? 0;
+  const lastAvg = avg[avg.length - 1] ?? 0;
+
+  if (legendEl) {
+    legendEl.replaceChildren(
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "Total ", el("b", {}, fmt(total))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-avg", "aria-hidden": "true" }), "7-day avg ", el("b", {}, fmt1(lastAvg))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-today", "aria-hidden": "true" }), "Today ", el("b", {}, fmt(todayN))),
+    );
+  }
+  const defaultReadout = () => {
+    if (!readoutEl) return;
+    readoutEl.replaceChildren(`${fmt(total)} signups in ${data.length} days · `, el("span", {}, "point at a day for its count"));
+  };
+  defaultReadout();
 
   if (!data.length) {
-    const empty = document.createElement("div");
-    empty.className = "prose-note";
-    empty.textContent = "No series data.";
-    container.appendChild(empty);
+    container.replaceChildren(el("p", { class: "prose-note" }, "No signups in this window yet."));
     return;
   }
 
-  const width = 680, height = 148, padL = 8, padR = 36, padT = 14, padB = 24;
-  const plotW = width - padL - padR, plotH = height - padT - padB, baseY = padT + plotH;
-  const rawMax = Math.max(0, ...data.map((d) => d.n || 0));
-  const niceMax = rawMax === 0 ? 2 : rawMax % 2 === 0 ? rawMax : rawMax + 1;
+  let lastWidth = 0;
+  const draw = (withAnimation) => {
+    const width = Math.max(280, Math.round(container.clientWidth || 680));
+    if (Math.abs(width - lastWidth) < 2 && !withAnimation) return;
+    lastWidth = width;
+    const narrow = width < 520;
+    const height = narrow ? 168 : 208;
+    const padL = 2, padR = 30, padT = 18, padB = 26;
+    const plotW = width - padL - padR, plotH = height - padT - padB, baseY = padT + plotH;
+    const max = niceMax(Math.max(...values, ...avg));
+    const slot = plotW / data.length;
+    const sw = Math.max(1.5, Math.min(4, slot * 0.34));
+    const xAt = (i) => padL + slot * (i + 0.5);
+    const yAt = (v) => baseY - (v / max) * plotH;
 
-  const svg = svgEl("svg", {
-    class: "chart-svg",
-    viewBox: `0 0 ${width} ${height}`,
-    role: "img",
-    "aria-label": `Daily signups over ${data.length} days, total ${totalInPeriod}`,
-  });
+    const root = svg("svg", { class: "chart-svg", width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": `Daily signups over ${data.length} days: ${total} in total, ${todayN} today, 7-day average ${fmt1(lastAvg)}` });
 
-  for (const lvl of [0, niceMax / 2, niceMax]) {
-    const y = Math.round(baseY - (lvl / niceMax) * plotH) + 0.5;
-    svg.appendChild(svgEl("line", {
-      x1: padL, y1: y, x2: padL + plotW, y2: y,
-      stroke: lvl === 0 ? "#33363a" : "#1f2123",
-      "stroke-width": 1,
-      "shape-rendering": "crispEdges",
-    }));
-    svg.appendChild(svgEl("text", {
-      x: padL + plotW + 8, y: y + 3, fill: "#868b91",
-      "font-family": "JetBrains Mono, monospace", "font-size": 10,
-    }, lvl));
+    for (const lvl of [max / 2, max]) {
+      const y = Math.round(yAt(lvl)) + 0.5;
+      root.appendChild(svg("line", { class: "cx-grid", x1: padL, x2: padL + plotW, y1: y, y2: y }));
+      root.appendChild(svg("text", { class: "cx-axis", x: width, y: y + 3.5, "text-anchor": "end" })).textContent = fmt(lvl);
+    }
+    root.appendChild(svg("line", { class: "cx-base", x1: padL, x2: padL + plotW, y1: baseY + 0.5, y2: baseY + 0.5 }));
+    root.appendChild(svg("text", { class: "cx-axis", x: width, y: baseY + 3.5, "text-anchor": "end" })).textContent = "0";
+
+    const ticks = [];
+    data.forEach((pt, i) => {
+      const v = values[i];
+      const isToday = i === data.length - 1;
+      const x = xAt(i);
+      const top = v > 0 ? Math.min(baseY - sw, yAt(v) + sw / 2) : baseY - 1.5;
+      const line = svg("line", {
+        class: `cx-tick${v === 0 ? " is-zero" : ""}${isToday ? " is-today" : ""}`,
+        x1: x, x2: x, y1: baseY - sw / 2, y2: baseY - sw / 2,
+        "stroke-width": v === 0 ? Math.max(1.5, sw * 0.6) : sw,
+      });
+      root.appendChild(line);
+      ticks.push({ line, top, from: baseY - sw / 2 });
+    });
+
+    // 7-day average, dashed
+    const avgPts = avg.map((a, i) => `${xAt(i).toFixed(1)},${yAt(a).toFixed(1)}`).join(" ");
+    const avgLine = svg("polyline", { class: "cx-avg", points: avgPts });
+    root.appendChild(avgLine);
+
+    // Today: glowing dot at the top of the last tick
+    const tx = xAt(data.length - 1);
+    const ty = todayN > 0 ? yAt(todayN) : baseY - 1.5;
+    const halo = svg("circle", { class: "cx-today-halo", cx: tx, cy: ty, r: 9 });
+    const dot = svg("circle", { class: "cx-today", cx: tx, cy: ty, r: 3.6 });
+    root.appendChild(halo);
+    root.appendChild(dot);
+
+    // x labels: first and last day (and the middle when wide)
+    const labelIdx = narrow ? [0, data.length - 1] : [0, Math.floor((data.length - 1) / 2), data.length - 1];
+    labelIdx.forEach((i, k) => {
+      const anchor = k === 0 ? "start" : k === labelIdx.length - 1 ? "end" : "middle";
+      const x = k === 0 ? padL : k === labelIdx.length - 1 ? padL + plotW : xAt(i);
+      root.appendChild(svg("text", { class: "cx-axis", x, y: height - 6, "text-anchor": anchor })).textContent = data[i].day;
+    });
+
+    // Hit areas: hover and keyboard focus show the day in the readout
+    data.forEach((pt, i) => {
+      const v = values[i];
+      const hit = svg("rect", { class: "cx-hit", x: padL + slot * i, y: padT - 6, width: Math.max(slot, 1), height: plotH + 10, tabindex: i === data.length - 1 ? "0" : "-1", role: "img", "aria-label": `${pt.day}: ${v} ${v === 1 ? "signup" : "signups"}, 7-day average ${fmt1(avg[i])}` });
+      const on = () => {
+        ticks.forEach((t, j) => t.line.classList.toggle("is-hover", j === i && j !== data.length - 1));
+        if (readoutEl) readoutEl.replaceChildren(el("b", {}, pt.day), ` · ${v} ${v === 1 ? "signup" : "signups"} · 7-day avg ${fmt1(avg[i])}${i === data.length - 1 ? " · today" : ""}`);
+      };
+      const off = () => { ticks[i].line.classList.remove("is-hover"); defaultReadout(); };
+      hit.addEventListener("pointerenter", on);
+      hit.addEventListener("pointerleave", off);
+      hit.addEventListener("focus", on);
+      hit.addEventListener("blur", off);
+      // Arrow keys walk the days; only one day is in the tab order at a time
+      hit.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const hits = root.querySelectorAll(".cx-hit");
+        const next = hits[Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowLeft" ? -1 : 1)))];
+        hits.forEach((h) => h.setAttribute("tabindex", "-1"));
+        next.setAttribute("tabindex", "0");
+        next.focus();
+      });
+      root.appendChild(hit);
+    });
+
+    container.replaceChildren(root);
+
+    if (withAnimation && !reducedMotion()) {
+      avgLine.style.opacity = "0";
+      dot.style.opacity = "0";
+      halo.style.opacity = "0";
+    }
+    runTween(withAnimation, (k) => {
+      for (const t of ticks) t.line.setAttribute("y2", (t.from - (t.from - t.top) * k).toFixed(2));
+      if (k === 1) { avgLine.style.opacity = ""; dot.style.opacity = ""; halo.style.opacity = ""; }
+    });
+  };
+
+  draw(animate);
+  if ("ResizeObserver" in window) {
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (!container.isConnected) { ro.disconnect(); return; }
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => draw(false));
+    });
+    ro.observe(container);
   }
-
-  const stepX = data.length > 1 ? plotW / (data.length - 1) : 0;
-  const hitW = Math.max(6, data.length > 1 ? plotW / data.length : plotW);
-  const ticks = [];
-
-  data.forEach((pt, idx) => {
-    const x = data.length > 1 ? padL + idx * stepX : padL + plotW / 2;
-    const val = pt.n || 0;
-    const targetH = val > 0 ? Math.max(3, (val / niceMax) * plotH) : 2;
-    const targetY1 = baseY - targetH;
-    const baseColor = val > 0 ? "#e9eaeb" : "#33363a";
-
-    const line = svgEl("line", {
-      x1: x, y1: baseY, x2: x, y2: baseY,
-      stroke: baseColor, "stroke-width": val > 0 ? 1.5 : 1,
-    });
-    svg.appendChild(line);
-    ticks.push({ line, targetY1 });
-
-    const hit = svgEl("rect", {
-      x: x - hitW / 2, y: padT, width: hitW, height: plotH + 6,
-      fill: "transparent", tabindex: "0", "aria-label": `${pt.day}: ${val} signups`,
-    });
-    const on = () => {
-      line.setAttribute("stroke", "#3a5aff");
-      line.setAttribute("stroke-width", "2");
-      readout.textContent = `${pt.day} — ${val} ${val === 1 ? "signup" : "signups"}`;
-    };
-    const off = () => {
-      line.setAttribute("stroke", baseColor);
-      line.setAttribute("stroke-width", val > 0 ? "1.5" : "1");
-      readout.textContent = defaultReadout;
-    };
-    hit.addEventListener("pointerenter", on);
-    hit.addEventListener("pointerleave", off);
-    hit.addEventListener("focus", on);
-    hit.addEventListener("blur", off);
-    svg.appendChild(hit);
-  });
-
-  svg.appendChild(svgEl("text", {
-    x: padL, y: height - 4, fill: "#868b91",
-    "font-family": "JetBrains Mono, monospace", "font-size": 10,
-  }, data[0].day));
-  svg.appendChild(svgEl("text", {
-    x: padL + plotW, y: height - 4, fill: "#868b91",
-    "font-family": "JetBrains Mono, monospace", "font-size": 10, "text-anchor": "end",
-  }, data[data.length - 1].day));
-
-  container.appendChild(svg);
-  runTween(animate, (k) => {
-    for (const t of ticks) t.line.setAttribute("y1", (baseY - (baseY - t.targetY1) * k).toFixed(2));
-  });
 }
 
-/** Prompt funnel as three stacked proportional segments with inline counts. */
-export function renderFunnelChart(container, funnel, { animate = true } = {}) {
-  container.replaceChildren();
-  const shown = Number(funnel?.promptShown || 0);
-  const skipped = Number(funnel?.deferredOrNever || 0);
-  const sub = Number(funnel?.subscribedEvents || 0);
-  const maxVal = Math.max(shown, skipped, sub, 1);
-
-  const rows = [
-    { label: "Prompt shown", count: shown, color: "#e9eaeb" },
-    { label: "Deferred / never", count: skipped, color: "#ffb547" },
-    { label: "Subscribed", count: sub, color: "#3fd69a" },
-  ];
-
-  const width = 560, rowH = 34, labelW = 148, countW = 64, barMaxW = width - labelW - countW - 8;
-  const svg = svgEl("svg", {
-    class: "chart-svg",
-    viewBox: `0 0 ${width} ${rows.length * rowH}`,
-    role: "img",
-    "aria-label": `Prompt funnel: shown ${shown}, deferred or never ${skipped}, subscribed ${sub}`,
-  });
-
-  const bars = rows.map((row, idx) => {
-    const yc = idx * rowH + rowH / 2;
-    const targetW = row.count > 0 ? Math.max(3, (row.count / maxVal) * barMaxW) : 0;
-    svg.appendChild(svgEl("text", {
-      x: 0, y: yc + 4, fill: "#868b91",
-      "font-family": "Schibsted Grotesk, sans-serif", "font-size": 12,
-    }, row.label));
-    svg.appendChild(svgEl("rect", {
-      x: labelW, y: yc - 5, width: barMaxW, height: 10,
-      fill: "none", stroke: "#1f2123", "stroke-width": 1, "shape-rendering": "crispEdges",
-    }));
-    const fill = svgEl("rect", { x: labelW, y: yc - 5, width: 0, height: 10, fill: row.color });
-    svg.appendChild(fill);
-    const pct = shown > 0 && idx > 0 ? ` (${Math.round((row.count / shown) * 100)}%)` : "";
-    svg.appendChild(svgEl("text", {
-      x: width, y: yc + 4, fill: "#e9eaeb",
-      "font-family": "JetBrains Mono, monospace", "font-size": 12, "text-anchor": "end",
-    }, `${row.count.toLocaleString("en-US")}${pct}`));
-    return { fill, targetW };
-  });
-
-  container.appendChild(svg);
-  runTween(animate, (k) => {
-    for (const b of bars) b.fill.setAttribute("width", (b.targetW * k).toFixed(2));
-  });
+/**
+ * Thin horizontal bars with the value written at the end.
+ * rows: [{ label, value, tone, note, mono }]; widths are relative to max (default: the largest value).
+ */
+export function barRows(rows, { max, animate = true, label } = {}) {
+  const top = Math.max(1, max ?? Math.max(...rows.map((r) => r.value || 0)));
+  const fills = [];
+  const node = el(
+    "div",
+    { class: "bars", role: "list", "aria-label": label },
+    rows.map((r) => {
+      const fill = el("span", { class: `bar-fill${r.tone ? ` is-${r.tone}` : ""}` });
+      fills.push([fill, r.value > 0 ? Math.max(1.5, (r.value / top) * 100) : 0]);
+      return el(
+        "div",
+        { class: "bar-row", role: "listitem" },
+        el("span", { class: `bar-label${r.mono ? " mono" : ""}` }, r.label),
+        el("span", { class: "bar-track", "aria-hidden": "true" }, fill),
+        el("span", { class: "bar-value" }, fmt(r.value), r.note ? el("small", {}, ` · ${r.note}`) : null),
+      );
+    }),
+  );
+  const apply = () => fills.forEach(([f, w]) => { f.style.width = `${w.toFixed(2)}%`; });
+  if (animate && !reducedMotion()) requestAnimationFrame(() => requestAnimationFrame(apply));
+  else { fills.forEach(([f]) => { f.style.transition = "none"; }); apply(); }
+  return node;
 }
 
-/** Beta preference vs stable-only as a two-segment ratio bar with direct end labels. */
-export function renderBetaRatioChart(container, { beta = 0, stable = 0 }, { animate = true } = {}) {
-  container.replaceChildren();
+/** Two parts of one whole (beta preference against stable-only), with written values. */
+export function splitBar({ beta = 0, stable = 0 }) {
   const total = beta + stable;
   const betaPct = total > 0 ? Math.round((beta / total) * 100) : 0;
   const stablePct = total > 0 ? 100 - betaPct : 0;
+  return el(
+    "div",
+    { role: "img", "aria-label": `Channel preference: ${beta} beta (${betaPct}%), ${stable} stable (${stablePct}%)` },
+    el("div", { class: "splitbar-legend", "aria-hidden": "true" }, el("span", { class: "is-beta" }, `beta · ${fmt(beta)} · ${betaPct}%`), el("span", {}, `stable · ${fmt(stable)} · ${stablePct}%`)),
+    el(
+      "div",
+      { class: "splitbar", "aria-hidden": "true" },
+      total > 0 ? el("span", { class: "is-beta", style: `flex-grow:${beta}` }) : null,
+      el("span", { style: `flex-grow:${total > 0 ? stable : 1}` }),
+    ),
+  );
+}
 
-  const width = 560, height = 44, barY = 20, barH = 10;
-  const svg = svgEl("svg", {
-    class: "chart-svg",
-    viewBox: `0 0 ${width} ${height}`,
-    role: "img",
-    "aria-label": `Channel preference: ${beta} beta (${betaPct}%), ${stable} stable (${stablePct}%)`,
-  });
-
-  svg.appendChild(svgEl("text", {
-    x: 0, y: 12, fill: "#a78bfa", "font-family": "JetBrains Mono, monospace", "font-size": 11,
-  }, `beta · ${beta.toLocaleString("en-US")} (${betaPct}%)`));
-  svg.appendChild(svgEl("text", {
-    x: width, y: 12, fill: "#868b91", "font-family": "JetBrains Mono, monospace", "font-size": 11, "text-anchor": "end",
-  }, `stable · ${stable.toLocaleString("en-US")} (${stablePct}%)`));
-
-  svg.appendChild(svgEl("rect", {
-    x: 0.5, y: barY + 0.5, width: width - 1, height: barH - 1,
-    fill: "none", stroke: "#1f2123", "stroke-width": 1, "shape-rendering": "crispEdges",
-  }));
-
-  if (total > 0) {
-    const targetBetaW = (beta / total) * width;
-    svg.appendChild(svgEl("rect", { x: 0, y: barY, width, height: barH, fill: "#33363a" }));
-    const betaRect = svgEl("rect", { x: 0, y: barY, width: 0, height: barH, fill: "#a78bfa" });
-    svg.appendChild(betaRect);
-    runTween(animate, (k) => betaRect.setAttribute("width", (targetBetaW * k).toFixed(2)));
-  }
-
-  container.appendChild(svg);
+/** Capacity as a row of segments: a visible structure that reads at a glance. */
+export function meterTicks(used, limit, { segments = 30 } = {}) {
+  const ratio = limit > 0 ? Math.min(1, used / limit) : 0;
+  const on = used > 0 ? Math.max(1, Math.round(ratio * segments)) : 0;
+  const node = el("div", { class: `meter-ticks${used >= limit ? " is-full" : ""}`, style: `--n:${segments}`, role: "img", "aria-label": `${used} of ${limit} sends used today` });
+  for (let i = 0; i < segments; i++) node.appendChild(el("span", { class: i < on ? "is-on" : "" }));
+  return node;
 }

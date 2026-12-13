@@ -25,7 +25,7 @@ function inline(text: string): string {
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, href: string) => {
     const safe = /^(https?:\/\/|mailto:)/i.test(href) ? href : null;
     if (!safe) return label;
-    return `<a href="${safe.replace(/"/g, "%22")}" style="color:#3a5aff;text-decoration:underline">${label}</a>`;
+    return `<a href="${safe.replace(/"/g, "%22")}" style="color:#c2187a;text-decoration:underline">${label}</a>`;
   });
 
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -34,14 +34,14 @@ function inline(text: string): string {
 
   out = out.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => {
     const code = codes[Number(i)] ?? "";
-    return `<code style="font-family:ui-monospace,Menlo,monospace;font-size:13px;background:#f2f3f5;padding:1px 4px;border-radius:3px">${code}</code>`;
+    return `<code style="font-family:ui-monospace,Menlo,monospace;font-size:13px;background:#f3f3f1;padding:1px 4px;border-radius:3px">${code}</code>`;
   });
 
   return out;
 }
 
-const P = 'style="margin:0 0 16px;font-size:16px;line-height:1.62;color:#24262b"';
-const H = 'style="margin:32px 0 12px;font-size:20px;line-height:1.3;color:#0c0d0e;font-weight:600"';
+const P = 'style="margin:0 0 16px;font-size:16px;line-height:1.62;color:#2b2d31"';
+const H = 'style="margin:32px 0 12px;font-size:20px;line-height:1.3;color:#141518;font-weight:600"';
 
 export function renderMarkdown(markdown: string): string {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
@@ -61,7 +61,7 @@ export function renderMarkdown(markdown: string): string {
       .map((item) => `<li style="margin:0 0 8px">${inline(item)}</li>`)
       .join("");
     blocks.push(
-      `<${tag} style="margin:0 0 18px;padding-left:22px;font-size:16px;line-height:1.6;color:#24262b">${items}</${tag}>`,
+      `<${tag} style="margin:0 0 18px;padding-left:22px;font-size:16px;line-height:1.6;color:#2b2d31">${items}</${tag}>`,
     );
     list = null;
   };
@@ -87,7 +87,7 @@ export function renderMarkdown(markdown: string): string {
     if (/^(-{3,}|\*{3,})$/.test(line.trim())) {
       flushParagraph();
       flushList();
-      blocks.push('<hr style="border:0;border-top:1px solid #e3e4e7;margin:28px 0" />');
+      blocks.push('<hr style="border:0;border-top:1px solid #e7e6e2;margin:28px 0" />');
       continue;
     }
 
@@ -96,7 +96,7 @@ export function renderMarkdown(markdown: string): string {
       flushParagraph();
       flushList();
       blocks.push(
-        `<blockquote style="margin:0 0 18px;padding:2px 0 2px 16px;border-left:3px solid #3a5aff;color:#4a4d55">${inline(
+        `<blockquote style="margin:0 0 18px;padding:2px 0 2px 16px;border-left:3px solid #d6d5d0;color:#45484e">${inline(
           quote[1]!,
         )}</blockquote>`,
       );

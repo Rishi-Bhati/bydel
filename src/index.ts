@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { checkHealth } from "./data";
 import { fail, html, json } from "./http";
+import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
 import { handlePublic } from "./routes/public";
@@ -73,12 +74,7 @@ export default {
     // Static assets are served before the Worker; anything left is a 404.
     const asset = await env.ASSETS.fetch(request);
     if (asset.status !== 404) return asset;
-    return html(
-      `<!doctype html><meta charset="utf-8" /><title>Not found</title>
-       <body style="font-family:system-ui;background:#0c0d0e;color:#e9eaeb;display:grid;place-items:center;height:100vh;margin:0">
-       <p>Nothing here. <a style="color:#3a5aff" href="/admin">Admin</a></p></body>`,
-      404,
-    );
+    return html(notFoundPage(url.origin), 404, { "x-robots-tag": "noindex, nofollow" });
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
