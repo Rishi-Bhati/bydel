@@ -23,6 +23,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   multipart messages, connection reuse for batches, and private-host and port-25 guards.
 - Amazon SES delivery adapter: SigV4 signing with no dependencies, SES v2 sends with headers and tags, and
   bounce and complaint events through SNS with signature checks.
+- Public API v1 contract for client libraries: `clients/SPEC.md`, `clients/openapi.yaml`, 50 shared
+  conformance fixtures and a fake Bydel server for library tests.
 - SendGrid (signed ECDSA event webhook) and Mailgun (status polling, HMAC-signed webhooks) delivery adapters.
 
 ### Removed
