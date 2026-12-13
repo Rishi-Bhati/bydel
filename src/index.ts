@@ -20,7 +20,12 @@ export default {
       return env.ASSETS.fetch(new Request(new URL("/admin/index.html", url), request));
     }
 
-    if (path.startsWith("/api/newsletter/admin")) {
+    if (
+      path === "/api/admin" ||
+      path.startsWith("/api/admin/") ||
+      path === "/api/newsletter/admin" ||
+      path.startsWith("/api/newsletter/admin/")
+    ) {
       return handleAdmin(request, env, url);
     }
 

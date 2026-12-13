@@ -21,6 +21,7 @@ import type {
   SignupRateWindowRow,
   SubscriberRow,
   SubscriberStatus,
+  SuppressionRow,
   TemplateRow,
 } from "./types";
 
@@ -636,6 +637,62 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
+    async deletePageText(page: string, key: string): Promise<boolean> {
+      const res = await run(
+        "DELETE FROM page_texts WHERE project_id = ? AND page = ? AND key = ?",
+        projectId,
+        page,
+        key,
+      );
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    consentSplit(): Promise<{ method: string; n: number }[]> {
+      return all<{ method: string; n: number }>(
+        `SELECT consent_method AS method, COUNT(*) AS n
+         FROM subscribers
+         WHERE project_id = ? AND status = 'subscribed'
+         GROUP BY consent_method
+         ORDER BY n DESC`,
+        projectId,
+      );
+    },
+
+    async listProjectSuppressions(
+      opts: { query?: string; reason?: string; limit?: number; offset?: number } = {},
+    ): Promise<{ total: number; rows: SuppressionRow[] }> {
+      const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+      const offset = Math.max(opts.offset ?? 0, 0);
+      const where: string[] = [
+        "(s.project_id = ? OR EXISTS (SELECT 1 FROM subscribers sub WHERE sub.project_id = ? AND sub.email = s.email))",
+      ];
+      const args: unknown[] = [projectId, projectId];
+      const q = opts.query?.trim().toLowerCase();
+      if (q) {
+        where.push("s.email LIKE ?");
+        args.push(`%${q}%`);
+      }
+      if (opts.reason) {
+        where.push("s.reason = ?");
+        args.push(opts.reason);
+      }
+      const clause = `WHERE ${where.join(" AND ")}`;
+      const totalRow = await one<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM suppressions s ${clause}`,
+        ...args,
+      );
+      const rows = await all<SuppressionRow>(
+        `SELECT s.email, s.reason, s.project_id, s.created_at
+         FROM suppressions s ${clause}
+         ORDER BY s.created_at DESC
+         LIMIT ? OFFSET ?`,
+        ...args,
+        limit,
+        offset,
+      );
+      return { total: totalRow?.n ?? 0, rows };
+    },
+
     // --- Blocked-origin log & Public request log (16.4) -------------------
 
     async recordBlockedOrigin(origin: string, at = now()): Promise<void> {
@@ -946,7 +1003,15 @@ export function scope(env: Env, projectId: string) {
 
     // --- Campaigns --------------------------------------------------------
 
-    listCampaigns(limit = 100): Promise<CampaignRow[]> {
+    listCampaigns(limit = 100, categoryId?: string): Promise<CampaignRow[]> {
+      if (categoryId) {
+        return all<CampaignRow>(
+          `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? AND category_id = ? ORDER BY created_at DESC LIMIT ?`,
+          projectId,
+          categoryId,
+          limit,
+        );
+      }
       return all<CampaignRow>(
         `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? ORDER BY created_at DESC LIMIT ?`,
         projectId,

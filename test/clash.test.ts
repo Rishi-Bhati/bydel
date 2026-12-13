@@ -1292,6 +1292,52 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeA.listSignupRateWindows(0)).toEqual([]);
     expect((await scopeB.listSignupRateWindows(0)).length).toBe(1);
   },
+
+  async deletePageText({ scopeA, scopeB }) {
+    await scopeA.setPageText("subscribe", "heading", "Alpha Heading");
+    await scopeB.setPageText("subscribe", "heading", "Beta Heading");
+    expect(await scopeA.deletePageText("subscribe", "heading")).toBe(true);
+    expect(await scopeA.listPageTexts()).toEqual([]);
+    expect((await scopeB.listPageTexts()).map((r) => r.value)).toEqual(["Beta Heading"]);
+  },
+
+  async consentSplit({ scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: SUB_ONLY_A,
+      email: "consent-a@example.com",
+      name: "Consent A",
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "admin",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      confirmedAt: T1,
+      consentMethod: "admin",
+      consentSource: "admin",
+      consentAt: T1,
+      at: T1,
+    });
+    const splitA = await scopeA.consentSplit();
+    const splitB = await scopeB.consentSplit();
+    expect(splitA.find((r) => r.method === "admin")?.n).toBe(1);
+    expect(splitB.find((r) => r.method === "admin")).toBeUndefined();
+  },
+
+  async listProjectSuppressions({ fixture, scopeA, scopeB }) {
+    await env.DB.prepare(
+      "INSERT INTO suppressions (email, reason, project_id, created_at) VALUES (?, 'manual', ?, ?), (?, 'manual', ?, ?)",
+    )
+      .bind("supp-only-a@example.com", fixture.projectA, T1, "supp-only-b@example.com", fixture.projectB, T1)
+      .run();
+    const resA = await scopeA.listProjectSuppressions();
+    const resB = await scopeB.listProjectSuppressions();
+    expect(resA.rows.map((r) => r.email)).toContain("supp-only-a@example.com");
+    expect(resA.rows.map((r) => r.email)).not.toContain("supp-only-b@example.com");
+    expect(resB.rows.map((r) => r.email)).toContain("supp-only-b@example.com");
+    expect(resB.rows.map((r) => r.email)).not.toContain("supp-only-a@example.com");
+  },
 };
 
 describe("H13 clash suite: scope() data layer", () => {
@@ -2666,4 +2712,461 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
       resetTurnstileTransport();
     }
   });
+});
+
+describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectId/*)", () => {
+  clashCase(
+    "GET|PATCH /api/admin/projects/:projectId and /hosts isolate config and host ownership between A and B",
+    async (ctx) => {
+      const patchA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}`,
+        jsonPatch({ name: "Alpha Renamed" }),
+      );
+      // Project A cannot steal or delete project B's host
+      const stealBHost = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/hosts`,
+        jsonPost({ host: "beta.example.com" }),
+      );
+      const delBHostFromA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/hosts/beta.example.com`,
+        { method: "DELETE" },
+      );
+      const getA = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}`);
+      return {
+        patchStatus: patchA.status,
+        stealStatus: stealBHost.status,
+        delBHostStatus: delBHostFromA.status,
+        projA: (await getA.json()) as { project: { name: string; hosts: { host: string }[] } },
+      };
+    },
+    async (ctx) => {
+      const getB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}`);
+      return {
+        projB: (await getB.json()) as { project: { name: string; hosts: { host: string }[] } },
+      };
+    },
+    (resA, resB) => {
+      expect(resA.patchStatus).toBe(200);
+      expect(resA.stealStatus).toBe(409);
+      expect(resA.delBHostStatus).toBe(404);
+      expect(resA.projA.project.name).toBe("Alpha Renamed");
+      expect(resB.projB.project.name).not.toBe("Alpha Renamed");
+      expect(resB.projB.project.hosts.map((h) => h.host)).toContain("beta.example.com");
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET /api/admin/projects/:projectId/{overview,stats} isolate counts and consent split between A and B",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "ov-only-a@example.com",
+        name: "OV A",
+        status: "subscribed",
+        channel: "beta",
+        signupBuildChannel: "beta",
+        source: "admin",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        confirmedAt: T1,
+        consentMethod: "admin",
+        consentSource: "admin",
+        consentAt: T1,
+        at: T1,
+      });
+      const ovA = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/overview`);
+      const stA = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/stats`);
+      return {
+        ovA: (await ovA.json()) as { project_id: string; cards: { subscribed: number }; consentSplit: { method: string; n: number }[] },
+        stA: (await stA.json()) as { project_id: string; cards: { subscribed: number } },
+      };
+    },
+    async (ctx) => {
+      const ovB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/overview`);
+      return (await ovB.json()) as { project_id: string; cards: { subscribed: number }; consentSplit: { method: string; n: number }[] };
+    },
+    (resA, resB) => {
+      expect(resA.ovA.project_id).toBe("alpha");
+      expect(resA.ovA.cards.subscribed).toBe(2);
+      expect(resA.stA.cards.subscribed).toBe(2);
+      expect(resA.ovA.consentSplit.find((c) => c.method === "admin")?.n).toBe(1);
+      expect(resB.project_id).toBe("beta-proj");
+      expect(resB.cards.subscribed).toBe(1);
+      expect(resB.consentSplit.find((c) => c.method === "admin")).toBeUndefined();
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|POST|PATCH|DELETE /api/admin/projects/:projectId/subscribers* and .csv isolate shared ids/emails",
+    async (ctx) => {
+      const patchA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/subscribers/${ctx.fixture.sharedSubscriberId}`,
+        jsonPatch({ name: "Mutated Alpha" }),
+      );
+      const createA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/subscribers`,
+        jsonPost({ email: "admin-added@example.com", name: "Added A" }),
+      );
+      const csvA = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/subscribers.csv`)).text();
+      const delA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/subscribers/${ctx.fixture.sharedSubscriberId}`,
+        { method: "DELETE" },
+      );
+      return { patchStatus: patchA.status, createStatus: createA.status, csvA, delStatus: delA.status };
+    },
+    async (ctx) => {
+      const listB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/subscribers`)
+      ).json()) as { total: number; rows: { id: string; email: string; name: string }[] };
+      const csvB = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/subscribers.csv`)).text();
+      return { listB, csvB };
+    },
+    (resA, resB, ctx) => {
+      expect(resA.patchStatus).toBe(200);
+      expect(resA.createStatus).toBe(201);
+      expect(resA.delStatus).toBe(200);
+      expect(resA.csvA).toContain("admin-added@example.com");
+      expect(resB.listB.total).toBe(1);
+      expect(resB.listB.rows[0]!.id).toBe(ctx.fixture.sharedSubscriberId);
+      expect(resB.listB.rows[0]!.name).toBe("Beta Project Reader");
+      expect(resB.csvB).not.toContain("admin-added@example.com");
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|POST|PATCH|DELETE /api/admin/projects/:projectId/senders* and /check isolate shared sender ids",
+    async (ctx) => {
+      const createA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/senders`,
+        jsonPost({ id: "alerts", label: "Alpha Alerts", from_name: "Alpha", from_address: "alerts@alpha.example.com" }),
+      );
+      const patchA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/senders/${ctx.fixture.sharedSenderId}`,
+        jsonPatch({ label: "Alpha Mutated Sender" }),
+      );
+      const checkA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/senders/alerts/check`,
+        { method: "POST" },
+      );
+      return { createStatus: createA.status, patchStatus: patchA.status, checkStatus: checkA.status };
+    },
+    async (ctx) => {
+      const listB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/senders`)
+      ).json()) as { rows: { id: string; label: string }[] };
+      const getMissingB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/senders/alerts`);
+      const delMissingB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/senders/alerts`, {
+        method: "DELETE",
+      });
+      return { listB, getMissingStatus: getMissingB.status, delMissingStatus: delMissingB.status };
+    },
+    (resA, resB, ctx) => {
+      expect(resA.createStatus).toBe(201);
+      expect(resA.patchStatus).toBe(200);
+      expect(resA.checkStatus).toBe(200);
+      expect(resB.getMissingStatus).toBe(404);
+      expect(resB.delMissingStatus).toBe(404);
+      const sharedB = resB.listB.rows.find((s) => s.id === ctx.fixture.sharedSenderId);
+      expect(sharedB?.label).not.toBe("Alpha Mutated Sender");
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|POST|PATCH|DELETE /api/admin/projects/:projectId/categories* and /resume isolate shared category ids",
+    async (ctx) => {
+      const createA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/categories`,
+        jsonPost({ id: "promo-a", type: "topic", label: "Alpha Promo" }),
+      );
+      const patchSharedA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/categories/${ctx.fixture.sharedCategoryId}`,
+        jsonPatch({ label: "Alpha Shared Cat" }),
+      );
+      const getSharedA = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/categories/${ctx.fixture.sharedCategoryId}`)
+      ).json()) as { category: { label: string; resolved: { sender: { value: { from_address: string } | null } } } };
+      return { createStatus: createA.status, patchStatus: patchSharedA.status, getSharedA };
+    },
+    async (ctx) => {
+      const getSharedB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/categories/${ctx.fixture.sharedCategoryId}`)
+      ).json()) as { category: { label: string; resolved: { sender: { value: { from_address: string } | null } } } };
+      const getOnlyAFromB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/categories/promo-a`);
+      const resumeMissingB = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectB}/categories/promo-a/resume`,
+        { method: "POST" },
+      );
+      return { getSharedB, getOnlyAStatus: getOnlyAFromB.status, resumeMissingStatus: resumeMissingB.status };
+    },
+    (resA, resB) => {
+      expect(resA.createStatus).toBe(201);
+      expect(resA.patchStatus).toBe(200);
+      expect(resA.getSharedA.category.label).toBe("Alpha Shared Cat");
+      expect(resB.getSharedB.category.label).not.toBe("Alpha Shared Cat");
+      expect(resB.getOnlyAStatus).toBe(404);
+      expect(resB.resumeMissingStatus).toBe(404);
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|POST|PATCH|DELETE /api/admin/projects/:projectId/layouts* and /preview isolate layouts between A and B",
+    async (ctx) => {
+      const html = "<html><body>{{content}}<a href=\"{{unsubscribe_url}}\">Unsub</a>{{footer_address}}</body></html>";
+      const text = "{{content}}\n{{unsubscribe_url}}\n{{footer_address}}";
+      const createA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/layouts`,
+        jsonPost({ id: "custom-a", name: "Alpha Layout", html, text }),
+      );
+      const prevA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/layouts/custom-a/preview`,
+        jsonPost({ subject: "Hi" }),
+      );
+      return { createStatus: createA.status, prevStatus: prevA.status };
+    },
+    async (ctx) => {
+      const getB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/layouts/custom-a`);
+      const delB = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/layouts/custom-a`, {
+        method: "DELETE",
+      });
+      return { getStatus: getB.status, delStatus: delB.status };
+    },
+    (resA, resB) => {
+      expect(resA.createStatus).toBe(201);
+      expect(resA.prevStatus).toBe(200);
+      expect(resB.getStatus).toBe(404);
+      expect(resB.delStatus).toBe(404);
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|PUT|DELETE /api/admin/projects/:projectId/templates* and /{preview,test} isolate shared category templates",
+    async (ctx) => {
+      const putA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/templates/${ctx.fixture.sharedCategoryId}`,
+        jsonPut({ subject: "Alpha Template", preheader: "Pre A", body_md: "Body A" }),
+      );
+      const prevA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/templates/${ctx.fixture.sharedCategoryId}/preview`,
+        jsonPost({}),
+      );
+      return { putStatus: putA.status, prevStatus: prevA.status };
+    },
+    async (ctx) => {
+      const getB = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectB}/templates/${ctx.fixture.sharedCategoryId}`,
+      );
+      const delB = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectB}/templates/${ctx.fixture.sharedCategoryId}`,
+        { method: "DELETE" },
+      );
+      return { getStatus: getB.status, delStatus: delB.status };
+    },
+    (resA, resB) => {
+      expect(resA.putStatus).toBe(200);
+      expect(resA.prevStatus).toBe(200);
+      expect(resB.getStatus).toBe(404);
+      expect(resB.delStatus).toBe(404);
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|PUT|DELETE /api/admin/projects/:projectId/pages* isolate page_texts between A and B",
+    async (ctx) => {
+      const putA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/pages`,
+        jsonPut({ page: "subscribe", key: "heading", value: "Join Alpha" }),
+      );
+      const putB = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectB}/pages`,
+        jsonPut({ page: "subscribe", key: "heading", value: "Join Beta" }),
+      );
+      const delA = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/pages/subscribe/heading`, {
+        method: "DELETE",
+      });
+      return { putA: putA.status, putB: putB.status, delA: delA.status };
+    },
+    async (ctx) => {
+      const getA = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/pages`)).json()) as {
+        rows: { value: string }[];
+      };
+      const getB = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/pages`)).json()) as {
+        rows: { value: string }[];
+      };
+      return { getA, getB };
+    },
+    (resA, resB) => {
+      expect(resA.putA).toBe(200);
+      expect(resA.putB).toBe(200);
+      expect(resA.delA).toBe(200);
+      expect(resB.getA.rows).toEqual([]);
+      expect(resB.getB.rows.map((r) => r.value)).toEqual(["Join Beta"]);
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|POST|PATCH|DELETE /api/admin/projects/:projectId/campaigns* and actions isolate shared campaign ids",
+    async (ctx) => {
+      const id = ctx.fixture.sharedCampaignId;
+      const patchA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/campaigns/${id}`,
+        jsonPatch({ subject: "Alpha Updated Issue" }),
+      );
+      const prevA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/campaigns/${id}/preview`,
+        jsonPost({}),
+      );
+      const queueA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/campaigns/${id}/queue`,
+        { method: "POST" },
+      );
+      const cancelA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/campaigns/${id}/cancel`,
+        { method: "POST" },
+      );
+      return {
+        patchStatus: patchA.status,
+        prevStatus: prevA.status,
+        queueStatus: queueA.status,
+        cancelStatus: cancelA.status,
+      };
+    },
+    async (ctx) => {
+      const getB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/campaigns/${ctx.fixture.sharedCampaignId}`)
+      ).json()) as { campaign: { subject: string; status: string } };
+      return getB;
+    },
+    (resA, resB) => {
+      expect(resA.patchStatus).toBe(200);
+      expect(resA.prevStatus).toBe(200);
+      expect(resA.queueStatus).toBe(200);
+      expect(resA.cancelStatus).toBe(200);
+      expect(resB.campaign.subject).toBe("Beta Project Issue 1");
+      expect(resB.campaign.status).toBe("draft");
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET|DELETE /api/admin/projects/:projectId/outbox* isolate outbox items between A and B",
+    async (ctx) => {
+      await ctx.scopeA.insertOutbox([
+        {
+          id: OUTBOX_A,
+          categoryId: "test",
+          to: ctx.fixture.sharedEmail,
+          from: "news@alpha.example.com",
+          subject: "Alpha Outbox",
+          html: "<p>A</p>",
+          text: "A",
+          createdAt: T1,
+        },
+      ]);
+      await ctx.scopeB.insertOutbox([
+        {
+          id: OUTBOX_B,
+          categoryId: "test",
+          to: ctx.fixture.sharedEmail,
+          from: "news@beta.example.com",
+          subject: "Beta Outbox",
+          html: "<p>B</p>",
+          text: "B",
+          createdAt: T1,
+        },
+      ]);
+      const getBFromA = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/outbox/${OUTBOX_B}`);
+      const clearA = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/outbox`, { method: "DELETE" });
+      return { getBFromAStatus: getBFromA.status, clearAStatus: clearA.status };
+    },
+    async (ctx) => {
+      const listB = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/outbox`)).json()) as {
+        rows: { id: string }[];
+      };
+      return listB;
+    },
+    (resA, resB) => {
+      expect(resA.getBFromAStatus).toBe(404);
+      expect(resA.clearAStatus).toBe(200);
+      expect(resB.rows.map((r) => r.id)).toEqual([OUTBOX_B]);
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET /api/admin/projects/:projectId/suppressions and /history* isolate project A from project B",
+    async (ctx) => {
+      await ctx.adminFetch(
+        "/api/admin/suppressions",
+        jsonPost({ email: "a-only-supp@example.com", reason: "manual", project_id: ctx.fixture.projectA }),
+      );
+      await ctx.adminFetch(
+        "/api/admin/suppressions",
+        jsonPost({ email: "b-only-supp@example.com", reason: "manual", project_id: ctx.fixture.projectB }),
+      );
+      // Create a config history entry in project B, then attempt to view/revert it via project A
+      await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectB}`,
+        jsonPatch({ name: "Beta Changed For History" }),
+      );
+      const histB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/history`)
+      ).json()) as { rows: { id: number; project_id: string }[] };
+      const histA = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/history`)
+      ).json()) as { rows: { id: number; project_id: string }[] };
+      const bEntryId = histB.rows[0]!.id;
+      const crossRevert = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/history/${bEntryId}/revert`,
+        { method: "POST" },
+      );
+      const suppA = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/suppressions`)
+      ).json()) as { rows: { email: string }[] };
+      return { histA, histB, crossRevertStatus: crossRevert.status, suppA };
+    },
+    async (ctx) => {
+      const suppB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/suppressions`)
+      ).json()) as { rows: { email: string }[] };
+      return { suppB };
+    },
+    (resA, resB) => {
+      expect(resA.crossRevertStatus).toBe(404);
+      expect(resA.histA.rows.every((r) => r.project_id === "alpha")).toBe(true);
+      expect(resA.histB.rows.every((r) => r.project_id === "beta-proj")).toBe(true);
+      expect(resA.suppA.rows.map((r) => r.email)).toContain("a-only-supp@example.com");
+      expect(resA.suppA.rows.map((r) => r.email)).not.toContain("b-only-supp@example.com");
+      expect(resB.suppB.rows.map((r) => r.email)).toContain("b-only-supp@example.com");
+      expect(resB.suppB.rows.map((r) => r.email)).not.toContain("a-only-supp@example.com");
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "GET /api/admin/config/export?project=alpha exports only alpha and never leaks beta or secrets",
+    async (ctx) => {
+      await ctx.scopeB.setPageText("subscribe", "heading", "Secret Beta Heading");
+      const res = await ctx.adminFetch(`/api/admin/config/export?project=${ctx.fixture.projectA}`);
+      const text = await res.text();
+      return { status: res.status, text, parsed: JSON.parse(text) as { projects: { id: string }[] } };
+    },
+    async () => ({}),
+    (res) => {
+      expect(res.status).toBe(200);
+      expect(res.parsed.projects.map((p) => p.id)).toEqual(["alpha"]);
+      expect(res.text).not.toContain("Secret Beta Heading");
+      expect(res.text).not.toContain("secrets_enc");
+      expect(res.text).not.toContain("webhook_secret_enc");
+    },
+    { withAdmin: true },
+  );
 });

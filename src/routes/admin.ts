@@ -1,17 +1,41 @@
 import type { Env } from "../env";
 import { now, uuid, siteOrigin } from "../env";
 import {
+  addProjectHost,
+  addSuppression,
+  allProjectsOverviewStats,
+  countSuppressions,
+  createProject,
   DEFAULT_PROJECT_ID,
+  deleteInstanceDefault,
+  getConfigHistoryById,
+  getConnection,
+  getInstance,
+  getInstanceDefaults,
   getProject,
+  getProjectHost,
+  getSuppression,
   LIMITS,
+  listConfigHistoryPaged,
+  listProjectHosts,
+  listProjects,
+  listRecentDeliveryEvents,
+  listSuppressions,
+  normalizeEmail,
   normalizeName,
   readLegacySettings,
+  recordConfigHistory,
+  removeSuppression,
   scope,
+  setInstanceDefault,
+  updateInstance,
   writeLegacySettings,
   type CampaignRow,
   type ProjectScope,
+  type ProjectStatus,
   type SubscriberFilterInput,
   type SubscriberStatus,
+  type SuppressionReason,
 } from "../data";
 import { getProjectAttackModeStatus, setManualAttackMode } from "../attack-mode";
 import { getMaskedTurnstileSettings, updateProjectTurnstileSettings } from "../turnstile";
@@ -21,7 +45,12 @@ import {
   resetDisposableDomains,
   upsertCustomDisposableDomains,
 } from "../disposable";
-import { parseProjectConfig } from "../config";
+import {
+  DEFAULT_PROJECT_CONFIG,
+  isValidProjectSlug,
+  parseProjectConfig,
+  validateProjectConfig,
+} from "../config";
 import { fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
@@ -44,11 +73,14 @@ import {
   createValidatedConnection,
   getMaskedConnection,
   listMaskedConnections,
+  makeDefaultConnection,
   removeConnection,
   resolveConnectionRow,
   testSavedConnection,
   updateValidatedConnection,
+  type MaskedConnection,
 } from "../delivery";
+import { listAdapters } from "../adapters/registry";
 import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
 import {
   createProjectApiKey,
@@ -58,6 +90,18 @@ import {
   revokeProjectApiKey,
   updateProjectApiKey,
 } from "../send-api";
+import {
+  checkNonConfigurableOverrides,
+  CONFIRMATION_OFF_WARNING_TEXT,
+  getImportantComplaintThreshold,
+  seedProjectCategories,
+  setImportantComplaintThreshold,
+} from "../email-config";
+import { exportConfig, importConfig, revertConfigHistoryEntry } from "../admin-config-io";
+import { handleProjectAdmin } from "./admin-project";
+
+const APP_VERSION = "0.0.0";
+const SUPPRESSION_REASONS = new Set<SuppressionReason>(["failed", "bounce", "complaint", "manual"]);
 
 const SUB_STATUSES: SubscriberStatus[] = [
   "pending",
@@ -76,7 +120,11 @@ export async function handleAdmin(
   projectId = DEFAULT_PROJECT_ID,
 ): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, "");
-  const rest = path.slice("/api/newsletter/admin".length) || "/";
+  const rest = path.startsWith("/api/newsletter/admin")
+    ? path.slice("/api/newsletter/admin".length) || "/"
+    : path.startsWith("/api/admin")
+      ? path.slice("/api/admin".length) || "/"
+      : "/";
   const method = request.method.toUpperCase();
 
   // --- auth -------------------------------------------------------------
@@ -95,6 +143,66 @@ export async function handleAdmin(
   if (denied) return denied;
 
   const db = scope(env, projectId);
+
+  // --- instance (global, 13 / 14.5) -------------------------------------
+  if (rest === "/instance") {
+    if (method === "GET") return getInstanceRoute(env);
+    if (method === "PATCH" || method === "PUT") return updateInstanceRoute(request, env);
+  }
+
+  // --- adapters catalog -------------------------------------------------
+  if (rest === "/adapters" && method === "GET") return listAdaptersRoute();
+
+  // --- all-projects overview --------------------------------------------
+  if ((rest === "/projects/overview" || rest === "/overview/all") && method === "GET") {
+    return allProjectsOverviewRoute(env);
+  }
+
+  // --- projects & project-scoped admin API ------------------------------
+  if (rest === "/projects") {
+    if (method === "GET") return listProjectsRoute(env);
+    if (method === "POST") return createProjectRoute(request, env);
+  }
+  const projectMatch = /^\/projects\/([a-z0-9][a-z0-9-]{0,31})(\/.*)?$/.exec(rest);
+  if (projectMatch) {
+    const targetProjectId = projectMatch[1]!;
+    const subPath = projectMatch[2] ?? "";
+    const targetProject = await getProject(env, targetProjectId);
+    if (!targetProject) return fail("unknown_project", 404);
+    return handleProjectAdmin(request, env, url, targetProject, subPath, method);
+  }
+
+  // --- suppressions (global, rule 5.10) ---------------------------------
+  if (rest === "/suppressions") {
+    if (method === "GET") return listSuppressionsRoute(env, url);
+    if (method === "POST") return addSuppressionRoute(request, env);
+  }
+  if (rest === "/suppressions.csv" && method === "GET") return suppressionsCsvRoute(env, url);
+  const suppMatch = /^\/suppressions\/([^/]+)$/.exec(rest);
+  if (suppMatch && method === "DELETE") {
+    return deleteSuppressionRoute(env, decodeURIComponent(suppMatch[1]!));
+  }
+
+  // --- config history & revert (global, rule 5.10) ----------------------
+  if (rest === "/history" && method === "GET") return listHistoryRoute(env, url);
+  const histMatch = /^\/history\/(\d+)(\/revert)?$/.exec(rest);
+  if (histMatch) {
+    const entryId = Number.parseInt(histMatch[1]!, 10);
+    const action = histMatch[2] ?? "";
+    if (action === "" && method === "GET") {
+      const entry = await getConfigHistoryById(env, entryId);
+      return entry ? json({ ok: true, entry }) : fail("not_found", 404);
+    }
+    if (action === "/revert" && method === "POST") {
+      const res = await revertConfigHistoryEntry(env, entryId);
+      if (!res.ok) return fail(res.code, res.status);
+      return json(res);
+    }
+  }
+
+  // --- config export & import (14.5) ------------------------------------
+  if (rest === "/config/export" && method === "GET") return exportConfigRoute(env, url);
+  if (rest === "/config/import" && method === "POST") return importConfigRoute(request, env);
 
   // --- overview ---------------------------------------------------------
   if (rest === "/overview" && method === "GET") return overview(env, db, url);
@@ -142,25 +250,56 @@ export async function handleAdmin(
 
   // --- connections (masked; secrets never returned) ---------------------
   if (rest === "/connections" && method === "GET") {
-    return json({ ok: true, rows: await listMaskedConnections(env) });
+    const rows = await listMaskedConnections(env);
+    return json({ ok: true, rows: rows.map((c) => withWebhookUrl(env, c)) });
   }
   if (rest === "/connections" && method === "POST") return createConnectionRoute(request, env);
-  const connMatch = /^\/connections\/([a-zA-Z0-9_-]{1,64})(\/test)?$/.exec(rest);
+  const connMatch = /^\/connections\/([a-zA-Z0-9_-]{1,64})(\/test|\/default|\/events)?$/.exec(rest);
   if (connMatch) {
     const connId = connMatch[1]!;
     const action = connMatch[2] ?? "";
     if (action === "" && method === "GET") {
       const conn = await getMaskedConnection(env, connId);
-      return conn ? json({ ok: true, connection: conn }) : fail("not_found", 404);
+      return conn ? json({ ok: true, connection: withWebhookUrl(env, conn) }) : fail("not_found", 404);
     }
     if (action === "" && method === "PATCH") return updateConnectionRoute(request, env, connId);
     if (action === "" && method === "DELETE") {
+      const before = await getMaskedConnection(env, connId);
       const deleted = await removeConnection(env, connId);
-      return deleted ? ok({ id: connId, deleted: true }) : fail("not_found", 404);
+      if (!deleted) return fail("not_found", 404);
+      await recordConfigHistory(env, {
+        projectId: null,
+        entity: "connection",
+        entityId: connId,
+        before,
+        after: null,
+      });
+      return ok({ id: connId, deleted: true });
     }
     if (action === "/test" && method === "POST") {
       const check = await testSavedConnection(env, connId);
       return json({ ok: check.ok, check }, check.code === "not_found" ? 404 : 200);
+    }
+    if (action === "/default" && method === "POST") {
+      const before = await getMaskedConnection(env, connId);
+      const changed = await makeDefaultConnection(env, connId);
+      if (!changed) return fail("not_found", 404);
+      const after = await getMaskedConnection(env, connId);
+      await recordConfigHistory(env, {
+        projectId: null,
+        entity: "connection",
+        entityId: connId,
+        before,
+        after,
+      });
+      return json({ ok: true, connection: after ? withWebhookUrl(env, after) : null });
+    }
+    if (action === "/events" && method === "GET") {
+      const conn = await getConnection(env, connId);
+      if (!conn) return fail("not_found", 404);
+      const limit = Math.min(Math.max(int(url.searchParams.get("limit"), 50), 1), 200);
+      const events = await listRecentDeliveryEvents(env, connId, limit);
+      return json({ ok: true, rows: events });
     }
   }
 
@@ -697,6 +836,13 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function withWebhookUrl(env: Env, conn: MaskedConnection) {
+  return {
+    ...conn,
+    webhook_url: `${siteOrigin(env)}/api/webhooks/${conn.id}`,
+  };
+}
+
 async function createConnectionRoute(request: Request, env: Env): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
@@ -721,12 +867,20 @@ async function createConnectionRoute(request: Request, env: Env): Promise<Respon
     isDefault: Boolean(body.is_default),
   });
   if (!res.ok) return fail("validation_failed", 400, { problems: res.problems });
-  return json({ ok: true, connection: res.connection }, 201);
+  await recordConfigHistory(env, {
+    projectId: null,
+    entity: "connection",
+    entityId: res.connection.id,
+    before: null,
+    after: res.connection,
+  });
+  return json({ ok: true, connection: withWebhookUrl(env, res.connection) }, 201);
 }
 
 async function updateConnectionRoute(request: Request, env: Env, id: string): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
+  const before = await getMaskedConnection(env, id);
   const res = await updateValidatedConnection(env, id, {
     label: body.label !== undefined ? str(body.label, 120) : undefined,
     settings: body.settings !== undefined ? (asRecord(body.settings) as ConnectionSettings) : undefined,
@@ -757,7 +911,14 @@ async function updateConnectionRoute(request: Request, env: Env, id: string): Pr
       problems: res.problems,
     });
   }
-  return json({ ok: true, connection: res.connection });
+  await recordConfigHistory(env, {
+    projectId: null,
+    entity: "connection",
+    entityId: res.connection.id,
+    before,
+    after: res.connection,
+  });
+  return json({ ok: true, connection: withWebhookUrl(env, res.connection) });
 }
 
 // --- security (S3: attack mode + disposable-domain list) -----------------
@@ -948,4 +1109,440 @@ async function setTurnstileRoute(
   });
   if (!res.ok) return fail("validation_failed", 400, { problems: res.errors });
   return json({ ok: true, turnstile: res.settings });
+}
+
+
+// --- instance (global, design/13-admin.md & 14.5) ------------------------
+
+async function buildInstancePayload(env: Env) {
+  const [instance, defaults, sent, config, importantThreshold] = await Promise.all([
+    getInstance(env),
+    getInstanceDefaults(env),
+    sentToday(env),
+    mailConfig(env),
+    getImportantComplaintThreshold(env),
+  ]);
+  return {
+    instance,
+    version: APP_VERSION,
+    defaults: {
+      daily_cap: defaults.daily_cap ? Number.parseInt(defaults.daily_cap, 10) : config.dailySendLimit,
+      immediate_reserve: defaults.immediate_reserve ? Number.parseInt(defaults.immediate_reserve, 10) : 10,
+      default_connection_id: defaults.default_connection_id ?? null,
+      fallback_layout: defaults.fallback_layout ?? "default",
+      confirmation: defaults.confirmation === "off" ? "off" : "on",
+      important_complaint_threshold: importantThreshold,
+      retention_days: defaults.retention_days ? Number.parseInt(defaults.retention_days, 10) : 90,
+    },
+    runtime: {
+      sentToday: sent,
+      dailyLimit: config.dailySendLimit,
+      siteOrigin: siteOrigin(env),
+      environment: env.ENVIRONMENT ?? "dev",
+    },
+  };
+}
+
+async function getInstanceRoute(env: Env): Promise<Response> {
+  return json({ ok: true, ...(await buildInstancePayload(env)) });
+}
+
+async function updateInstanceRoute(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const nonConf = checkNonConfigurableOverrides(body);
+  if (nonConf.length) return fail("non_configurable_field", 400, { problems: nonConf });
+
+  const beforeInst = await getInstance(env);
+  const beforeDefaults = await getInstanceDefaults(env);
+
+  const instPatch: { name?: string; public_url?: string; setup_done_at?: string | null } = {};
+  if (body.name !== undefined) {
+    const name = str(body.name, 120);
+    if (!name) return fail("invalid_name", 400);
+    instPatch.name = name;
+  }
+  if (body.public_url !== undefined) {
+    const publicUrl = str(body.public_url, 300);
+    if (publicUrl && !/^https?:\/\/[^\s]+$/.test(publicUrl)) return fail("invalid_public_url", 400);
+    instPatch.public_url = publicUrl;
+  }
+  if (body.setup_done === true) {
+    instPatch.setup_done_at = now();
+  } else if (body.setup_done_at !== undefined) {
+    instPatch.setup_done_at = body.setup_done_at === null ? null : str(body.setup_done_at, 64);
+  }
+
+  const defInput = (body.defaults && typeof body.defaults === "object" && !Array.isArray(body.defaults)
+    ? body.defaults
+    : body) as Record<string, unknown>;
+
+  let warning: string | undefined;
+  let updatedDefaults = false;
+
+  if (defInput.daily_cap !== undefined) {
+    const cap = Number(defInput.daily_cap);
+    if (!Number.isInteger(cap) || cap < 1 || cap > 1_000_000) return fail("invalid_daily_cap", 400);
+    await setInstanceDefault(env, "daily_cap", String(cap));
+    updatedDefaults = true;
+  }
+  if (defInput.immediate_reserve !== undefined) {
+    const res = Number(defInput.immediate_reserve);
+    if (!Number.isInteger(res) || res < 0 || res > 100_000) return fail("invalid_immediate_reserve", 400);
+    await setInstanceDefault(env, "immediate_reserve", String(res));
+    updatedDefaults = true;
+  }
+  if (defInput.default_connection_id !== undefined) {
+    if (defInput.default_connection_id === null || defInput.default_connection_id === "") {
+      await deleteInstanceDefault(env, "default_connection_id");
+    } else {
+      const connId = str(defInput.default_connection_id, 64);
+      const okDefault = await makeDefaultConnection(env, connId);
+      if (!okDefault) return fail("connection_not_found", 404);
+    }
+    updatedDefaults = true;
+  }
+  if (defInput.fallback_layout !== undefined) {
+    const fl = str(defInput.fallback_layout, 64);
+    if (!fl) return fail("invalid_fallback_layout", 400);
+    await setInstanceDefault(env, "fallback_layout", fl);
+    updatedDefaults = true;
+  }
+  if (defInput.confirmation !== undefined) {
+    const conf = str(defInput.confirmation, 10);
+    if (conf !== "on" && conf !== "off") return fail("invalid_confirmation", 400);
+    if (conf === "off" && beforeDefaults.confirmation !== "off") {
+      warning = CONFIRMATION_OFF_WARNING_TEXT;
+    }
+    await setInstanceDefault(env, "confirmation", conf);
+    updatedDefaults = true;
+  }
+  if (defInput.important_complaint_threshold !== undefined) {
+    const thr = Number(defInput.important_complaint_threshold);
+    if (!Number.isFinite(thr) || thr <= 0 || thr > 1) return fail("invalid_important_complaint_threshold", 400);
+    await setImportantComplaintThreshold(env, thr);
+    updatedDefaults = true;
+  }
+  if (defInput.retention_days !== undefined) {
+    const days = Number(defInput.retention_days);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("invalid_retention_days", 400);
+    await setInstanceDefault(env, "retention_days", String(days));
+    updatedDefaults = true;
+  }
+
+  const hasInstChanges = Object.keys(instPatch).length > 0;
+  if (!hasInstChanges && !updatedDefaults) return fail("nothing_to_update", 400);
+
+  if (hasInstChanges) {
+    await updateInstance(env, instPatch);
+  }
+
+  const afterInst = await getInstance(env);
+  const afterDefaults = await getInstanceDefaults(env);
+  await recordConfigHistory(env, {
+    projectId: null,
+    entity: "instance",
+    entityId: afterInst?.id ?? beforeInst?.id ?? "instance",
+    before: { instance: beforeInst, defaults: beforeDefaults },
+    after: { instance: afterInst, defaults: afterDefaults },
+  });
+
+  return json({
+    ok: true,
+    ...(warning ? { warning } : {}),
+    ...(await buildInstancePayload(env)),
+  });
+}
+
+// --- adapters catalog ----------------------------------------------------
+
+function listAdaptersRoute(): Response {
+  const rows = listAdapters().map((a) => ({
+    kind: a.kind,
+    label: a.label,
+    capabilities: a.capabilities,
+    settings_schema: a.settingsSchema,
+  }));
+  return json({ ok: true, rows });
+}
+
+// --- projects & all-projects overview ------------------------------------
+
+async function listProjectsRoute(env: Env): Promise<Response> {
+  const [projects, allHosts, statsMap] = await Promise.all([
+    listProjects(env),
+    listProjectHosts(env),
+    allProjectsOverviewStats(env),
+  ]);
+  const hostsByProject = new Map<string, { host: string; is_primary: boolean }[]>();
+  for (const h of allHosts) {
+    const list = hostsByProject.get(h.project_id) ?? [];
+    list.push({ host: h.host, is_primary: h.is_primary === 1 });
+    hostsByProject.set(h.project_id, list);
+  }
+  const rows = projects.map((p) => {
+    const st = statsMap.get(p.id);
+    return {
+      id: p.id,
+      name: p.name,
+      status: p.status,
+      config: parseProjectConfig(p.config),
+      hosts: hostsByProject.get(p.id) ?? [],
+      counts: {
+        subscribed: st?.subscribed ?? 0,
+        pending: st?.pending ?? 0,
+        unsubscribed: st?.unsubscribed ?? 0,
+        bounced: st?.bounced ?? 0,
+        complained: st?.complained ?? 0,
+        campaigns_total: st?.campaigns_total ?? 0,
+        campaigns_sent: st?.campaigns_sent ?? 0,
+      },
+      created_at: p.created_at,
+      updated_at: p.updated_at,
+    };
+  });
+  return json({ ok: true, rows });
+}
+
+async function allProjectsOverviewRoute(env: Env): Promise<Response> {
+  const [projects, statsMap, sent, config, suppressionsTotal] = await Promise.all([
+    listProjects(env),
+    allProjectsOverviewStats(env),
+    sentToday(env),
+    mailConfig(env),
+    countSuppressions(env),
+  ]);
+  const totals = {
+    projects: projects.length,
+    active_projects: projects.filter((p) => p.status === "active").length,
+    subscribed: 0,
+    pending: 0,
+    unsubscribed: 0,
+    bounced: 0,
+    complained: 0,
+    campaigns_total: 0,
+    campaigns_sent: 0,
+    suppressions: suppressionsTotal,
+  };
+  const perProject = projects.map((p) => {
+    const st = statsMap.get(p.id);
+    const subscribed = st?.subscribed ?? 0;
+    const pending = st?.pending ?? 0;
+    const unsubscribed = st?.unsubscribed ?? 0;
+    const bounced = st?.bounced ?? 0;
+    const complained = st?.complained ?? 0;
+    const campaignsTotal = st?.campaigns_total ?? 0;
+    const campaignsSent = st?.campaigns_sent ?? 0;
+    totals.subscribed += subscribed;
+    totals.pending += pending;
+    totals.unsubscribed += unsubscribed;
+    totals.bounced += bounced;
+    totals.complained += complained;
+    totals.campaigns_total += campaignsTotal;
+    totals.campaigns_sent += campaignsSent;
+    return {
+      id: p.id,
+      name: p.name,
+      status: p.status,
+      subscribed,
+      pending,
+      unsubscribed,
+      bounced,
+      complained,
+      campaigns_total: campaignsTotal,
+      campaigns_sent: campaignsSent,
+    };
+  });
+
+  return json({
+    ok: true,
+    totals,
+    projects: perProject,
+    sending: { sentToday: sent, dailyLimit: config.dailySendLimit },
+  });
+}
+
+async function createProjectRoute(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const nonConf = checkNonConfigurableOverrides(body);
+  if (nonConf.length) return fail("non_configurable_field", 400, { problems: nonConf });
+
+  const id = str(body.id, 32).toLowerCase();
+  if (!isValidProjectSlug(id)) return fail("invalid_project_slug", 400);
+  if (await getProject(env, id)) return fail("project_exists", 409);
+
+  const name = str(body.name, 120) || id;
+  const status = (["active", "paused", "archived"].includes(str(body.status, 20))
+    ? str(body.status, 20)
+    : "active") as ProjectStatus;
+
+  const cfgInput = body.config !== undefined ? body.config : DEFAULT_PROJECT_CONFIG;
+  const validated = validateProjectConfig(cfgInput);
+  if (!validated.ok) return fail("invalid_config", 400, { errors: validated.errors });
+
+  const hostsToAdd: { host: string; isPrimary: boolean }[] = [];
+  if (Array.isArray(body.hosts)) {
+    for (const rawH of body.hosts) {
+      const host =
+        typeof rawH === "string"
+          ? rawH.trim().toLowerCase()
+          : rawH && typeof rawH === "object" && typeof (rawH as Record<string, unknown>).host === "string"
+            ? String((rawH as Record<string, unknown>).host).trim().toLowerCase()
+            : "";
+      if (!host || host.length > 253 || /\s/.test(host) || !host.includes(".")) {
+        return fail("invalid_host", 400);
+      }
+      if (await getProjectHost(env, host)) return fail("host_in_use", 409, { host });
+      hostsToAdd.push({
+        host,
+        isPrimary: Boolean(rawH && typeof rawH === "object" && (rawH as Record<string, unknown>).is_primary),
+      });
+    }
+  }
+
+  await createProject(env, { id, name, status, config: JSON.stringify(validated.value) });
+  for (const h of hostsToAdd) {
+    await addProjectHost(env, h.host, id, h.isPrimary);
+  }
+
+  // Seed built-in system categories + requested presets (design/11-email-config.md 11.2)
+  const presetsMode = str(body.presets, 20) || "default";
+  if (presetsMode === "minimal") {
+    await seedProjectCategories(env, id, { presetIds: [] });
+  } else if (presetsMode === "release") {
+    await seedProjectCategories(env, id, { includeReleasePresets: true });
+  } else {
+    await seedProjectCategories(env, id);
+  }
+
+  const created = (await getProject(env, id))!;
+  await recordConfigHistory(env, {
+    projectId: id,
+    entity: "project",
+    entityId: id,
+    before: null,
+    after: created,
+  });
+
+  return json(
+    {
+      ok: true,
+      project: {
+        id: created.id,
+        name: created.name,
+        status: created.status,
+        config: parseProjectConfig(created.config),
+        hosts: hostsToAdd.map((h) => ({ host: h.host, is_primary: h.isPrimary })),
+        created_at: created.created_at,
+        updated_at: created.updated_at,
+      },
+    },
+    201,
+  );
+}
+
+// --- suppressions (global, rule 5.10) ------------------------------------
+
+async function listSuppressionsRoute(env: Env, url: URL): Promise<Response> {
+  const { limit, offset, page } = paging(url);
+  const query = str(url.searchParams.get("query"), 120) || undefined;
+  const reason = str(url.searchParams.get("reason"), 20) || undefined;
+  const projectId = str(url.searchParams.get("project"), 64) || undefined;
+  const res = await listSuppressions(env, { query, reason, projectId, limit, offset });
+  return json({ ok: true, page, limit, total: res.total, rows: res.rows });
+}
+
+async function suppressionsCsvRoute(env: Env, url: URL): Promise<Response> {
+  const query = str(url.searchParams.get("query"), 120) || undefined;
+  const reason = str(url.searchParams.get("reason"), 20) || undefined;
+  const projectId = str(url.searchParams.get("project"), 64) || undefined;
+  const { rows } = await listSuppressions(env, { query, reason, projectId, limit: 10_000, offset: 0 });
+  const lines = ["email,reason,project_id,created_at"];
+  for (const r of rows) {
+    lines.push([r.email, r.reason, r.project_id ?? "", r.created_at].map(csvCell).join(","));
+  }
+  return new Response(`${lines.join("\n")}\n`, {
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="bydel-suppressions-${new Date().toISOString().slice(0, 10)}.csv"`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+async function addSuppressionRoute(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const email = normalizeEmail(body.email);
+  if (!email) return fail("invalid_email", 400);
+  const reason = (str(body.reason, 20) || "manual") as SuppressionReason;
+  if (!SUPPRESSION_REASONS.has(reason)) return fail("invalid_reason", 400);
+  const projectId =
+    body.project_id !== undefined && body.project_id !== null && body.project_id !== ""
+      ? str(body.project_id, 64)
+      : null;
+  if (projectId && !(await getProject(env, projectId))) return fail("unknown_project", 404);
+
+  const before = await getSuppression(env, email);
+  await addSuppression(env, email, reason, projectId);
+  const after = await getSuppression(env, email);
+  await recordConfigHistory(env, {
+    projectId,
+    entity: "suppression",
+    entityId: email,
+    before,
+    after,
+  });
+  return json({ ok: true, suppression: after }, 201);
+}
+
+async function deleteSuppressionRoute(env: Env, rawEmail: string): Promise<Response> {
+  const email = rawEmail.trim().toLowerCase();
+  const before = await getSuppression(env, email);
+  if (!before) return fail("not_found", 404);
+  await removeSuppression(env, email);
+  await recordConfigHistory(env, {
+    projectId: before.project_id,
+    entity: "suppression",
+    entityId: email,
+    before,
+    after: null,
+  });
+  return ok({ email, deleted: true });
+}
+
+// --- config history (global, rule 5.10) ----------------------------------
+
+async function listHistoryRoute(env: Env, url: URL): Promise<Response> {
+  const { limit, offset, page } = paging(url);
+  const projectParam = url.searchParams.get("project");
+  const projectId =
+    projectParam === null || projectParam === ""
+      ? undefined
+      : projectParam === "instance"
+        ? null
+        : str(projectParam, 64);
+  const entity = str(url.searchParams.get("entity"), 40) || undefined;
+  const res = await listConfigHistoryPaged(env, { projectId, entity, limit, offset });
+  return json({ ok: true, page, limit, total: res.total, rows: res.rows });
+}
+
+// --- config export & import (14.5) ---------------------------------------
+
+async function exportConfigRoute(env: Env, url: URL): Promise<Response> {
+  const projectId = str(url.searchParams.get("project"), 64) || undefined;
+  const bundle = await exportConfig(env, { projectId });
+  if (!bundle) return fail("unknown_project", 404);
+  return json({ ok: true, ...bundle });
+}
+
+async function importConfigRoute(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const dryRun = body.dry_run === true;
+  const payload = body.config && typeof body.config === "object" ? body.config : body;
+  const res = await importConfig(env, payload, { dryRun });
+  if (!res.ok) return fail("validation_failed", 400, { problems: res.problems });
+  return json({ ok: true, summary: res.summary });
 }

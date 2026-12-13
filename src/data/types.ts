@@ -24,6 +24,21 @@ export interface ProjectRow {
   updated_at: string;
 }
 
+export interface ProjectHostRow {
+  host: string;
+  project_id: string;
+  is_primary: number;
+}
+
+export type SuppressionReason = "failed" | "bounce" | "complaint" | "manual";
+
+export interface SuppressionRow {
+  email: string;
+  reason: SuppressionReason;
+  project_id: string | null;
+  created_at: string;
+}
+
 export interface SenderRow {
   project_id: string;
   id: string;
