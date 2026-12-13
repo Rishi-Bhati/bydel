@@ -34,6 +34,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
 - TypeScript (`clients/typescript/`), Rust (`clients/rust/`), and Kotlin/Android (`clients/kotlin/`)
   client libraries.
+- Transactional send API (`POST /{p}/v1/send`) with per-project API keys limited to transactional categories,
+  and `{{vars.*}}` template variables for transactional email.
 - Public signup abuse protection (S1): per-address confirmation throttling (1 per project / 3 per instance
   per 24 hours, HMAC-keyed), confirmation emails never include requester-supplied text or untrusted origins,
   identical replies in every subscribe state, and automatic 7-day clean-up of unconfirmed signups.
