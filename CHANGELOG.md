@@ -14,6 +14,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Change password button in the admin.
 - Delivery adapters for Resend (batch sends, idempotency, Svix-signed webhooks) and Postmark (message
   streams, batch sends, webhooks with basic auth), each with sender checks and status lookups.
+- SMTP delivery adapter (ports 587 with STARTTLS and 465 with TLS, over Workers TCP sockets): MIME
+  multipart messages, connection reuse for batches, and private-host and port-25 guards.
 
 ### Removed
 
