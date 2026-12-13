@@ -1,0 +1,320 @@
+{
+  "$schema": "./schema.json",
+  "suite": "state-machine",
+  "description": "Core prompt state machine transitions, guards, and terminal states.",
+  "cases": [
+    {
+      "id": "sm-01-fresh-install-should-ask",
+      "description": "Fresh install asks when goodMoment is true and does not ask when goodMoment is false.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "buildChannel": "stable",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "11111111-1111-4111-8111-111111111111"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "state", "expect": "not_asked" },
+        { "call": "installId", "expect": "11111111-1111-4111-8111-111111111111" },
+        { "call": "shouldAsk", "args": { "goodMoment": false }, "expect": false },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": true }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "schema_version": 1,
+        "install_id": "11111111-1111-4111-8111-111111111111",
+        "state": "not_asked",
+        "first_seen_at": "2026-06-01T12:00:00.000Z",
+        "ask_count": 0,
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "sm-02-shown-increments-ask-count",
+      "description": "prompt.shown() increments ask_count, records last_asked_at, and enqueues prompt_shown.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "buildChannel": "stable",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "11111111-1111-4111-8111-111111111112"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/events", "status": 200, "body": { "ok": true } },
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": "https://example.com", "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        }
+      ],
+      "steps": [
+        { "call": "shown" },
+        { "call": "state", "expect": "not_asked" },
+        { "call": "sync", "expect": { "ok": true, "synced": true, "flushed": 1, "remaining": 0 } }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/events",
+          "bodySubset": {
+            "install_id": "11111111-1111-4111-8111-111111111112",
+            "event": "prompt_shown",
+            "platform": "linux",
+            "version": "3.1.0",
+            "build_channel": "stable",
+            "occurred_at": "2026-06-01T12:00:00.000Z"
+          }
+        },
+        { "method": "GET", "path": "/v1/config" }
+      ],
+      "expectFinalStorage": {
+        "schema_version": 1,
+        "state": "not_asked",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-01T12:00:00.000Z",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "sm-03-later-transitions-and-blocks-immediate-reask",
+      "description": "shown() followed by later() transitions to later, sets deferred_at, and blocks immediate re-ask.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "android",
+        "version": "2.0.0",
+        "buildChannel": "stable",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "11111111-1111-4111-8111-111111111113"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shown" },
+        { "call": "advanceClockMs", "args": { "ms": 5000 } },
+        { "call": "later" },
+        { "call": "state", "expect": "later" },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "later",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-01T12:00:00.000Z",
+        "deferred_at": "2026-06-01T12:00:05.000Z",
+        "queue_length": 2,
+        "queue_kinds": ["event", "event"]
+      }
+    },
+    {
+      "id": "sm-04-later-without-shown-still-counts-ask",
+      "description": "Calling later() directly from not_asked without calling shown() sets ask_count to 1.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "windows",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "11111111-1111-4111-8111-111111111114"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "later" },
+        { "call": "state", "expect": "later" }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "later",
+        "ask_count": 1,
+        "deferred_at": "2026-06-01T12:00:00.000Z",
+        "queue_length": 1
+      }
+    },
+    {
+      "id": "sm-05-never-is-terminal",
+      "description": "never() transitions to never, blocks asks forever, and makes subsequent shown/later/never no-ops.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "11111111-1111-4111-8111-111111111115"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shown" },
+        { "call": "never" },
+        { "call": "state", "expect": "never" },
+        { "call": "advanceClockMs", "args": { "ms": 31536000000 } },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false },
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "never" },
+        { "call": "state", "expect": "never" }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "never",
+        "ask_count": 1,
+        "queue_length": 2,
+        "queue_kinds": ["event", "event"]
+      }
+    },
+    {
+      "id": "sm-06-pending-blocks-ask-and-prompt-actions",
+      "description": "In pending state, shouldAsk is false and shown/later/never are no-ops.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "11111111-1111-4111-8111-111111111116",
+        "state": "pending",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false },
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "never" },
+        { "call": "state", "expect": "pending" }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "pending",
+        "ask_count": 1,
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "sm-07-subscribed-blocks-ask-and-prompt-actions",
+      "description": "In subscribed state, shouldAsk is false and shown/later/never are no-ops.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "11111111-1111-4111-8111-111111111117",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "beta",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false },
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "never" },
+        { "call": "state", "expect": "subscribed" }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "subscribed",
+        "ask_count": 1,
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "sm-08-public-signup-false-blocks-ask",
+      "description": "When cached config has public_signup=false, shouldAsk returns false even in not_asked.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "11111111-1111-4111-8111-111111111118",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": {
+          "api_version": 1,
+          "project": { "id": "example", "name": "Example", "public_signup": false, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+          "channels": [],
+          "topics": [],
+          "platforms": ["linux"],
+          "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+          "confirmation": { "app": true, "website": true, "hosted_page": true },
+          "turnstile": { "mode": "off", "site_key": null },
+          "texts": {},
+          "hosted_subscribe_url": "https://news.example.com/subscribe"
+        },
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "ask_count": 0,
+        "queue_length": 0
+      }
+    }
+  ]
+}

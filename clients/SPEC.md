@@ -1,0 +1,641 @@
+# Bydel Client & Public API v1 Specification
+
+Status: **normative**. This document is the single source of truth for Bydel's public HTTP API (`/v1/`) and every official or third-party Bydel client library (TypeScript, Rust, Kotlin, and future languages).
+
+The server implementation (task C0) and all client libraries (C3–C5) MUST conform to this specification and pass the shared fixture suite in `clients/fixtures/`.
+
+---
+
+## 1. Versioning & URL Structure
+
+### 1.1 Project URL (`projectUrl`)
+A client is configured with a single public value, `projectUrl`, in one of two forms:
+
+- **Project host form**: `https://news.example.com`
+- **Path form**: `https://bydel.example.com/p/example`
+
+Clients MUST strip any trailing `/` characters from `projectUrl` before constructing endpoint URLs. Throughout this spec, `{p}` represents the normalized `projectUrl` (i.e., `""` + host or host + `/p/<slug>`).
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `{p}/v1/config` | `GET` | Fetch public project configuration, channels, topics, texts, and `prompt_policy` |
+| `{p}/v1/subscribe` | `POST` | Submit a subscription (app, website, or no-JS form) |
+| `{p}/v1/events` | `POST` | Record anonymous install prompt funnel events |
+| `{p}/v1/status` | `POST` | Query install subscription state and report platform/version |
+
+### 1.2 Versioning Policy
+- `/v1/` is stable and MUST remain supported for **at least two major Bydel releases** after a breaking `/v2/` is introduced.
+- **Additive changes** (new optional request fields, new response fields, new error codes, new event names) are allowed within `/v1/`. Clients MUST ignore unknown JSON fields on all responses.
+- **Breaking changes** (removing or renaming fields, changing field types, tightening validation on existing inputs) require `/v2/`.
+
+### 1.3 Headers & Content Types
+- **Client requests**:
+  - `Accept: application/json`
+  - `Content-Type: application/json; charset=utf-8` on `POST` requests.
+  - `User-Agent` (where the runtime permits): `bydel-client-<lang>/<lib-version>` (e.g. `bydel-client-rust/0.1.0`).
+  - `If-None-Match: <etag>` on `GET {p}/v1/config` when a cached ETag exists.
+- **Server responses**:
+  - `Content-Type: application/json; charset=utf-8` (except no-JS form redirects, see §2.2.4).
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `Cache-Control: public, max-age=300` (with optional `ETag`) on `GET {p}/v1/config`.
+  - `Cache-Control: no-store` on all `POST` endpoints and all error responses.
+  - `Retry-After: <seconds>` on `429 rate_limited` (and optionally `503 project_paused`).
+
+### 1.4 CORS
+- Browser requests carry an `Origin` header. Native apps and servers typically omit `Origin`.
+- If `Origin` is present:
+  - The server checks `Origin` against the project's `cors_origins` list (exact scheme + host + optional port match).
+  - If allowed: respond with `Access-Control-Allow-Origin: <Origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, If-None-Match`, `Access-Control-Max-Age: 86400`.
+  - Preflight `OPTIONS` requests to `/v1/*` from an allowed origin return `204 No Content` with the CORS headers above.
+  - If `Origin` is **not** allowed: log the blocked origin for the admin Integrate page and respond `403 Forbidden` with `{"ok":false,"error":"origin_not_allowed"}` and **no** `Access-Control-Allow-Origin` header.
+- If `Origin` is absent (native app / server): no `Origin` check is performed and no `Access-Control-Allow-Origin` header is required.
+
+---
+
+## 2. Public HTTP API v1
+
+All JSON responses include a boolean `"ok"` field:
+- Success: `{"ok": true, ...}`
+- Error: `{"ok": false, "error": "<code>", ...}`
+
+### 2.1 `GET {p}/v1/config`
+
+Returns the project's public configuration. MUST NEVER contain secrets, private credentials, or non-public email addresses.
+
+#### Response `200 OK`
+```json
+{
+  "ok": true,
+  "api_version": 1,
+  "project": {
+    "id": "example",
+    "name": "Example",
+    "public_signup": true,
+    "brand": {
+      "wordmark": "Example",
+      "accent": "#3a5aff",
+      "logo_url": "https://example.com/icon.png",
+      "site_url": "https://example.com",
+      "privacy_url": "https://example.com/privacy"
+    }
+  },
+  "channels": [
+    {
+      "id": "stable",
+      "label": "Stable releases",
+      "includes": [],
+      "default": true,
+      "beta": false
+    },
+    {
+      "id": "beta",
+      "label": "Beta and stable",
+      "includes": ["stable"],
+      "default": false,
+      "beta": true
+    }
+  ],
+  "topics": [
+    {
+      "id": "updates",
+      "label": "Updates",
+      "description": "Product updates and release notes.",
+      "default_audience": "all"
+    }
+  ],
+  "platforms": ["linux", "windows", "android"],
+  "prompt_policy": {
+    "first_ask_after_days": 0,
+    "reask_after_days": 30,
+    "max_asks": 2
+  },
+  "confirmation": {
+    "app": true,
+    "website": true,
+    "hosted_page": true
+  },
+  "turnstile": {
+    "mode": "always",
+    "site_key": null
+  },
+  "texts": {
+    "prompt_heading": "Stay up to date",
+    "prompt_body": "Get release notes and occasional news.",
+    "subscribe_button": "Subscribe",
+    "check_email_heading": "Check your inbox",
+    "check_email_body": "Click the confirmation link we just sent you.",
+    "done_heading": "You're subscribed",
+    "done_body": "Thanks for signing up."
+  },
+  "hosted_subscribe_url": "https://news.example.com/subscribe"
+}
+```
+
+#### Field Definitions
+- `api_version` (`integer`): Always `1`.
+- `project.id` (`string`): Project slug (`^[a-z0-9-]{2,32}$`).
+- `project.name` (`string`): Display name.
+- `project.public_signup` (`boolean`): If `false`, signups are closed and `shouldAsk()` MUST return `false`.
+- `project.brand` (`object`):
+  - `wordmark` (`string`), `accent` (`string`, CSS hex color), `logo_url` (`string | null`), `site_url` (`string | null`), `privacy_url` (`string | null`).
+- `channels` (`array`): Configured channels (may be empty `[]`). Each item:
+  - `id` (`string`), `label` (`string`), `includes` (`string[]`), `default` (`boolean`), `beta` (`boolean`).
+- `topics` (`array`): Enabled `topic`-type categories only (never `important`, `transactional`, or `system`). Each item:
+  - `id` (`string`), `label` (`string`), `description` (`string`), `default_audience` (`string`).
+- `platforms` (`string[]`): Configured platform identifiers.
+- `prompt_policy` (`object`):
+  - `first_ask_after_days` (`integer >= 0`, default `0`): Minimum days after `first_seen_at` before the first prompt may show.
+  - `reask_after_days` (`integer >= 1`, default `30`): Minimum days after `deferred_at` before re-asking.
+  - `max_asks` (`integer >= 1`, default `2`): Total maximum prompt asks (`2` = initial ask + 1 re-ask after "Maybe later"; `1` = never re-ask).
+- `confirmation` (`object`): Resolved effective confirmation setting per public source (`app`, `website`, `hosted_page`), each `boolean` (`true` = double opt-in, `false` = single opt-in).
+- `turnstile` (`object`): `mode` (`"off" | "suspicious" | "always"`), `site_key` (`string | null`).
+- `texts` (`Record<string, string>`): Public page/prompt strings from `page_texts`.
+- `hosted_subscribe_url` (`string`): Canonical URL of the project's hosted signup page.
+
+#### Response `304 Not Modified`
+Returned when the client sent `If-None-Match` matching the current config ETag. Empty body.
+
+#### Error Responses
+- `404 unknown_project`
+- `503 project_paused`
+- `403 origin_not_allowed`
+- `429 rate_limited`
+
+---
+
+### 2.2 `POST {p}/v1/subscribe`
+
+Subscribes an email address to the project.
+
+#### Request Body (JSON)
+| Field | Type | Required | Constraints / Notes |
+|---|---|---|---|
+| `email` | `string` | **Yes** | Trimmed, lowercased, max 254 chars, valid syntax, no CR/LF. |
+| `name` | `string \| null` | No | Control chars stripped, whitespace collapsed, max 100 chars. |
+| `channel` | `string \| null` | No | Must match a configured channel `id` (if project has channels). If omitted, defaults to the `beta: true` channel when `build_channel === "beta"`, otherwise the `default: true` channel. |
+| `topics` | `string[] \| null` | No | List of `topic` category IDs the subscriber wants. When omitted or `null`, subscriber receives **all** enabled topics. When provided (including `[]`), any enabled `topic` category not in the list is recorded as opted out in `subscriber_topics`. |
+| `install_id` | `string \| null` | No | Random install identifier, matches `^[a-zA-Z0-9-]{8,64}$`. Links install to subscriber and records `subscribed` install event. |
+| `platform` | `string \| null` | No | Platform identifier (e.g. `"linux"`, `"windows"`, `"android"`, `"macos"`, `"ios"`, `"website"`), max 20 chars. |
+| `source` | `string \| null` | No | Signup source: `"app"`, `"website"`, `"hosted_page"`, `"api"`, or a platform id (compatible with legacy v0). Default inferred from `platform` / client. |
+| `version` | `string \| null` | No | App version string, max 60 chars (e.g. `"3.1.0-beta.2"`). |
+| `build_channel` | `string \| null` | No | Observed build channel: `"stable"`, `"beta"`, or `"unknown"`. If omitted, server may derive from `version` (`/-beta[.\-]/i`). |
+| `turnstile_token` | `string \| null` | No | Cloudflare Turnstile token (website / embed / hosted page). |
+| `hp` | `string \| null` | No | Honeypot field (website / embed). Non-empty values receive a fake success without sending mail. |
+| `started_at` | `integer \| null` | No | Unix epoch ms when the web form was rendered (timing check for website / embed). |
+
+#### Response `200 OK`
+```json
+{
+  "ok": true,
+  "next": "check_email"
+}
+```
+or
+```json
+{
+  "ok": true,
+  "next": "done"
+}
+```
+
+- `next: "check_email"`: Confirmation email is required (double opt-in on, or previously unsubscribed/complained address per rule 11.4.7, or attack-mode fallback active). Client transitions to `pending` and shows "Check your inbox".
+- `next: "done"`: Confirmation is off for this source and the address is subscribed immediately. Client transitions to `subscribed` and shows "You're subscribed".
+- Suppressed addresses and throttled duplicates still return `200 OK` with `next` matching the project's confirmation mode without sending mail (anti-enumeration).
+
+#### Response `403 Forbidden` — `challenge_required`
+Returned when Turnstile verification is required (attack mode, risky request, or missing/invalid Turnstile token):
+```json
+{
+  "ok": false,
+  "error": "challenge_required",
+  "challenge_url": "https://news.example.com/subscribe?email=user%40example.com&from=app&install_id=a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+}
+```
+- `challenge_url` (`string`): Hosted signup page URL pre-filled with the query parameters (`email`, `from=app`, and optional `install_id`, `channel`, `name`) so the user can complete the bot check in their system browser.
+
+#### No-JS HTML Form Submission (§2.2.4)
+When a plain HTML `<form method="post" action="{p}/v1/subscribe">` posts `application/x-www-form-urlencoded` or `multipart/form-data` without `Accept: application/json`:
+- If a `redirect_to` field or `Referer` header points to an origin in `cors_origins`, the server responds with `303 See Other` to `<redirect_origin><path>?bydel=<next|error>`.
+- If the target origin is **not** in `cors_origins`, the server MUST NOT redirect there; it renders a hosted confirmation/error HTML page on the Bydel host instead.
+
+#### Error Responses
+- `400 invalid_body`
+- `400 invalid_email`
+- `400 invalid_channel`
+- `400 invalid_topics`
+- `400 invalid_install_id`
+- `400 invalid_platform`
+- `403 signup_closed`
+- `403 origin_not_allowed`
+- `403 challenge_required` (includes `challenge_url`)
+- `404 unknown_project`
+- `429 rate_limited` (includes optional `retry_after` integer seconds and `Retry-After` header)
+- `503 project_paused`
+
+---
+
+### 2.3 `POST {p}/v1/events`
+
+Records an anonymous prompt funnel event for an install. Server executes insert-or-ignore keyed by `(project_id, install_id, event)`.
+
+#### Request Body (JSON)
+| Field | Type | Required | Constraints / Notes |
+|---|---|---|---|
+| `install_id` | `string` | **Yes** | Matches `^[a-zA-Z0-9-]{8,64}$`. |
+| `event` | `string` | **Yes** | One of the canonical event names below. |
+| `platform` | `string \| null` | No | Max 20 chars. |
+| `version` | `string \| null` | No | Max 60 chars. |
+| `build_channel` | `string \| null` | No | `"stable"`, `"beta"`, or `"unknown"`. |
+| `occurred_at` | `string \| null` | No | ISO-8601 UTC timestamp of when the event occurred locally (helpful for offline-queued events). |
+
+#### Canonical Event Names
+| Wire Event Name | Triggered By | DB `install_events.event` Mapping |
+|---|---|---|
+| `prompt_shown` | `prompt.shown()` | `prompt_shown` |
+| `prompt_deferred` | `prompt.later()` | `deferred` |
+| `prompt_never` | `prompt.never()` | `never` |
+| `settings_opened` | `settingsOpened()` | `settings_opened` |
+| `subscribed` | `subscribe` (server-side on link) or explicit event | `subscribed` |
+
+> **Compatibility note for server (C0):** Clients MUST send the canonical v1 names above (`prompt_deferred`, `prompt_never`). The server maps `prompt_deferred` → `deferred` and `prompt_never` → `never` when writing to `install_events`, and MAY also accept the legacy v0 names `deferred` and `never`.
+
+#### Response `200 OK`
+```json
+{
+  "ok": true
+}
+```
+
+#### Error Responses
+- `400 invalid_body`
+- `400 invalid_install_id`
+- `400 invalid_event`
+- `403 origin_not_allowed`
+- `404 unknown_project`
+- `429 rate_limited`
+- `503 project_paused`
+
+---
+
+### 2.4 `POST {p}/v1/status`
+
+Queries the subscription status of a random `install_id` and updates the subscriber's last-seen platform, version, and build channel. **MUST NEVER return an email address or name.**
+
+#### Request Body (JSON)
+| Field | Type | Required | Constraints / Notes |
+|---|---|---|---|
+| `install_id` | `string` | **Yes** | Matches `^[a-zA-Z0-9-]{8,64}$`. |
+| `platform` | `string \| null` | No | Max 20 chars. |
+| `version` | `string \| null` | No | Max 60 chars. |
+| `build_channel` | `string \| null` | No | `"stable"`, `"beta"`, or `"unknown"`. |
+
+#### Response `200 OK`
+```json
+{
+  "ok": true,
+  "state": "subscribed",
+  "channel": "beta",
+  "prompt_policy": {
+    "first_ask_after_days": 0,
+    "reask_after_days": 30,
+    "max_asks": 2
+  },
+  "channels": [
+    { "id": "stable", "label": "Stable releases", "includes": [], "default": true, "beta": false },
+    { "id": "beta", "label": "Beta and stable", "includes": ["stable"], "default": false, "beta": true }
+  ],
+  "topics": [
+    { "id": "updates", "label": "Updates", "description": "Product updates and release notes.", "default_audience": "all" }
+  ]
+}
+```
+
+#### Field Definitions
+- `state` (`"not_asked" | "pending" | "subscribed" | "unsubscribed"`):
+  - `"not_asked"`: `install_id` is not linked to any subscriber (or invalid/unknown).
+  - `"pending"`: Linked subscriber is awaiting email confirmation.
+  - `"subscribed"`: Linked subscriber is active.
+  - `"unsubscribed"`: Linked subscriber unsubscribed (also returned for `bounced` or `complained` so internal delivery states are not leaked).
+- `channel` (`string | null`): The subscriber's current channel preference when linked; `null` when `state === "not_asked"`.
+- `prompt_policy`, `channels`, `topics`: Current project configuration summary (same shapes as `/v1/config`). Clients MAY update their cached `prompt_policy`, `channels`, and `topics` from this response if present.
+
+#### Error Responses
+- `400 invalid_body`
+- `400 invalid_install_id`
+- `403 origin_not_allowed`
+- `404 unknown_project`
+- `429 rate_limited`
+- `503 project_paused`
+
+---
+
+### 2.5 Error Code Summary
+
+| Error Code | HTTP Status | Retryable? | Meaning |
+|---|---|---|---|
+| `invalid_body` | 400 | No | Malformed JSON or non-object request body |
+| `invalid_email` | 400 | No | Missing, invalid, too-long, or blocked disposable email |
+| `invalid_install_id` | 400 | No | Missing or malformed `install_id` |
+| `invalid_event` | 400 | No | Unknown event name |
+| `invalid_channel` | 400 | No | Channel ID not configured on project |
+| `invalid_topics` | 400 | No | One or more topic IDs invalid or not `topic` type |
+| `invalid_platform` | 400 | No | Invalid or overly long platform value |
+| `signup_closed` | 403 | No | Project has `public_signup: false` |
+| `origin_not_allowed` | 403 | No | Request `Origin` not in project's `cors_origins` |
+| `challenge_required` | 403 | No | Bot check required; response includes `challenge_url` |
+| `unknown_project` | 404 | No | Project host/slug not found or archived |
+| `not_found` | 404 | No | Unknown endpoint path |
+| `method_not_allowed` | 405 | No | HTTP method not allowed (`Allow` header included) |
+| `rate_limited` | 429 | **Yes** | Rate limit exceeded; respect `retry_after` / `Retry-After` |
+| `server_error` | 500 | **Yes** | Unexpected server failure |
+| `project_paused` | 503 | **Yes** | Project is paused by operator |
+| `service_unavailable` | 503 | **Yes** | Temporary server unavailability |
+
+> Clients MUST also treat legacy `429` error code `too_many_requests` identically to `rate_limited`, and treat any network error, timeout, or `5xx` status as retryable.
+
+---
+
+## 3. Prompt State Machine
+
+### 3.1 States
+Every client maintains a local prompt state returned by `bydel.state()`:
+
+| State | Meaning |
+|---|---|
+| `not_asked` | Fresh install; user has not been deferred, opted out, or subscribed. |
+| `later` | User chose "Maybe later"; eligible for re-ask per `prompt_policy`. |
+| `never` | User chose "Don't ask again" (or unsubscribed remotely); never ask again. |
+| `pending` | Subscription submitted (awaiting email confirmation, or queued offline). |
+| `subscribed` | Confirmed active subscriber. |
+
+### 3.2 Policy Defaults
+If `config` has not been fetched yet (or omits a field), clients use these defaults:
+- `first_ask_after_days`: `0`
+- `reask_after_days`: `30`
+- `max_asks`: `2`
+
+All day calculations use exact milliseconds: `DAY_MS = 86_400_000`.
+
+### 3.3 `prompt.shouldAsk({ goodMoment })`
+Returns `true` if and only if **all** of the following hold:
+1. `goodMoment === true`.
+2. If cached `config` is present, `config.project.public_signup !== false`.
+3. `state` is `"not_asked"` or `"later"` (returns `false` for `"never"`, `"pending"`, `"subscribed"`).
+4. `ask_count < policy.max_asks`.
+5. Timing check against current clock `now`:
+   - If `state === "not_asked"`:
+     `now - first_seen_at >= policy.first_ask_after_days * DAY_MS`
+   - If `state === "later"`:
+     `deferred_at !== null` AND `now - deferred_at >= policy.reask_after_days * DAY_MS`
+
+**Clock-skew safety:** If `now < first_seen_at` or `now < deferred_at`, the difference is negative, which is `< required_ms` (when `required_ms > 0`). Even when `first_ask_after_days === 0`, if `now < first_seen_at`, treat elapsed time as `0` only if `first_ask_after_days === 0` (i.e. `0 >= 0` is `true` for immediate first-ask, whereas any positive delay requires `now >= reference + delay`). For `later`, `reask_after_days >= 1`, so backward clock movement always yields `false`.
+
+### 3.4 Transitions
+
+| Action | Allowed From | Next State | Side Effects |
+|---|---|---|---|
+| `prompt.shown()` | `not_asked`, `later` | Unchanged | `ask_count += 1`, `last_asked_at = now`. Enqueues/sends `prompt_shown` event (unless `events: false`). No-op in `never`, `pending`, `subscribed`. |
+| `prompt.later()` | `not_asked`, `later` | `later` | `deferred_at = now`. If `ask_count === 0`, sets `ask_count = 1`. Enqueues/sends `prompt_deferred` event (unless `events: false`). No-op in `never`, `pending`, `subscribed`. |
+| `prompt.never()` | `not_asked`, `later` | `never` | Enqueues/sends `prompt_never` event (unless `events: false`). No-op in `never`, `pending`, `subscribed`. |
+| `prompt.subscribe(...)` → `200 next:"check_email"` | Any | `pending` | Clears any queued subscribe, clears `challenge_pending`, sets `channel` (if given), clears `pre_subscribe_state`. Returns `{ ok: true, next: "check_email", queued: false }`. |
+| `prompt.subscribe(...)` → `200 next:"done"` | Any | `subscribed` | Clears any queued subscribe, clears `challenge_pending`, sets `channel` (if given), clears `pre_subscribe_state`. Returns `{ ok: true, next: "done", queued: false }`. |
+| `prompt.subscribe(...)` → retryable failure (offline / `429` / `5xx` / `project_paused`) | Any | `pending` | Saves `pre_subscribe_state = previous_state` (if not already `pending`), replaces any existing queued `subscribe` in offline queue with new item (`attempts = 1`, backoff scheduled), returns `{ ok: true, next: "queued", queued: true }`. |
+| `prompt.subscribe(...)` → `403 challenge_required` | Any | Unchanged | Sets `challenge_pending = true`. Does NOT queue. Calls `openUrl(challenge_url)` if configured. Returns `{ ok: false, error: "challenge_required", challengeUrl }`. |
+| `prompt.subscribe(...)` → permanent `4xx` (e.g. `invalid_email`, `signup_closed`) | Any | Unchanged | Does NOT queue. Returns `{ ok: false, error: "<code>" }`. |
+| Queued `subscribe` flushed → `200 next:"check_email"` | `pending` | `pending` | Removes queue item, clears `pre_subscribe_state`. |
+| Queued `subscribe` flushed → `200 next:"done"` | `pending` | `subscribed` | Removes queue item, clears `pre_subscribe_state`. |
+| Queued `subscribe` flushed → permanent `4xx` or `challenge_required` or `attempts >= 10` | `pending` | `pre_subscribe_state ?? "not_asked"` | Removes queue item, reverts optimistic `pending` state, clears `pre_subscribe_state`. |
+
+### 3.5 Server Status Reconciliation (during `sync()`)
+When `POST {p}/v1/status` succeeds with `{ state: serverState, channel }`:
+
+| Server `state` | Local `state` | Resulting Local `state` | Notes |
+|---|---|---|---|
+| `subscribed` | Any | `subscribed` | Updates `channel`, clears `challenge_pending` and `pre_subscribe_state`. |
+| `pending` | `not_asked`, `later` | `pending` | E.g. user completed browser challenge; updates `channel`, clears `challenge_pending`. |
+| `pending` | `pending`, `never`, `subscribed` | Unchanged | Preserves local `never` or `subscribed`. |
+| `unsubscribed` | `pending`, `subscribed` | `never` | User left the list; do not prompt again. Clears `challenge_pending`. |
+| `unsubscribed` | `not_asked`, `later`, `never` | `never` | Respects opt-out. |
+| `not_asked` | `pending` (no queued subscribe) | `not_asked` | Pending confirmation expired (>7 days) and was purged. |
+| `not_asked` | `pending` (has queued subscribe) | `pending` | Keep optimistic state until queue flushes. |
+| `not_asked` | `not_asked`, `later`, `never`, `subscribed` | Unchanged | Never clobber local `later`, `never`, or `subscribed`. |
+
+---
+
+## 4. Storage Format & Migration
+
+### 4.1 Schema v1 JSON Blob
+Clients persist a single JSON object via their `Storage` adapter:
+
+```json
+{
+  "schema_version": 1,
+  "install_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  "state": "not_asked",
+  "pre_subscribe_state": null,
+  "challenge_pending": false,
+  "channel": null,
+  "first_seen_at": "2026-01-01T00:00:00.000Z",
+  "ask_count": 0,
+  "last_asked_at": null,
+  "deferred_at": null,
+  "last_sync_at": null,
+  "config_etag": null,
+  "config": null,
+  "queue": []
+}
+```
+
+#### Queue Item Shape
+Each entry in `queue` has:
+```json
+{
+  "id": "q-1",
+  "kind": "event",
+  "payload": {
+    "install_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    "event": "prompt_shown",
+    "platform": "linux",
+    "version": "1.0.0",
+    "build_channel": "stable",
+    "occurred_at": "2026-01-01T00:00:00.000Z"
+  },
+  "attempts": 0,
+  "next_retry_at": "2026-01-01T00:00:00.000Z",
+  "created_at": "2026-01-01T00:00:00.000Z"
+}
+```
+- `kind`: `"event"` or `"subscribe"`.
+- `payload`: Exact JSON body to POST to `/v1/events` or `/v1/subscribe`.
+- `attempts`: Integer count of failed delivery attempts so far (`0` for newly enqueued event not yet tried).
+- `next_retry_at`: ISO-8601 UTC timestamp; item is eligible when `now >= next_retry_at`.
+- `created_at`: ISO-8601 UTC timestamp.
+
+### 4.2 Migration & Corruption Rules
+1. **Empty / missing storage**: Initialize a fresh v1 blob with a new random UUID v4 `install_id`, `state: "not_asked"`, `first_seen_at: now()`, and empty `queue: []`. Persist immediately on first write (or on initialization).
+2. **Corrupted / non-JSON / non-object storage**: Treat as empty and initialize a fresh v1 blob (do not throw).
+3. **Legacy v0 blob (`schema_version` missing or `0`)**:
+   - Upgrade in memory to `schema_version: 1` and persist on next write (or immediately).
+   - Preserve `install_id` if it matches `^[a-zA-Z0-9-]{8,64}$`; otherwise generate a new UUID v4.
+   - Preserve valid `state` (`not_asked | later | never | pending | subscribed`), defaulting to `"not_asked"`.
+   - Preserve valid ISO timestamps (`first_seen_at`, `last_asked_at`, `deferred_at`, `last_sync_at`), `ask_count` (default `0`, or `1` if `state === "later"` and `ask_count` missing), `channel`, `config`.
+   - Fill all missing v1 fields with defaults (`pre_subscribe_state: null`, `challenge_pending: false`, `config_etag: null`, `queue: []`).
+4. **Future schema (`schema_version > 1`)**:
+   - Do NOT throw or wipe the blob.
+   - Read known fields defensively (falling back to safe defaults for missing/invalid fields, e.g. unknown `state` → `"not_asked"`).
+   - Preserve `install_id` and do not crash on unknown keys.
+5. **Unknown extra keys in v1**: Ignore on read.
+
+---
+
+## 5. Sync, Throttling, Offline Queue & Backoff
+
+### 5.1 Daily `sync()` Throttling
+- `SYNC_INTERVAL_MS = 86_400_000` (24 hours).
+- `sync({ force?: boolean })` checks two things:
+  1. **Queue flush**: Runs whenever `queue` contains at least one item with `now >= next_retry_at` (or if `force === true`, flushes all queued items regardless of `next_retry_at`).
+  2. **Daily refresh (`config` + `status`)**: Runs if and only if:
+     - `force === true`, OR
+     - `last_sync_at === null`, OR
+     - `now - last_sync_at >= SYNC_INTERVAL_MS`, OR
+     - `last_sync_at - now > SYNC_INTERVAL_MS` (clock jumped backward by more than 24 hours; recover instead of stalling indefinitely).
+- If neither queue flush nor daily refresh is due, `sync()` makes **zero HTTP requests** and returns `{ ok: true, synced: false, flushed: 0, remaining: queue.length }`.
+- During daily refresh:
+  1. Call `GET {p}/v1/config` (sending `If-None-Match` if `config_etag` is stored).
+     - On `200`: update `config`, save `ETag` header (if present) as `config_etag`.
+     - On `304`: keep cached `config`.
+     - On error: keep cached `config` (do not clear it).
+  2. Call `POST {p}/v1/status` **only if** `state === "pending" || state === "subscribed" || challenge_pending === true`.
+     - On `200`: reconcile `state` and `channel` per §3.5; if `prompt_policy`, `channels`, or `topics` are returned and `config` exists, update those fields in cached `config`.
+  3. If `config` succeeded (200 or 304) — or if `status` succeeded — update `last_sync_at = now` and persist. (If network failed completely so nothing reached the server, do NOT update `last_sync_at` so the next `sync()` can try again.)
+
+### 5.2 Offline Queue & Delivery Order
+- **Events (`prompt.shown()`, `prompt.later()`, `prompt.never()`, `settingsOpened()`)**:
+  - When `events === false`: do nothing on the network and do NOT enqueue.
+  - When `events !== false`: enqueue an `"event"` item with `attempts: 0`, `next_retry_at: now`. Client libraries MAY attempt an immediate best-effort flush or leave it for `sync()` — **normative rule for deterministic behavior**: `prompt.shown()`, `prompt.later()`, `prompt.never()`, and `settingsOpened()` are synchronous state transitions that **enqueue** the event into `queue` (never blocking UI), and `sync()` flushes the queue!
+  - Deduplication: if an identical `(kind: "event", payload.event)` is already in `queue`, do not add a duplicate.
+- **Subscribes (`prompt.subscribe(...)`)**:
+  - Attempted immediately over HTTP.
+  - Only enqueued on retryable failure (network error, timeout, `429`, `5xx`, `503 project_paused`).
+  - At most **1** `"subscribe"` item may exist in `queue` at a time; a newer queued subscribe replaces the older one.
+- **Queue cap**: Maximum **50** items. If adding an item would exceed 50, drop the oldest `"event"` item first. Never drop a `"subscribe"` item to make room for an `"event"`.
+- **Flush order**: FIFO among eligible items (`now >= next_retry_at`, or all items when `force: true`).
+
+### 5.3 Retry, Exponential Backoff & Jitter
+Constants:
+- `INITIAL_BACKOFF_MS = 60_000` (1 minute)
+- `MAX_BACKOFF_MS = 86_400_000` (24 hours)
+- `MAX_ATTEMPTS = 10`
+- `JITTER_RATIO = 0.2` (±20%)
+
+When delivery of a queued item fails with a retryable error:
+1. Increment `attempts += 1`.
+2. If `attempts >= MAX_ATTEMPTS`:
+   - Remove the item from `queue`.
+   - If `kind === "subscribe"`, revert `state` to `pre_subscribe_state ?? "not_asked"` and clear `pre_subscribe_state`.
+   - Stop retrying this item.
+3. Otherwise compute delay:
+   - `base_ms = min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2^(attempts - 1))`
+     - Attempt 1 → 60s, Attempt 2 → 120s, Attempt 3 → 240s, …, capped at 86,400s (24h).
+   - If server returned `retry_after` (JSON integer seconds) or `Retry-After` (HTTP header integer seconds) with value `r > 0`:
+     - `effective_base_ms = min(MAX_BACKOFF_MS, max(base_ms, r * 1000))`
+   - Else `effective_base_ms = base_ms`.
+   - Apply jitter using `rand` in `[0, 1)`:
+     - `jitter_factor = (1 - JITTER_RATIO) + (2 * JITTER_RATIO * rand)` (i.e. `0.8 + 0.4 * rand`, range `[0.8, 1.2)`).
+     - `delay_ms = round(effective_base_ms * jitter_factor)`.
+   - Set `next_retry_at = now + delay_ms`.
+4. Note for testing: with injected `rng = () => 0.5`, `jitter_factor === 1.0`, making `delay_ms === effective_base_ms` exact and deterministic.
+
+---
+
+## 6. Privacy Rules
+
+1. **Random `install_id`**: Generated locally via a cryptographically secure RNG as a UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). Never derived from device IDs, hardware identifiers, emails, or account IDs.
+2. **Events opt-out (`events: false`)**: Disables all `POST {p}/v1/events` calls and prevents any event from being enqueued. Local prompt state transitions still work normally.
+3. **Minimal data at rest**: Email addresses are NOT persisted in storage except temporarily inside a queued offline `subscribe` payload, which is deleted as soon as the subscribe succeeds or is dropped.
+4. **No third-party requests, no cookies**: Clients only contact `projectUrl` and never send cookies or tracking headers.
+
+---
+
+## 7. Client Library API Surface
+
+### 7.1 Core Surface (Canonical TypeScript Signature)
+
+```ts
+export interface BydelOptions {
+  projectUrl: string;
+  platform: string;                     // e.g. "linux", "windows", "android", "macos", "ios", "website"
+  version?: string;                     // e.g. "3.1.0-beta.2"
+  buildChannel?: "stable" | "beta" | "unknown";
+  storage: BydelStorage;
+  events?: boolean;                     // default: true
+  openUrl?: (url: string) => void | Promise<void>;
+  http?: BydelHttpClient;               // optional custom transport (defaults to fetch / platform HTTP)
+  clock?: () => number;                 // optional epoch-ms clock (for tests)
+  rng?: () => number;                   // optional [0, 1) RNG for jitter (for tests)
+  uuid?: () => string;                  // optional install_id generator (for tests)
+}
+
+export interface BydelStorage {
+  get(): string | null | Promise<string | null>;
+  set(value: string): void | Promise<void>;
+}
+
+export type PromptState = "not_asked" | "later" | "never" | "pending" | "subscribed";
+
+export interface SubscribeParams {
+  email: string;
+  name?: string;
+  channel?: string;
+  topics?: string[];
+  turnstileToken?: string;
+}
+
+export type SubscribeResult =
+  | { ok: true; next: "check_email" | "done" | "queued"; queued: boolean }
+  | { ok: false; error: string; challengeUrl?: string; retryAfter?: number };
+
+export interface SyncResult {
+  ok: boolean;
+  synced: boolean;
+  flushed: number;
+  remaining: number;
+  error?: string;
+}
+
+export class Bydel {
+  constructor(options: BydelOptions);
+  sync(options?: { force?: boolean }): Promise<SyncResult>;
+  readonly prompt: {
+    shouldAsk(ctx: { goodMoment: boolean }): boolean;
+    shown(): void;
+    subscribe(params: SubscribeParams): Promise<SubscribeResult>;
+    later(): void;
+    never(): void;
+  };
+  settingsOpened(): void;
+  state(): PromptState;
+  config(): ProjectConfig | null;
+  installId(): string;
+}
+```
+
+> **Note on async storage:** If a platform's `Storage` adapter is async (e.g. React Native `AsyncStorage`), the library MUST provide an `init()` / `load()` step (or async factory `Bydel.create(options)`) so `state()` and `prompt.shouldAsk()` remain fast, synchronous reads after initialization.
+
+### 7.2 Language-Specific Idiomatic Naming
+
+| Concept | TypeScript (`bydel-client`) | Rust (`bydel-client` crate) | Kotlin (`bydel-client`, Android) |
+|---|---|---|---|
+| Entry type | `new Bydel(options)` | `Bydel::new(config)` / `Bydel::builder()` | `Bydel(config)` |
+| Config fields | `projectUrl`, `buildChannel`, `events` | `project_url`, `build_channel`, `events` | `projectUrl`, `buildChannel`, `events` |
+| Sync | `await bydel.sync({ force })` | `bydel.sync()` / `bydel.sync_force()` | `bydel.sync(force = false)` |
+| Prompt check | `bydel.prompt.shouldAsk({ goodMoment })` | `bydel.prompt().should_ask(good_moment)` | `bydel.prompt.shouldAsk(goodMoment = ...)` |
+| Prompt shown | `bydel.prompt.shown()` | `bydel.prompt().shown()` | `bydel.prompt.shown()` |
+| Subscribe | `await bydel.prompt.subscribe(params)` | `bydel.prompt().subscribe(params)` | `bydel.prompt.subscribe(params)` |
+| Later / Never | `bydel.prompt.later()`, `bydel.prompt.never()` | `bydel.prompt().later()`, `bydel.prompt().never()` | `bydel.prompt.later()`, `bydel.prompt.never()` |
+| Settings event | `bydel.settingsOpened()` | `bydel.settings_opened()` | `bydel.settingsOpened()` |
+| State enum | `"not_asked" \| "later" \| ...` | `PromptState::{NotAsked, Later, Never, Pending, Subscribed}` | `PromptState.{NOT_ASKED, LATER, NEVER, PENDING, SUBSCRIBED}` |
+| Storage | `fileStorage(path)`, `localStorageAdapter(key)`, `memoryStorage()` | `trait Storage { fn get(&self) -> Option<String>; fn set(&self, val: &str); }` + `FileStorage`, `MemoryStorage` | `interface BydelStorage` + `SharedPreferencesStorage`, `MemoryStorage` |
+| HTTP client | Built-in `fetch` (injectable) | `trait HttpClient` (no default dep; optional `ureq` feature) | Built-in `HttpURLConnection` + `org.json` (zero external deps, injectable) |
+| Errors / Results | Discriminated union `{ ok: true, ... } \| { ok: false, error }` | `enum SubscribeResult` / `Result<T, BydelError>` | `sealed class SubscribeResult` (`Success`, `Queued`, `ChallengeRequired`, `Error`) |
