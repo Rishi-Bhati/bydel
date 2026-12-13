@@ -49,16 +49,23 @@ export default {
       return handlePublic(request, env, url, resolved);
     }
 
-    // Legacy unprefixed public routes (host-mapped first, falling back to 'default' project).
-    if (path.startsWith("/api/newsletter/") || path.startsWith("/subscribe/")) {
-      const resolved = await resolveProject(env, url, { fallbackToDefault: true });
+    // Host-mapped custom domains serving /v1/* (strict: no default fallback).
+    if (path.startsWith("/v1/")) {
+      const resolved = await resolveProject(env, url);
       if (!resolved.ok) return fail(resolved.error, resolved.status);
       return handlePublic(request, env, url, resolved);
     }
 
-    // Host-mapped custom domains serving /v1/* or /subscribe/*.
-    if (path.startsWith("/v1/")) {
-      const resolved = await resolveProject(env, url);
+    // Public pages, embed script, and legacy unprefixed routes (host-mapped first, fallback to default).
+    if (
+      path.startsWith("/api/newsletter/") ||
+      path === "/subscribe" ||
+      path.startsWith("/subscribe/") ||
+      path === "/unsubscribe" ||
+      path === "/manage" ||
+      path === "/embed/v1.js"
+    ) {
+      const resolved = await resolveProject(env, url, { fallbackToDefault: true });
       if (!resolved.ok) return fail(resolved.error, resolved.status);
       return handlePublic(request, env, url, resolved);
     }

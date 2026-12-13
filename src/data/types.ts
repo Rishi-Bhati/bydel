@@ -60,9 +60,9 @@ export interface SubscriberRow {
   email: string;
   name: string | null;
   status: SubscriberStatus;
-  channel: Channel;
+  channel: string;
   signup_build_channel: BuildChannel;
-  source: Source;
+  source: string;
   signup_version: string | null;
   confirm_hash: string | null;
   confirm_expires_at: string | null;
@@ -75,6 +75,31 @@ export interface SubscriberRow {
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PageTextRow {
+  project_id: string;
+  page: string;
+  key: string;
+  value: string;
+}
+
+export interface BlockedOriginRow {
+  project_id: string;
+  origin: string;
+  day: string;
+  count: number;
+  last_seen: string;
+}
+
+export interface PublicRequestLogRow {
+  id: number;
+  project_id: string;
+  endpoint: string;
+  platform: string | null;
+  version: string | null;
+  result: string;
+  created_at: string;
 }
 
 export interface CampaignRow {

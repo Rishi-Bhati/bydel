@@ -6,14 +6,15 @@
 import type { Env } from "../env";
 import { now, uuid } from "../env";
 import type {
+  BlockedOriginRow,
   BuildChannel,
   CampaignRow,
   CategoryRow,
-  Channel,
   ConsentMethod,
   OutboxRow,
+  PageTextRow,
+  PublicRequestLogRow,
   SenderRow,
-  Source,
   SubscriberRow,
   SubscriberStatus,
 } from "./types";
@@ -148,9 +149,9 @@ export function scope(env: Env, projectId: string) {
       email: string;
       name: string | null;
       status?: SubscriberStatus;
-      channel: Channel;
+      channel: string;
       signupBuildChannel: BuildChannel;
-      source: Source;
+      source: string;
       signupVersion: string | null;
       confirmHash: string | null;
       confirmExpiresAt: string | null;
@@ -191,7 +192,7 @@ export function scope(env: Env, projectId: string) {
       id: string,
       patch: {
         name?: string | null;
-        channel?: Channel;
+        channel?: string;
         status?: SubscriberStatus;
         at: string;
       },
@@ -474,6 +475,28 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
+    async promotePendingToSubscribed(
+      id: string,
+      name: string | null,
+      consentSource: string,
+      at: string,
+    ): Promise<void> {
+      await run(
+        `UPDATE subscribers
+         SET name = COALESCE(?, name), status = 'subscribed', confirmed_at = ?,
+             consent_method = 'single_opt_in', consent_source = ?, consent_at = ?,
+             confirm_hash = NULL, confirm_expires_at = NULL, updated_at = ?
+         WHERE project_id = ? AND id = ? AND status = 'pending'`,
+        name,
+        at,
+        consentSource,
+        at,
+        at,
+        projectId,
+        id,
+      );
+    },
+
     async confirmSubscriber(id: string, at: string): Promise<void> {
       await run(
         `UPDATE subscribers
@@ -498,7 +521,7 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
-    async updateSubscriberPreferences(id: string, name: string | null, channel: Channel, at: string): Promise<void> {
+    async updateSubscriberPreferences(id: string, name: string | null, channel: string, at: string): Promise<void> {
       await run(
         "UPDATE subscribers SET name = ?, channel = ?, updated_at = ? WHERE project_id = ? AND id = ?",
         name,
@@ -506,6 +529,135 @@ export function scope(env: Env, projectId: string) {
         at,
         projectId,
         id,
+      );
+    },
+
+    // --- Subscriber topics ------------------------------------------------
+
+    async listSubscriberOptedOutTopics(subscriberId: string): Promise<string[]> {
+      const rows = await all<{ category_id: string }>(
+        "SELECT category_id FROM subscriber_topics WHERE project_id = ? AND subscriber_id = ? ORDER BY category_id ASC",
+        projectId,
+        subscriberId,
+      );
+      return rows.map((r) => r.category_id);
+    },
+
+    async setSubscriberOptedOutTopics(
+      subscriberId: string,
+      optedOutCategoryIds: string[],
+      at: string,
+    ): Promise<void> {
+      const statements: D1PreparedStatement[] = [
+        db
+          .prepare("DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id = ?")
+          .bind(projectId, subscriberId),
+      ];
+      const unique = [...new Set(optedOutCategoryIds)];
+      const ins = db.prepare(
+        `INSERT OR IGNORE INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at)
+         VALUES (?, ?, ?, ?)`,
+      );
+      for (const categoryId of unique) {
+        statements.push(ins.bind(projectId, subscriberId, categoryId, at));
+      }
+      await db.batch(statements);
+    },
+
+    // --- Page texts -------------------------------------------------------
+
+    listPageTexts(): Promise<PageTextRow[]> {
+      return all<PageTextRow>(
+        "SELECT project_id, page, key, value FROM page_texts WHERE project_id = ? ORDER BY page, key",
+        projectId,
+      );
+    },
+
+    async setPageText(page: string, key: string, value: string): Promise<void> {
+      await run(
+        `INSERT INTO page_texts (project_id, page, key, value) VALUES (?, ?, ?, ?)
+         ON CONFLICT(project_id, page, key) DO UPDATE SET value = excluded.value`,
+        projectId,
+        page,
+        key,
+        value,
+      );
+    },
+
+    // --- Blocked-origin log & Public request log (16.4) -------------------
+
+    async recordBlockedOrigin(origin: string, at = now()): Promise<void> {
+      const day = at.slice(0, 10);
+      await run(
+        `INSERT INTO blocked_origins (project_id, origin, day, count, last_seen)
+         VALUES (?, ?, ?, 1, ?)
+         ON CONFLICT(project_id, origin, day) DO UPDATE SET
+           count = count + 1,
+           last_seen = excluded.last_seen`,
+        projectId,
+        origin,
+        day,
+        at,
+      );
+    },
+
+    listBlockedOrigins(limit = 50): Promise<BlockedOriginRow[]> {
+      return all<BlockedOriginRow>(
+        `SELECT project_id, origin, day, count, last_seen
+         FROM blocked_origins
+         WHERE project_id = ?
+         ORDER BY last_seen DESC
+         LIMIT ?`,
+        projectId,
+        limit,
+      );
+    },
+
+    async recordPublicRequest(
+      input: {
+        endpoint: string;
+        platform?: string | null;
+        version?: string | null;
+        result: string;
+        at?: string;
+      },
+      maxEntries = 50,
+    ): Promise<void> {
+      const at = input.at ?? now();
+      await run(
+        `INSERT INTO public_request_log (project_id, endpoint, platform, version, result, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        projectId,
+        input.endpoint,
+        input.platform ?? null,
+        input.version ?? null,
+        input.result,
+        at,
+      );
+      await run(
+        `DELETE FROM public_request_log
+         WHERE project_id = ?
+           AND id NOT IN (
+             SELECT id FROM public_request_log
+             WHERE project_id = ?
+             ORDER BY id DESC
+             LIMIT ?
+           )`,
+        projectId,
+        projectId,
+        maxEntries,
+      );
+    },
+
+    listPublicRequests(limit = 20): Promise<PublicRequestLogRow[]> {
+      return all<PublicRequestLogRow>(
+        `SELECT id, project_id, endpoint, platform, version, result, created_at
+         FROM public_request_log
+         WHERE project_id = ?
+         ORDER BY id DESC
+         LIMIT ?`,
+        projectId,
+        limit,
       );
     },
 

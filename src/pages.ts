@@ -1,11 +1,106 @@
-import type { Channel } from "./data";
+import type { BrandConfig, ChannelConfig } from "./config";
+import type { CategoryRow, PageTextRow } from "./data";
 import { esc } from "./http";
+
+export interface PageBrand {
+  wordmark: string;
+  accent: string;
+  siteUrl: string;
+  privacyUrl: string | null;
+}
+
+export interface PageContext {
+  origin: string;
+  basePath: string;
+  brand: PageBrand;
+  texts: PageTexts;
+}
+
+export interface PageTexts {
+  prompt: Record<string, string>;
+  subscribe: Record<string, string>;
+  confirm: Record<string, string>;
+  unsubscribe: Record<string, string>;
+  manage: Record<string, string>;
+}
+
+export const DEFAULT_PROMPT_TEXTS: Record<string, string> = {
+  prompt_heading: "Stay up to date",
+  prompt_body: "Get release notes and occasional news.",
+  subscribe_button: "Subscribe",
+  check_email_heading: "Check your inbox",
+  check_email_body: "Click the confirmation link we just sent you.",
+  done_heading: "You're subscribed",
+  done_body: "Thanks for signing up.",
+};
+
+export function resolvePageTexts(rows: PageTextRow[], brandWordmark: string): PageTexts {
+  const prompt: Record<string, string> = { ...DEFAULT_PROMPT_TEXTS };
+  const subscribe: Record<string, string> = {
+    title: `Subscribe to ${brandWordmark}`,
+    heading: `Subscribe to ${brandWordmark}`,
+    body: "Get release notes and occasional news.",
+    button: "Subscribe",
+    closed_heading: "Signups are closed",
+    closed_body: "New subscriptions are not open right now.",
+  };
+  const confirm: Record<string, string> = {
+    title: "Confirm your subscription",
+    heading: `Confirm your ${brandWordmark} subscription`,
+    body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
+    footnote: "This link works for 7 days.",
+    button: "Confirm subscription",
+    success_title: "You are subscribed",
+    success_heading: "You are subscribed",
+    success_body: `Your email is confirmed. ${brandWordmark} release notes will land here when there is something worth sending.`,
+    already_title: "Already subscribed",
+    already_heading: "Already confirmed",
+    already_body: "This subscription is already active. Nothing else is needed.",
+  };
+  const unsubscribe: Record<string, string> = {
+    title: "Unsubscribe",
+    heading: `Unsubscribe from ${brandWordmark} email?`,
+    body: "This stops release notes and newsletter email for this address. You can subscribe again later.",
+    button: "Unsubscribe",
+    done_title: "Unsubscribed",
+    done_heading: "You are unsubscribed",
+    done_body: `${brandWordmark} newsletter email for this address has stopped. You can subscribe again at any time.`,
+  };
+  const manage: Record<string, string> = {
+    title: "Email preferences",
+    heading: "Email preferences",
+    body: `Choose what ${brandWordmark} sends you. Your signup build and version are kept for records and are not changed here.`,
+    button: "Save preferences",
+    saved_title: "Preferences saved",
+    saved_heading: "Preferences saved",
+  };
+
+  for (const row of rows) {
+    if (row.page === "prompt") prompt[row.key] = row.value;
+    else if (row.page === "subscribe") subscribe[row.key] = row.value;
+    else if (row.page === "confirm") confirm[row.key] = row.value;
+    else if (row.page === "unsubscribe") unsubscribe[row.key] = row.value;
+    else if (row.page === "manage") manage[row.key] = row.value;
+  }
+
+  return { prompt, subscribe, confirm, unsubscribe, manage };
+}
+
+export function brandFromConfig(brand: BrandConfig, fallbackOrigin: string): PageBrand {
+  return {
+    wordmark: brand.wordmark || "Bydel",
+    accent: brand.accent || "#3a5aff",
+    siteUrl: brand.site_url || fallbackOrigin,
+    privacyUrl: brand.privacy_url ?? null,
+  };
+}
 
 export interface LayoutOptions {
   title: string;
   description: string;
   body: string;
   origin: string;
+  brand?: PageBrand;
 }
 
 const CSS = `
@@ -107,9 +202,23 @@ code, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 }
 `;
 
+function hostLabel(urlStr: string): string {
+  try {
+    return new URL(urlStr).hostname;
+  } catch {
+    return "example.com";
+  }
+}
+
 export function layout(opts: LayoutOptions): string {
+  const wordmark = opts.brand?.wordmark ?? "Bydel";
+  const accent = opts.brand?.accent ?? "#3a5aff";
+  const siteUrl = opts.brand?.siteUrl ?? opts.origin;
+  const privacyLink = opts.brand?.privacyUrl
+    ? ` · <a href="${esc(opts.brand.privacyUrl)}">privacy</a>`
+    : "";
   return `<!doctype html>
-<html lang="en">
+<html lang="en" style="--accent:${esc(accent)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -121,9 +230,9 @@ export function layout(opts: LayoutOptions): string {
 </head>
 <body>
   <main class="page">
-    <header class="brand"><a href="${esc(opts.origin)}">Bydel</a><span>newsletter</span></header>
+    <header class="brand"><a href="${esc(siteUrl)}">${esc(wordmark)}</a><span>newsletter</span></header>
     <section class="panel">${opts.body}</section>
-    <footer class="foot"><a href="${esc(opts.origin)}">example.com</a> · email preferences</footer>
+    <footer class="foot"><a href="${esc(siteUrl)}">${esc(hostLabel(siteUrl))}</a> · email preferences${privacyLink}</footer>
   </main>
 </body>
 </html>`;
@@ -131,6 +240,7 @@ export function layout(opts: LayoutOptions): string {
 
 export interface SimplePageOptions {
   origin: string;
+  brand?: PageBrand;
   title: string;
   heading: string;
   body: string;
@@ -147,57 +257,157 @@ export function simplePage(opts: SimplePageOptions): string {
     title: opts.title,
     description: opts.heading,
     origin: opts.origin,
+    brand: opts.brand,
     body: `<h1>${esc(opts.heading)}</h1><p>${esc(opts.body)}</p>${action}`,
   });
 }
 
-export function confirmPage(opts: { origin: string; token: string }): string {
+export function subscribePage(opts: {
+  ctx: PageContext;
+  publicSignup: boolean;
+  channels: ChannelConfig[];
+  topics: CategoryRow[];
+  prefill: {
+    email: string;
+    name: string;
+    channel: string;
+    installId: string;
+    source: string;
+  };
+  errorMessage?: string;
+}): string {
+  const t = opts.ctx.texts.subscribe;
+  if (!opts.publicSignup) {
+    return simplePage({
+      origin: opts.ctx.origin,
+      brand: opts.ctx.brand,
+      title: t.closed_heading ?? "Signups are closed",
+      heading: t.closed_heading ?? "Signups are closed",
+      body: t.closed_body ?? "New subscriptions are not open right now.",
+    });
+  }
+
+  const defaultChannel =
+    opts.prefill.channel ||
+    opts.channels.find((c) => c.default)?.id ||
+    opts.channels[0]?.id ||
+    "";
+
+  const channelBlock =
+    opts.channels.length > 0
+      ? `<fieldset>
+    <legend>Channel</legend>
+    ${opts.channels
+      .map((c) => {
+        const checked = c.id === defaultChannel ? " checked" : "";
+        return `<label class="choice">
+      <input type="radio" name="channel" value="${esc(c.id)}"${checked} />
+      <span>${esc(c.label)}</span>
+    </label>`;
+      })
+      .join("\n    ")}
+  </fieldset>`
+      : "";
+
+  const topicBlock =
+    opts.topics.length > 0
+      ? `<fieldset>
+    <legend>Topics</legend>
+    <input type="hidden" name="topics_present" value="1" />
+    ${opts.topics
+      .map(
+        (topic) => `<label class="choice">
+      <input type="checkbox" name="topics" value="${esc(topic.id)}" checked />
+      <span>${esc(topic.label)}${topic.description ? `<small>${esc(topic.description)}</small>` : ""}</span>
+    </label>`,
+      )
+      .join("\n    ")}
+  </fieldset>`
+      : "";
+
+  const errorBlock = opts.errorMessage ? `<p class="muted">${esc(opts.errorMessage)}</p>` : "";
+  const hiddenInstall = opts.prefill.installId
+    ? `<input type="hidden" name="install_id" value="${esc(opts.prefill.installId)}" />`
+    : "";
+  const sourceVal = opts.prefill.source || "hosted_page";
+
   return layout({
-    title: "Confirm your subscription",
-    description: "Confirm your Bydel newsletter subscription.",
-    origin: opts.origin,
-    body: `<h1>Confirm your Bydel subscription</h1>
-<p>One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.</p>
-<p class="muted">This link works for 7 days.</p>
-<form method="post" action="/subscribe/confirm">
+    title: t.title ?? `Subscribe to ${opts.ctx.brand.wordmark}`,
+    description: t.body ?? "Subscribe for release notes and updates.",
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(t.heading ?? `Subscribe to ${opts.ctx.brand.wordmark}`)}</h1>
+<p>${esc(t.body ?? "Get release notes and occasional news.")}</p>
+${errorBlock}
+<form method="post" action="${esc(opts.ctx.basePath)}/v1/subscribe">
+  <input type="hidden" name="source" value="${esc(sourceVal)}" />
+  ${hiddenInstall}
+  <div class="field">
+    <label class="label" for="email">Email</label>
+    <input class="input" id="email" name="email" type="email" required maxlength="254" autocomplete="email" value="${esc(opts.prefill.email)}" />
+  </div>
+  <div class="field">
+    <label class="label" for="name">Name <span class="muted">(optional)</span></label>
+    <input class="input" id="name" name="name" type="text" maxlength="100" autocomplete="name" value="${esc(opts.prefill.name)}" />
+  </div>
+  ${channelBlock}
+  ${topicBlock}
+  <div class="actions"><button class="button" type="submit">${esc(t.button ?? "Subscribe")}</button></div>
+</form>`,
+  });
+}
+
+export function confirmPage(opts: { ctx: PageContext; token: string }): string {
+  const t = opts.ctx.texts.confirm;
+  return layout({
+    title: t.title ?? "Confirm your subscription",
+    description: t.heading ?? "Confirm your subscription.",
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(t.heading ?? "Confirm your subscription")}</h1>
+<p>${esc(t.body ?? "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.")}</p>
+<p class="muted">${esc(t.footnote ?? "This link works for 7 days.")}</p>
+<form method="post" action="${esc(opts.ctx.basePath)}/subscribe/confirm">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
-  <div class="actions"><button class="button" type="submit">Confirm subscription</button></div>
+  <div class="actions"><button class="button" type="submit">${esc(t.button ?? "Confirm subscription")}</button></div>
 </form>`,
   });
 }
 
 export function confirmResultPage(opts: {
-  origin: string;
+  ctx: PageContext;
   kind: "success" | "already";
   manageHref?: string;
 }): string {
+  const t = opts.ctx.texts.confirm;
   const success = opts.kind === "success";
   const action = opts.manageHref
     ? `<a class="text-action" href="${esc(opts.manageHref)}">Manage preferences</a>`
     : "";
+  const title = success ? (t.success_title ?? "You are subscribed") : (t.already_title ?? "Already subscribed");
+  const heading = success ? (t.success_heading ?? "You are subscribed") : (t.already_heading ?? "Already confirmed");
+  const body = success
+    ? (t.success_body ?? "Your email is confirmed.")
+    : (t.already_body ?? "This subscription is already active. Nothing else is needed.");
   return layout({
-    title: success ? "You are subscribed" : "Already subscribed",
-    description: success
-      ? "Your Bydel newsletter subscription is confirmed."
-      : "This Bydel subscription is already active.",
-    origin: opts.origin,
-    body: `<h1>${success ? "You are subscribed" : "Already confirmed"}</h1>
-<p>${
-      success
-        ? "Your email is confirmed. Bydel release notes will land here when there is something worth sending."
-        : "This subscription is already active. Nothing else is needed."
-    }</p>${action}`,
+    title,
+    description: body,
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(heading)}</h1>
+<p>${esc(body)}</p>${action}`,
   });
 }
 
 export function resendPage(opts: {
-  origin: string;
+  ctx: PageContext;
   token: string;
   state: "expired" | "invalid" | "sent";
 }): string {
   if (opts.state === "sent") {
     return simplePage({
-      origin: opts.origin,
+      origin: opts.ctx.origin,
+      brand: opts.ctx.brand,
       title: "Confirmation sent",
       heading: "Sent. Check your inbox.",
       body: "A fresh confirmation link is on its way to the address this email was sent to.",
@@ -205,7 +415,7 @@ export function resendPage(opts: {
   }
 
   const expired = opts.state === "expired";
-  const form = `<form method="post" action="/subscribe/confirm">
+  const form = `<form method="post" action="${esc(opts.ctx.basePath)}/subscribe/confirm">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
   <input type="hidden" name="resend" value="1" />
   <div class="actions"><button class="button" type="submit">Send a new link</button></div>
@@ -216,7 +426,8 @@ export function resendPage(opts: {
     description: expired
       ? "This confirmation link has expired. Request a new one."
       : "This confirmation link is not valid. Request a new one.",
-    origin: opts.origin,
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
     body: `<h1>${expired ? "This link has expired" : "That link is not valid"}</h1>
 <p>${
       expired
@@ -227,77 +438,135 @@ export function resendPage(opts: {
   });
 }
 
-export function unsubscribePage(opts: { origin: string; token: string }): string {
+export function unsubscribePage(opts: { ctx: PageContext; token: string; actionPath: string }): string {
+  const t = opts.ctx.texts.unsubscribe;
   return layout({
-    title: "Unsubscribe",
-    description: "Unsubscribe from Bydel newsletter email.",
-    origin: opts.origin,
-    body: `<h1>Unsubscribe from Bydel email?</h1>
-<p>This stops release notes and newsletter email for this address. You can subscribe again later.</p>
-<form method="post" action="/subscribe/unsubscribe">
+    title: t.title ?? "Unsubscribe",
+    description: t.heading ?? "Unsubscribe from newsletter email.",
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(t.heading ?? "Unsubscribe?")}</h1>
+<p>${esc(t.body ?? "This stops release notes and newsletter email for this address. You can subscribe again later.")}</p>
+<form method="post" action="${esc(opts.actionPath)}">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
-  <div class="actions"><button class="button" type="submit">Unsubscribe</button></div>
+  <div class="actions"><button class="button" type="submit">${esc(t.button ?? "Unsubscribe")}</button></div>
 </form>`,
   });
 }
 
-export function unsubscribedPage(opts: { origin: string }): string {
+export function unsubscribedPage(opts: { ctx: PageContext }): string {
+  const t = opts.ctx.texts.unsubscribe;
   return simplePage({
-    origin: opts.origin,
-    title: "Unsubscribed",
-    heading: "You are unsubscribed",
-    body: "Bydel newsletter email for this address has stopped. You can subscribe again at any time.",
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    title: t.done_title ?? "Unsubscribed",
+    heading: t.done_heading ?? "You are unsubscribed",
+    body: t.done_body ?? "Newsletter email for this address has stopped. You can subscribe again at any time.",
   });
 }
 
 export function managePage(opts: {
-  origin: string;
+  ctx: PageContext;
   token: string;
+  actionPath: string;
   name: string;
-  channel: Channel;
+  channel: string;
+  channels: ChannelConfig[];
+  topics: CategoryRow[];
+  importantCategories: CategoryRow[];
+  optedOutTopics: Set<string>;
 }): string {
-  const stableChecked = opts.channel === "stable" ? " checked" : "";
-  const betaChecked = opts.channel === "beta" ? " checked" : "";
+  const t = opts.ctx.texts.manage;
+
+  const channelBlock =
+    opts.channels.length > 0
+      ? `<fieldset>
+    <legend>What would you like to receive?</legend>
+    ${opts.channels
+      .map((c) => {
+        const checked = c.id === opts.channel ? " checked" : "";
+        return `<label class="choice">
+      <input type="radio" name="channel" value="${esc(c.id)}"${checked} />
+      <span>${esc(c.label)}</span>
+    </label>`;
+      })
+      .join("\n    ")}
+  </fieldset>`
+      : "";
+
+  const topicBlock =
+    opts.topics.length > 0
+      ? `<fieldset>
+    <legend>Topics</legend>
+    <input type="hidden" name="topics_present" value="1" />
+    ${opts.topics
+      .map((topic) => {
+        const checked = !opts.optedOutTopics.has(topic.id) ? " checked" : "";
+        return `<label class="choice">
+      <input type="checkbox" name="topics" value="${esc(topic.id)}"${checked} />
+      <span>${esc(topic.label)}${topic.description ? `<small>${esc(topic.description)}</small>` : ""}</span>
+    </label>`;
+      })
+      .join("\n    ")}
+  </fieldset>`
+      : "";
+
+  const importantBlock =
+    opts.importantCategories.length > 0
+      ? `<fieldset>
+    <legend>Always sent</legend>
+    ${opts.importantCategories
+      .map(
+        (cat) =>
+          `<p class="muted"><strong>${esc(cat.label)}</strong>${cat.description ? ` — ${esc(cat.description)}` : ""}</p>`,
+      )
+      .join("\n    ")}
+  </fieldset>`
+      : "";
+
   return layout({
-    title: "Email preferences",
-    description: "Change your Bydel newsletter name or channel.",
-    origin: opts.origin,
-    body: `<h1>Email preferences</h1>
-<p>Choose what Bydel sends you. Your signup build and version are kept for records and are not changed here.</p>
-<form method="post" action="/subscribe/manage">
+    title: t.title ?? "Email preferences",
+    description: t.body ?? "Change your email preferences.",
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(t.heading ?? "Email preferences")}</h1>
+<p>${esc(t.body ?? "Choose what we send you. Your signup build and version are kept for records and are not changed here.")}</p>
+<form method="post" action="${esc(opts.actionPath)}">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
   <div class="field">
     <label class="label" for="name">Name <span class="muted">(optional)</span></label>
     <input class="input" id="name" name="name" type="text" maxlength="100" autocomplete="name" value="${esc(opts.name)}" />
   </div>
-  <fieldset>
-    <legend>What would you like to receive?</legend>
-    <label class="choice">
-      <input type="radio" name="channel" value="stable"${stableChecked} />
-      <span>Stable releases and general news<small>Stable-only release notes and occasional product news.</small></span>
-    </label>
-    <label class="choice">
-      <input type="radio" name="channel" value="beta"${betaChecked} />
-      <span>Beta and stable release notes<small>Everything in stable, plus notes when a beta reaches a meaningful milestone.</small></span>
-    </label>
-  </fieldset>
+  ${channelBlock}
+  ${topicBlock}
+  ${importantBlock}
   <div class="actions">
-    <button class="button" type="submit">Save preferences</button>
+    <button class="button" type="submit">${esc(t.button ?? "Save preferences")}</button>
     <button class="button quiet" type="submit" name="action" value="unsubscribe">Unsubscribe</button>
   </div>
 </form>`,
   });
 }
 
-export function manageSavedPage(opts: { origin: string; token: string; name: string; channel: Channel }): string {
-  const wants = opts.channel === "beta" ? "beta and stable release notes" : "stable releases and general news";
-  const again = `/subscribe/manage?t=${encodeURIComponent(opts.token)}`;
+export function manageSavedPage(opts: {
+  ctx: PageContext;
+  token: string;
+  managePath: string;
+  name: string;
+  channelLabel: string;
+}): string {
+  const t = opts.ctx.texts.manage;
+  const again = `${opts.managePath}?t=${encodeURIComponent(opts.token)}`;
+  const channelLine = opts.channelLabel
+    ? `<p>You will receive <strong>${esc(opts.channelLabel)}</strong>.</p>`
+    : `<p>Your preferences have been updated.</p>`;
   return layout({
-    title: "Preferences saved",
-    description: "Your Bydel newsletter preferences are saved.",
-    origin: opts.origin,
-    body: `<h1>Preferences saved</h1>
-<p>You will receive <strong>${wants}</strong>.</p>
+    title: t.saved_title ?? "Preferences saved",
+    description: "Your newsletter preferences are saved.",
+    origin: opts.ctx.origin,
+    brand: opts.ctx.brand,
+    body: `<h1>${esc(t.saved_heading ?? "Preferences saved")}</h1>
+${channelLine}
 ${opts.name ? `<p class="muted">Saved for ${esc(opts.name)}.</p>` : ""}
 <a class="text-action" href="${esc(again)}">Change preferences again</a>`,
   });

@@ -1,63 +1,76 @@
 import type { Env } from "../env";
 import { now, siteOrigin, uuid } from "../env";
+import type { ConfirmationChoice, ProjectConfig } from "../config";
 import {
   buildChannelFromVersion,
   DEFAULT_PROJECT_ID,
+  getInstanceDefaults,
+  isSuppressed,
   LIMITS,
-  normalizeChannel,
   normalizeEmail,
   normalizeName,
-  normalizeSource,
   scope,
   type BuildChannel,
-  type Channel,
+  type CategoryRow,
   type ProjectScope,
-  type Source,
   type SubscriberRow,
 } from "../data";
 import type { ResolvedProject } from "../resolve";
-import { fail, html, methodNotAllowed, ok, readJson, str, type Json } from "../http";
+import { fail, html, json, methodNotAllowed, ok, redirect, str, type Json } from "../http";
 import { sendImmediateMessage } from "../delivery";
 import {
+  brandFromConfig,
   confirmPage,
   confirmResultPage,
   managePage,
   manageSavedPage,
   resendPage,
+  resolvePageTexts,
   simplePage,
+  subscribePage,
   unsubscribePage,
   unsubscribedPage,
+  type PageContext,
 } from "../pages";
-import { allow } from "../ratelimit";
+import { checkPublicRateLimit } from "../ratelimit";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import {
   linkToken,
   newConfirmToken,
   nonceHash,
+  parseConfirmToken,
   parseLinkToken,
   randomNonce,
-  splitConfirmToken,
 } from "../tokens";
 
 const DAY_MS = 86_400_000;
 const CONFIRM_TTL_MS = 7 * DAY_MS;
 const CONFIRM_RECENT_MS = 10 * 60_000;
 const ALREADY_SUBSCRIBED_WINDOW_MS = 10 * 60_000;
-const TOKEN_MAX = 256;
+const TOKEN_MAX = 512;
 const INSTALL_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
+const PLATFORM_RE = /^[a-z0-9][a-z0-9_-]{0,19}$/;
 
 type ObservedBuildChannel = "stable" | "beta" | "unknown";
-type Platform = "linux" | "windows" | "android" | "website";
-type InstallEvent = "prompt_shown" | "deferred" | "never" | "settings_opened" | "subscribed";
+type DbInstallEvent = "prompt_shown" | "deferred" | "never" | "settings_opened" | "subscribed";
+type ConsentSource = "app" | "website" | "hosted_page" | "api";
 
-const INSTALL_EVENTS: readonly InstallEvent[] = [
-  "prompt_shown",
-  "deferred",
-  "never",
-  "settings_opened",
-  "subscribed",
-];
+const EVENT_WIRE_TO_DB: Record<string, DbInstallEvent> = {
+  prompt_shown: "prompt_shown",
+  prompt_deferred: "deferred",
+  prompt_never: "never",
+  settings_opened: "settings_opened",
+  subscribed: "subscribed",
+  // Legacy v0 aliases accepted per SPEC §2.3
+  deferred: "deferred",
+  never: "never",
+};
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
 
 export async function handlePublic(
   request: Request,
@@ -69,43 +82,108 @@ export async function handlePublic(
   const method = request.method.toUpperCase();
   const db = scope(env, resolved.project.id);
 
-  if (path === "/api/newsletter/subscribe" || path === "/v1/subscribe") {
-    if (method !== "POST") return methodNotAllowed(["POST"]);
-    return subscribe(request, env, db, resolved);
+  // --- Embed script placeholder (C0 / C2) ---------------------------------
+  if (path === "/embed/v1.js") {
+    if (method !== "GET" && method !== "HEAD") return methodNotAllowed(["GET", "HEAD"]);
+    const body = `/* Bydel embed script v1 placeholder (project: ${resolved.project.id}) */\n`;
+    return new Response(method === "HEAD" ? null : body, {
+      status: 200,
+      headers: {
+        "content-type": "application/javascript; charset=utf-8",
+        "cache-control": "public, max-age=300",
+        ...SECURITY_HEADERS,
+      },
+    });
   }
 
-  if (path === "/api/newsletter/events" || path === "/v1/events") {
-    if (method !== "POST") return methodNotAllowed(["POST"]);
-    return recordEvent(request, env, db);
+  // --- Versioned Public API v1 (/v1/*) ------------------------------------
+  if (path.startsWith("/v1/")) {
+    const endpoint = v1EndpointName(path);
+    const cors = await evaluateCors(request, url, resolved, db, endpoint);
+    if (!cors.allowed) return cors.response;
+
+    if (method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...SECURITY_HEADERS,
+          ...cors.headers,
+          ...(Object.keys(cors.headers).length ? {} : { allow: "GET, POST, OPTIONS" }),
+        },
+      });
+    }
+
+    if (path === "/v1/config") {
+      if (method !== "GET") return withHeaders(methodNotAllowed(["GET"]), cors.headers);
+      return getConfigV1(request, env, url, db, resolved, cors.headers);
+    }
+
+    if (path === "/v1/subscribe") {
+      if (method !== "POST") return withHeaders(methodNotAllowed(["POST"]), cors.headers);
+      return subscribeV1(request, env, url, db, resolved, cors.headers);
+    }
+
+    if (path === "/v1/events") {
+      if (method !== "POST") return withHeaders(methodNotAllowed(["POST"]), cors.headers);
+      return recordEventV1(request, env, db, resolved, cors.headers);
+    }
+
+    if (path === "/v1/status") {
+      if (method !== "POST") return withHeaders(methodNotAllowed(["POST"]), cors.headers);
+      return statusV1(request, env, db, resolved, cors.headers);
+    }
+
+    return withHeaders(fail("not_found", 404), cors.headers);
   }
 
-  if (path === "/api/newsletter/status" || path === "/v1/status") {
+  // --- Legacy API v0 (/api/newsletter/*) ----------------------------------
+  if (path === "/api/newsletter/subscribe") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
-    return status(request, db);
+    return subscribeLegacy(request, env, url, db, resolved);
+  }
+
+  if (path === "/api/newsletter/events") {
+    if (method !== "POST") return methodNotAllowed(["POST"]);
+    return recordEventLegacy(request, env, db);
+  }
+
+  if (path === "/api/newsletter/status") {
+    if (method !== "POST") return methodNotAllowed(["POST"]);
+    return statusLegacy(request, db);
+  }
+
+  // --- Public Pages -------------------------------------------------------
+  if (path === "/subscribe") {
+    if (method !== "GET") return methodNotAllowed(["GET"]);
+    return subscribeGet(env, url, db, resolved);
   }
 
   if (path === "/subscribe/confirm") {
-    if (method === "GET") return confirmGet(env, db, url);
+    if (method === "GET") return confirmGet(env, db, url, resolved);
     if (method === "POST") return confirmPost(request, env, db, url, resolved);
     return methodNotAllowed(["GET", "POST"]);
   }
 
-  if (path === "/subscribe/unsubscribe") {
-    if (method === "GET") return unsubscribeGet(env, db, url);
-    if (method === "POST") return unsubscribePost(request, env, db, url);
+  if (path === "/unsubscribe" || path === "/subscribe/unsubscribe") {
+    const actionPath = `${resolved.basePath}${path}`;
+    if (method === "GET") return unsubscribeGet(env, db, url, resolved, actionPath);
+    if (method === "POST") return unsubscribePost(request, env, db, url, resolved);
     return methodNotAllowed(["GET", "POST"]);
   }
 
-  if (path === "/subscribe/manage") {
-    if (method === "GET") return manageGet(env, db, url);
-    if (method === "POST") return managePost(request, env, db, url);
+  if (path === "/manage" || path === "/subscribe/manage") {
+    const actionPath = `${resolved.basePath}${path}`;
+    if (method === "GET") return manageGet(env, db, url, resolved, actionPath);
+    if (method === "POST") return managePost(request, env, db, url, resolved, actionPath);
     return methodNotAllowed(["GET", "POST"]);
   }
 
   if (path.startsWith("/subscribe/")) {
+    const ctx = await loadPageContext(env, url, db, resolved);
     return pageResponse(
       simplePage({
-        origin: siteOrigin(env),
+        origin: ctx.origin,
+        brand: ctx.brand,
         title: "Page not found",
         heading: "Page not found",
         body: "That subscription page does not exist.",
@@ -117,6 +195,74 @@ export async function handlePublic(
   return fail("not_found", 404);
 }
 
+// ---------------------------------------------------------------------------
+// CORS & Helpers
+// ---------------------------------------------------------------------------
+
+function v1EndpointName(path: string): string {
+  if (path === "/v1/config") return "config";
+  if (path === "/v1/subscribe") return "subscribe";
+  if (path === "/v1/events") return "events";
+  if (path === "/v1/status") return "status";
+  return path.replace(/^\/v1\//, "") || "unknown";
+}
+
+function normalizeOrigin(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isOriginAllowed(origin: string, requestUrl: URL, config: ProjectConfig): boolean {
+  const norm = normalizeOrigin(origin);
+  if (!norm) return false;
+  if (norm === requestUrl.origin) return true;
+  return config.cors_origins.includes(norm);
+}
+
+async function evaluateCors(
+  request: Request,
+  url: URL,
+  resolved: ResolvedProject,
+  db: ProjectScope,
+  endpoint: string,
+): Promise<{ allowed: true; headers: Record<string, string> } | { allowed: false; response: Response }> {
+  const origin = request.headers.get("origin");
+  if (!origin) return { allowed: true, headers: {} };
+
+  if (isOriginAllowed(origin, url, resolved.config)) {
+    return {
+      allowed: true,
+      headers: {
+        "access-control-allow-origin": origin,
+        vary: "Origin",
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "Content-Type, If-None-Match",
+        "access-control-max-age": "86400",
+      },
+    };
+  }
+
+  const at = now();
+  await db.recordBlockedOrigin(origin.trim().slice(0, 256), at);
+  await db.recordPublicRequest({ endpoint, result: "origin_not_allowed", at });
+  return {
+    allowed: false,
+    response: fail("origin_not_allowed", 403),
+  };
+}
+
+function withHeaders(res: Response, extra: Record<string, string>): Response {
+  if (!Object.keys(extra).length) return res;
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 function pageResponse(body: string, status = 200): Response {
   return html(body, status, { "x-robots-tag": "noindex, nofollow" });
 }
@@ -124,19 +270,6 @@ function pageResponse(body: string, status = 200): Response {
 function validInstallId(raw: unknown): string | null {
   const value = str(raw, 64);
   return INSTALL_ID_RE.test(value) ? value : null;
-}
-
-function normalizePlatform(raw: unknown): Platform | null {
-  const value = str(raw, 20).toLowerCase();
-  return value === "linux" || value === "windows" || value === "android" || value === "website"
-    ? value
-    : null;
-}
-
-function platformFromSource(source: Source): Platform | null {
-  return source === "linux" || source === "windows" || source === "android" || source === "website"
-    ? source
-    : null;
 }
 
 function observedBuild(raw: unknown, version: string): ObservedBuildChannel {
@@ -156,16 +289,275 @@ function formValue(body: Json | null, url: URL, name: string): string {
   return str(body?.[name], TOKEN_MAX) || str(url.searchParams.get(name), TOKEN_MAX);
 }
 
+async function loadPageContext(
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+): Promise<PageContext> {
+  const origin = url.origin || siteOrigin(env);
+  const brand = brandFromConfig(resolved.config.brand, origin);
+  const rows = await db.listPageTexts();
+  const texts = resolvePageTexts(rows, brand.wordmark);
+  return { origin, basePath: resolved.basePath, brand, texts };
+}
+
+function resolveConfirmationForSource(
+  config: ProjectConfig,
+  instanceConfirmation: string | undefined,
+  source: ConsentSource,
+): boolean {
+  const pick = (choice: ConfirmationChoice | undefined): boolean | null => {
+    if (choice === "on") return true;
+    if (choice === "off") return false;
+    return null;
+  };
+  const fromSource = pick(config.confirmation[source]);
+  if (fromSource !== null) return fromSource;
+  const fromProject = pick(config.confirmation.default);
+  if (fromProject !== null) return fromProject;
+  return (instanceConfirmation ?? "on") !== "off";
+}
+
+function formatChannelsForApi(config: ProjectConfig) {
+  return config.channels.map((c) => ({
+    id: c.id,
+    label: c.label,
+    includes: c.includes,
+    default: Boolean(c.default),
+    beta: Boolean(c.beta),
+  }));
+}
+
+function formatTopicsForApi(categories: CategoryRow[]) {
+  return categories
+    .filter((c) => c.type === "topic" && c.enabled === 1)
+    .map((c) => ({
+      id: c.id,
+      label: c.label,
+      description: c.description,
+      default_audience: c.default_audience ?? "all",
+    }));
+}
+
+function formatPromptPolicyForApi(config: ProjectConfig) {
+  return {
+    first_ask_after_days: config.prompt_policy.first_ask_after_days ?? 0,
+    reask_after_days: config.prompt_policy.reask_after_days,
+    max_asks: config.prompt_policy.max_asks,
+  };
+}
+
+async function computeEtag(payloadJson: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payloadJson));
+  const hex = [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `"${hex}"`;
+}
+
+function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const cleanTarget = etag.replace(/^W\//, "");
+  for (const part of ifNoneMatch.split(",")) {
+    const token = part.trim();
+    if (token === "*" || token.replace(/^W\//, "") === cleanTarget) return true;
+  }
+  return false;
+}
+
+async function isSignupOpen(env: Env, resolved: ResolvedProject): Promise<boolean> {
+  if (!resolved.config.public_signup) return false;
+  if (resolved.project.id === DEFAULT_PROJECT_ID) {
+    return (await mailConfig(env)).publicSignup;
+  }
+  return true;
+}
+
+interface ParsedBody {
+  body: Json;
+  isForm: boolean;
+  topicsMulti?: string[];
+}
+
+async function parsePublicBody(request: Request): Promise<ParsedBody | null> {
+  const type = (request.headers.get("content-type") ?? "").toLowerCase();
+  try {
+    if (type.includes("application/json")) {
+      const value = await request.json();
+      if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+      return { body: value as Json, isForm: false };
+    }
+    if (type.includes("application/x-www-form-urlencoded") || type.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const out: Json = {};
+      const topicsMulti: string[] = [];
+      let hasTopicsField = false;
+      for (const [k, v] of form.entries()) {
+        if (typeof v !== "string") continue;
+        if (k === "topics") {
+          hasTopicsField = true;
+          topicsMulti.push(v);
+        } else {
+          out[k] = v;
+        }
+      }
+      if (hasTopicsField || out.topics_present === "1") {
+        out.topics = topicsMulti;
+      }
+      return { body: out, isForm: true, ...(hasTopicsField ? { topicsMulti } : {}) };
+    }
+    // Try JSON fallback when Content-Type was omitted.
+    const text = await request.text();
+    if (!text.trim()) return null;
+    const value = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    return { body: value as Json, isForm: false };
+  } catch {
+    return null;
+  }
+}
+
+function isNoJsFormRequest(request: Request, isForm: boolean): boolean {
+  if (!isForm) return false;
+  const accept = (request.headers.get("accept") ?? "").toLowerCase();
+  return !accept.includes("application/json");
+}
+
+function safeRedirectTarget(
+  rawTarget: string,
+  requestUrl: URL,
+  config: ProjectConfig,
+  allowSelfOrigin: boolean,
+): string | null {
+  if (!rawTarget) return null;
+  try {
+    const parsed = new URL(rawTarget);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const inCors = config.cors_origins.includes(parsed.origin);
+    const isSelf = allowSelfOrigin && parsed.origin === requestUrl.origin;
+    if (!inCors && !isSelf) return null;
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function rateLimitedResponse(
+  retryAfter: number,
+  corsHeaders: Record<string, string>,
+  code: "rate_limited" | "too_many_requests" = "rate_limited",
+): Response {
+  return json(
+    { ok: false, error: code, retry_after: retryAfter },
+    429,
+    { "retry-after": String(retryAfter), ...corsHeaders },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// GET /{p}/v1/config
+// ---------------------------------------------------------------------------
+
+async function getConfigV1(
+  request: Request,
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rl = await checkPublicRateLimit(env, request, db.projectId, "config", 120, 600);
+  if (!rl.allowed) {
+    await db.recordPublicRequest({ endpoint: "config", result: "rate_limited" });
+    return rateLimitedResponse(rl.retryAfter, corsHeaders);
+  }
+
+  const [categories, pageTextRows, instanceDefaults, signupOpen] = await Promise.all([
+    db.listCategories(),
+    db.listPageTexts(),
+    getInstanceDefaults(env),
+    isSignupOpen(env, resolved),
+  ]);
+
+  const texts = resolvePageTexts(pageTextRows, resolved.config.brand.wordmark);
+  const instConfirm = instanceDefaults.confirmation;
+  const payload = {
+    ok: true,
+    api_version: 1,
+    project: {
+      id: resolved.project.id,
+      name: resolved.project.name,
+      public_signup: signupOpen,
+      brand: {
+        wordmark: resolved.config.brand.wordmark,
+        accent: resolved.config.brand.accent,
+        logo_url: resolved.config.brand.logo_url ?? null,
+        site_url: resolved.config.brand.site_url ?? null,
+        privacy_url: resolved.config.brand.privacy_url ?? null,
+      },
+    },
+    channels: formatChannelsForApi(resolved.config),
+    topics: formatTopicsForApi(categories),
+    platforms: resolved.config.platforms,
+    prompt_policy: formatPromptPolicyForApi(resolved.config),
+    confirmation: {
+      app: resolveConfirmationForSource(resolved.config, instConfirm, "app"),
+      website: resolveConfirmationForSource(resolved.config, instConfirm, "website"),
+      hosted_page: resolveConfirmationForSource(resolved.config, instConfirm, "hosted_page"),
+    },
+    turnstile: {
+      mode: resolved.config.turnstile?.mode ?? "off",
+      site_key: resolved.config.turnstile?.site_key ?? null,
+    },
+    texts: texts.prompt,
+    hosted_subscribe_url: `${url.origin}${resolved.basePath}/subscribe`,
+  };
+
+  const serialized = JSON.stringify(payload);
+  const etag = await computeEtag(serialized);
+
+  if (etagMatches(request.headers.get("if-none-match"), etag)) {
+    await db.recordPublicRequest({ endpoint: "config", result: "304" });
+    return new Response(null, {
+      status: 304,
+      headers: {
+        "cache-control": "public, max-age=300",
+        etag,
+        ...SECURITY_HEADERS,
+        ...corsHeaders,
+      },
+    });
+  }
+
+  await db.recordPublicRequest({ endpoint: "config", result: "ok" });
+  return new Response(serialized, {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      etag,
+      ...SECURITY_HEADERS,
+      ...corsHeaders,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Confirmation & Already-Subscribed Delivery
+// ---------------------------------------------------------------------------
+
 interface IssuedConfirmation {
   token: string;
   hash: string;
   expiresAt: string;
 }
 
-async function issueConfirmation(subscriberId: string): Promise<IssuedConfirmation> {
+async function issueConfirmation(env: Env, projectId: string, subscriberId: string): Promise<IssuedConfirmation> {
   const nonce = randomNonce();
   return {
-    token: newConfirmToken(subscriberId, nonce),
+    token: await newConfirmToken(env, projectId, subscriberId, nonce),
     hash: await nonceHash(nonce),
     expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
   };
@@ -173,28 +565,30 @@ async function issueConfirmation(subscriberId: string): Promise<IssuedConfirmati
 
 async function deliverConfirmation(
   env: Env,
+  url: URL,
   resolved: ResolvedProject,
   to: string,
   token: string,
   subscriberId?: string,
 ): Promise<boolean> {
-  const origin = siteOrigin(env);
-  const config = await mailConfig(env);
+  const origin = url.origin || siteOrigin(env);
+  const wordmark = resolved.config.brand.wordmark || "Bydel";
+  const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const rendered = renderSystemEmail({
-    heading: "Confirm your Bydel subscription",
+    heading: `Confirm your ${wordmark} subscription`,
     body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
     actionLabel: "Confirm subscription",
     actionUrl: `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`,
     footnote: "This link works for 7 days.",
-    footerAddress: config.footerAddress,
-    reason: "You asked to confirm this address for Bydel news.",
+    footerAddress,
+    reason: `You asked to confirm this address for ${wordmark} news.`,
   });
   try {
     const result = await sendImmediateMessage(env, {
       projectId: resolved.project.id,
       categoryId: "confirm",
       to,
-      subject: "Confirm your Bydel subscription",
+      subject: `Confirm your ${wordmark} subscription`,
       html: rendered.html,
       text: rendered.text,
       subscriberId: subscriberId ?? null,
@@ -207,114 +601,400 @@ async function deliverConfirmation(
 
 async function deliverAlreadySubscribed(
   env: Env,
+  url: URL,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
 ): Promise<void> {
-  const origin = siteOrigin(env);
-  const config = await mailConfig(env);
-  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(env, subscriber.id, "manage")}`;
+  const origin = url.origin || siteOrigin(env);
+  const wordmark = resolved.config.brand.wordmark || "Bydel";
+  const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
+  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
+    env,
+    subscriber.id,
+    "manage",
+    resolved.project.id,
+  )}`;
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
-    body: "This address is already on the Bydel list. You can change what you get at any time.",
+    body: `This address is already on the ${wordmark} list. You can change what you get at any time.`,
     actionLabel: "Manage preferences",
     actionUrl: manageUrl,
     footnote: "You can unsubscribe from the preferences page at any time.",
-    footerAddress: config.footerAddress,
-    reason: "This address is on the Bydel newsletter list.",
+    footerAddress,
+    reason: `This address is on the ${wordmark} newsletter list.`,
   });
   try {
     await sendImmediateMessage(env, {
       projectId: resolved.project.id,
       categoryId: "already_subscribed",
       to: subscriber.email,
-      subject: "You're already subscribed to Bydel",
+      subject: `You're already subscribed to ${wordmark}`,
       html: rendered.html,
       text: rendered.text,
       subscriberId: subscriber.id,
     });
   } catch {
-    // The public response must not reveal whether this address exists or whether mail was sent.
+    // Public response must never leak delivery errors.
   }
 }
 
-async function subscribe(
+// ---------------------------------------------------------------------------
+// POST /{p}/v1/subscribe
+// ---------------------------------------------------------------------------
+
+function inferConsentSource(rawSource: string, platform: string | null, installId: string | null): ConsentSource {
+  if (rawSource === "app" || rawSource === "website" || rawSource === "hosted_page" || rawSource === "api") {
+    return rawSource;
+  }
+  if (platform === "website") return "website";
+  if (platform || installId) return "app";
+  return "api";
+}
+
+function resolveChannelForSubscribe(
+  config: ProjectConfig,
+  rawChannel: unknown,
+  observed: ObservedBuildChannel,
+): { ok: true; channel: string } | { ok: false } {
+  const provided =
+    rawChannel !== undefined && rawChannel !== null && rawChannel !== ""
+      ? typeof rawChannel === "string"
+        ? rawChannel.trim().toLowerCase()
+        : null
+      : "";
+
+  if (provided === null) return { ok: false };
+
+  if (config.channels.length === 0) {
+    if (provided) return { ok: false };
+    return { ok: true, channel: "default" };
+  }
+
+  const validIds = new Set(config.channels.map((c) => c.id));
+  if (provided) {
+    return validIds.has(provided) ? { ok: true, channel: provided } : { ok: false };
+  }
+
+  if (observed === "beta") {
+    const betaCh = config.channels.find((c) => c.beta);
+    if (betaCh) return { ok: true, channel: betaCh.id };
+  }
+  const defaultCh = config.channels.find((c) => c.default) ?? config.channels[0]!;
+  return { ok: true, channel: defaultCh.id };
+}
+
+function validatePlatformV1(
+  config: ProjectConfig,
+  rawPlatform: unknown,
+): { ok: true; platform: string | null } | { ok: false } {
+  if (rawPlatform === undefined || rawPlatform === null || rawPlatform === "") {
+    return { ok: true, platform: null };
+  }
+  if (typeof rawPlatform !== "string") return { ok: false };
+  const p = rawPlatform.trim().toLowerCase();
+  if (!p) return { ok: true, platform: null };
+  if (p.length > 20 || !PLATFORM_RE.test(p)) return { ok: false };
+  if (config.platforms.length > 0 && p !== "website" && !config.platforms.includes(p)) {
+    return { ok: false };
+  }
+  return { ok: true, platform: p };
+}
+
+async function subscribeV1(
   request: Request,
   env: Env,
+  url: URL,
   db: ProjectScope,
   resolved: ResolvedProject,
+  corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  if (!(await allow(env, request, `${db.projectId}:subscribe`, 10, 600))) {
-    return fail("too_many_requests", 429);
+  const parsed = await parsePublicBody(request);
+  const noJsForm = parsed ? isNoJsFormRequest(request, parsed.isForm) : false;
+
+  const respondNoJs = async (
+    outcome: { ok: true; next: "check_email" | "done" } | { ok: false; error: string; status: number },
+  ): Promise<Response> => {
+    const redirectTo = str(parsed?.body?.redirect_to, 1000);
+    const referer = request.headers.get("referer") ?? "";
+    const target =
+      safeRedirectTarget(redirectTo, url, resolved.config, true) ??
+      safeRedirectTarget(referer, url, resolved.config, false);
+    const param = outcome.ok ? outcome.next : outcome.error;
+    if (target) {
+      return redirect(`${target}?bydel=${encodeURIComponent(param)}`, 303);
+    }
+
+    const ctx = await loadPageContext(env, url, db, resolved);
+    if (outcome.ok) {
+      const heading =
+        outcome.next === "done"
+          ? (ctx.texts.prompt.done_heading ?? "You're subscribed")
+          : (ctx.texts.prompt.check_email_heading ?? "Check your inbox");
+      const body =
+        outcome.next === "done"
+          ? (ctx.texts.prompt.done_body ?? "Thanks for signing up.")
+          : (ctx.texts.prompt.check_email_body ?? "Click the confirmation link we just sent you.");
+      return pageResponse(
+        simplePage({ origin: ctx.origin, brand: ctx.brand, title: heading, heading, body }),
+        200,
+      );
+    }
+
+    const messageMap: Record<string, string> = {
+      invalid_email: "Please enter a valid email address.",
+      signup_closed: "New subscriptions are currently closed.",
+      rate_limited: "Too many requests. Please try again in a few minutes.",
+      invalid_channel: "That channel is not available for this project.",
+      invalid_topics: "One or more selected topics are not available.",
+    };
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Subscription error",
+        heading: "Could not subscribe",
+        body: messageMap[outcome.error] ?? "Please check your details and try again.",
+        actionLabel: "Back to signup form",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      outcome.status,
+    );
+  };
+
+  const failSubscribe = async (
+    code: string,
+    status: number,
+    extra: Json = {},
+    extraHeaders: Record<string, string> = {},
+    platform: string | null = null,
+    version: string | null = null,
+  ): Promise<Response> => {
+    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: code });
+    if (noJsForm) return respondNoJs({ ok: false, error: code, status });
+    return json({ ok: false, error: code, ...extra }, status, { ...corsHeaders, ...extraHeaders });
+  };
+
+  const rl = await checkPublicRateLimit(env, request, db.projectId, "subscribe", 10, 600);
+  if (!rl.allowed) {
+    return failSubscribe(
+      "rate_limited",
+      429,
+      { retry_after: rl.retryAfter },
+      { "retry-after": String(rl.retryAfter) },
+    );
   }
-  const signupOpen =
-    resolved.project.id === DEFAULT_PROJECT_ID
-      ? (await mailConfig(env)).publicSignup
-      : resolved.config.public_signup;
-  if (!signupOpen) return fail("signup_closed", 403);
 
-  const body = await readJson(request);
-  if (!body) return fail("invalid_body");
+  if (!(await isSignupOpen(env, resolved))) {
+    return failSubscribe("signup_closed", 403);
+  }
 
+  if (!parsed) {
+    return failSubscribe("invalid_body", 400);
+  }
+  const body = parsed.body;
+
+  // Validate platform early for logging
+  const platCheck = validatePlatformV1(resolved.config, body.platform);
+  if (!platCheck.ok) {
+    return failSubscribe("invalid_platform", 400);
+  }
+  const platform = platCheck.platform;
+  const version = str(body.version, LIMITS.version) || null;
+
+  // Validate email (reject CR/LF as well)
+  if (typeof body.email === "string" && /[\r\n]/.test(body.email)) {
+    return failSubscribe("invalid_email", 400, {}, {}, platform, version);
+  }
   const email = normalizeEmail(body.email);
-  if (!email) return fail("invalid_email");
+  if (!email) {
+    return failSubscribe("invalid_email", 400, {}, {}, platform, version);
+  }
+
+  // Validate install_id if provided
+  let installId: string | null = null;
+  if (body.install_id !== undefined && body.install_id !== null && body.install_id !== "") {
+    installId = validInstallId(body.install_id);
+    if (!installId) {
+      return failSubscribe("invalid_install_id", 400, {}, {}, platform, version);
+    }
+  }
+
+  const rawSource = str(body.source, 20).toLowerCase();
+  const consentSource = inferConsentSource(rawSource, platform, installId);
+  const storedSource = rawSource || platform || consentSource;
+  const observed = observedBuild(body.build_channel, version ?? "");
+  const signupBuild: BuildChannel = consentSource === "website" ? "website" : observed;
+
+  // Validate channel against project config
+  const chCheck = resolveChannelForSubscribe(resolved.config, body.channel, observed);
+  if (!chCheck.ok) {
+    return failSubscribe("invalid_channel", 400, {}, {}, platform, version);
+  }
+  const channel = chCheck.channel;
+
+  // Validate topics against project's enabled `topic` categories
+  const categories = await db.listCategories();
+  const enabledTopicIds = new Set(
+    categories.filter((c) => c.type === "topic" && c.enabled === 1).map((c) => c.id),
+  );
+  let optedOutTopics: string[] | null = null;
+  if (body.topics !== undefined && body.topics !== null) {
+    if (!Array.isArray(body.topics)) {
+      return failSubscribe("invalid_topics", 400, {}, {}, platform, version);
+    }
+    const chosen = new Set<string>();
+    for (const item of body.topics) {
+      if (typeof item !== "string" || !enabledTopicIds.has(item)) {
+        return failSubscribe("invalid_topics", 400, {}, {}, platform, version);
+      }
+      chosen.add(item);
+    }
+    optedOutTopics = [...enabledTopicIds].filter((id) => !chosen.has(id));
+  }
 
   const name = normalizeName(body.name);
-  const source = normalizeSource(body.source, str(body.platform, 20));
-  const version = str(body.version, LIMITS.version);
-  const observed = observedBuild(body.build_channel, version);
-  const signupBuild: BuildChannel = source === "website" ? "website" : observed;
-  const channel = normalizeChannel(body.channel, observed === "beta" ? "beta" : "stable");
-  const installId = validInstallId(body.install_id);
+  const instanceDefaults = await getInstanceDefaults(env);
+  const confirmRequired = resolveConfirmationForSource(
+    resolved.config,
+    instanceDefaults.confirmation,
+    consentSource,
+  );
+
+  // Honeypot: fake success without DB write or mail
+  if (typeof body.hp === "string" && body.hp.trim().length > 0) {
+    const fakeNext: "check_email" | "done" = confirmRequired ? "check_email" : "done";
+    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: fakeNext });
+    if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
+    return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+  }
+
+  // Turnstile enforcement when project mode is "always" and no token supplied
+  const turnstileToken = str(body.turnstile_token, 2048);
+  if (resolved.config.turnstile?.mode === "always" && !turnstileToken) {
+    const params = new URLSearchParams({ email, from: consentSource });
+    if (installId) params.set("install_id", installId);
+    if (typeof body.channel === "string" && body.channel.trim()) params.set("channel", channel);
+    if (name) params.set("name", name);
+    const challengeUrl = `${url.origin}${resolved.basePath}/subscribe?${params.toString()}`;
+    return failSubscribe("challenge_required", 403, { challenge_url: challengeUrl }, {}, platform, version);
+  }
+
+  // Global suppression check (anti-enumeration + rule 11.4.7)
+  if (await isSuppressed(env, email)) {
+    const silentNext: "check_email" | "done" = confirmRequired ? "check_email" : "done";
+    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: silentNext });
+    if (noJsForm) return respondNoJs({ ok: true, next: silentNext });
+    return json({ ok: true, next: silentNext }, 200, corsHeaders);
+  }
+
   const at = now();
-  const platform = platformFromSource(source);
-
   const existing = await db.subscriberByEmail(email);
-  if (existing) {
-    if (existing.status === "pending") {
-      await refreshPending(env, db, resolved, existing, name, at);
-    } else if (existing.status === "subscribed") {
-      await refreshSubscribed(env, db, resolved, existing, name, at);
-    } else if (existing.status === "unsubscribed") {
-      await restartSubscription(env, db, resolved, existing, name, at);
-    }
-    // bounced and complained are accepted silently and never mailed again.
+  let next: "check_email" | "done" = confirmRequired ? "check_email" : "done";
+  let subscriberId: string;
 
-    if (existing.status !== "bounced" && existing.status !== "complained" && platform) {
-      await db.touchPlatform(existing.id, platform, version || null, observed, at);
+  if (existing) {
+    subscriberId = existing.id;
+    if (confirmRequired) {
+      next = "check_email";
+      if (existing.status === "pending") {
+        await refreshPending(env, url, db, resolved, existing, name, at);
+      } else if (existing.status === "subscribed") {
+        await refreshSubscribed(env, url, db, resolved, existing, name, at);
+      } else if (existing.status === "unsubscribed") {
+        await restartSubscription(env, url, db, resolved, existing, name, at);
+      }
+      // bounced / complained: silent accept, no mail
+    } else {
+      // Single opt-in (11.5)
+      if (existing.status === "pending") {
+        await db.promotePendingToSubscribed(existing.id, name, consentSource, at);
+        next = "done";
+      } else if (existing.status === "subscribed") {
+        await db.refreshSubscribedSubscriber(existing.id, name, at);
+        next = "done";
+      } else if (existing.status === "unsubscribed" || existing.status === "complained") {
+        // Rule 11.4.7: previously unsubscribed/complained MUST re-confirm via email
+        await restartSubscription(env, url, db, resolved, existing, name, at);
+        next = "check_email";
+      } else {
+        // bounced: silent accept, no mail
+        next = "done";
+      }
+    }
+
+    if (existing.status !== "bounced" && existing.status !== "complained") {
+      if (optedOutTopics !== null) {
+        await db.setSubscriberOptedOutTopics(existing.id, optedOutTopics, at);
+      }
+      if (platform) {
+        await db.touchPlatform(existing.id, platform, version, observed, at);
+      }
     }
     if (installId) {
-      await db.linkInstall(installId, existing.id, platform, version || null, observed, at);
+      await db.linkInstall(installId, existing.id, platform, version, observed, at);
     }
-    return ok();
+  } else {
+    subscriberId = uuid();
+    if (confirmRequired) {
+      next = "check_email";
+      const confirmation = await issueConfirmation(env, resolved.project.id, subscriberId);
+      await db.createSubscriber({
+        id: subscriberId,
+        email,
+        name,
+        status: "pending",
+        channel,
+        signupBuildChannel: signupBuild,
+        source: storedSource,
+        signupVersion: version,
+        confirmHash: confirmation.hash,
+        confirmExpiresAt: confirmation.expiresAt,
+        consentMethod: "double_opt_in",
+        consentSource,
+        consentAt: null,
+        at,
+      });
+      await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
+    } else {
+      next = "done";
+      await db.createSubscriber({
+        id: subscriberId,
+        email,
+        name,
+        status: "subscribed",
+        channel,
+        signupBuildChannel: signupBuild,
+        source: storedSource,
+        signupVersion: version,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        confirmedAt: at,
+        consentMethod: "single_opt_in",
+        consentSource,
+        consentAt: at,
+        at,
+      });
+    }
+
+    if (optedOutTopics !== null) {
+      await db.setSubscriberOptedOutTopics(subscriberId, optedOutTopics, at);
+    }
+    if (platform) {
+      await db.touchPlatform(subscriberId, platform, version, observed, at);
+    }
+    if (installId) {
+      await db.linkInstall(installId, subscriberId, platform, version, observed, at);
+    }
   }
 
-  const id = uuid();
-  const confirmation = await issueConfirmation(id);
-  await db.createSubscriber({
-    id,
-    email,
-    name,
-    channel,
-    signupBuildChannel: signupBuild,
-    source,
-    signupVersion: version || null,
-    confirmHash: confirmation.hash,
-    confirmExpiresAt: confirmation.expiresAt,
-    at,
-  });
-
-  if (platform) {
-    await db.touchPlatform(id, platform, version || null, observed, at);
-  }
-  if (installId) {
-    await db.linkInstall(installId, id, platform, version || null, observed, at);
-  }
-  await deliverConfirmation(env, resolved, email, confirmation.token, id);
-  return ok();
+  await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: next });
+  if (noJsForm) return respondNoJs({ ok: true, next });
+  return json({ ok: true, next }, 200, corsHeaders);
 }
 
 async function refreshPending(
   env: Env,
+  url: URL,
   db: ProjectScope,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
@@ -329,13 +1009,14 @@ async function refreshPending(
     return;
   }
 
-  const confirmation = await issueConfirmation(subscriber.id);
+  const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
   await db.updatePendingConfirmation(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
-  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token, subscriber.id);
+  await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 
 async function refreshSubscribed(
   env: Env,
+  url: URL,
   db: ProjectScope,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
@@ -345,40 +1026,194 @@ async function refreshSubscribed(
   const lastSeen = subscriber.last_seen_at ? Date.parse(subscriber.last_seen_at) : Number.NaN;
   const maySend = !Number.isFinite(lastSeen) || Date.now() - lastSeen >= ALREADY_SUBSCRIBED_WINDOW_MS;
   await db.refreshSubscribedSubscriber(subscriber.id, name, at);
-  if (maySend) await deliverAlreadySubscribed(env, resolved, subscriber);
+  if (maySend) await deliverAlreadySubscribed(env, url, resolved, subscriber);
 }
 
 async function restartSubscription(
   env: Env,
+  url: URL,
   db: ProjectScope,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
   name: string | null,
   at: string,
 ): Promise<void> {
-  const confirmation = await issueConfirmation(subscriber.id);
+  const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
   await db.restartSubscriber(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
-  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token, subscriber.id);
+  await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 
-async function recordEvent(request: Request, env: Env, db: ProjectScope): Promise<Response> {
-  if (!(await allow(env, request, `${db.projectId}:events`, 120, 600))) {
-    return fail("too_many_requests", 429);
+// ---------------------------------------------------------------------------
+// POST /{p}/v1/events
+// ---------------------------------------------------------------------------
+
+async function recordEventV1(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rl = await checkPublicRateLimit(env, request, db.projectId, "events", 120, 600);
+  if (!rl.allowed) {
+    await db.recordPublicRequest({ endpoint: "events", result: "rate_limited" });
+    return rateLimitedResponse(rl.retryAfter, corsHeaders);
   }
-  const body = await readJson(request);
-  if (!body) return fail("invalid_body");
+
+  const parsed = await parsePublicBody(request);
+  if (!parsed) {
+    await db.recordPublicRequest({ endpoint: "events", result: "invalid_body" });
+    return json({ ok: false, error: "invalid_body" }, 400, corsHeaders);
+  }
+  const body = parsed.body;
+
+  const installId = validInstallId(body.install_id);
+  if (!installId) {
+    await db.recordPublicRequest({ endpoint: "events", result: "invalid_install_id" });
+    return json({ ok: false, error: "invalid_install_id" }, 400, corsHeaders);
+  }
+
+  const wireEvent = str(body.event, 40);
+  const dbEvent = EVENT_WIRE_TO_DB[wireEvent];
+  if (!dbEvent) {
+    await db.recordPublicRequest({ endpoint: "events", result: "invalid_event" });
+    return json({ ok: false, error: "invalid_event" }, 400, corsHeaders);
+  }
+
+  const platCheck = validatePlatformV1(resolved.config, body.platform);
+  if (!platCheck.ok) {
+    await db.recordPublicRequest({ endpoint: "events", result: "invalid_platform" });
+    return json({ ok: false, error: "invalid_platform" }, 400, corsHeaders);
+  }
+  const platform = platCheck.platform;
+  const version = str(body.version, LIMITS.version) || null;
+  const occurredRaw = str(body.occurred_at, 40);
+  const occurredAt =
+    occurredRaw && Number.isFinite(Date.parse(occurredRaw)) ? new Date(occurredRaw).toISOString() : now();
+
+  await db.recordInstallEvent({
+    installId,
+    event: dbEvent,
+    platform,
+    version,
+    buildChannel: optionalObservedBuild(body.build_channel, version ?? ""),
+    at: occurredAt,
+  });
+
+  await db.recordPublicRequest({ endpoint: "events", platform, version, result: "ok" });
+  return json({ ok: true }, 200, corsHeaders);
+}
+
+// ---------------------------------------------------------------------------
+// POST /{p}/v1/status
+// ---------------------------------------------------------------------------
+
+async function statusV1(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rl = await checkPublicRateLimit(env, request, db.projectId, "status", 120, 600);
+  if (!rl.allowed) {
+    await db.recordPublicRequest({ endpoint: "status", result: "rate_limited" });
+    return rateLimitedResponse(rl.retryAfter, corsHeaders);
+  }
+
+  const parsed = await parsePublicBody(request);
+  if (!parsed) {
+    await db.recordPublicRequest({ endpoint: "status", result: "invalid_body" });
+    return json({ ok: false, error: "invalid_body" }, 400, corsHeaders);
+  }
+  const body = parsed.body;
+
+  const installId = validInstallId(body.install_id);
+  if (!installId) {
+    await db.recordPublicRequest({ endpoint: "status", result: "invalid_install_id" });
+    return json({ ok: false, error: "invalid_install_id" }, 400, corsHeaders);
+  }
+
+  const platCheck = validatePlatformV1(resolved.config, body.platform);
+  const platform = platCheck.ok ? platCheck.platform : null;
+  const version = str(body.version, LIMITS.version) || null;
+  const buildChannel = optionalObservedBuild(body.build_channel, version ?? "");
+
+  const [subscriberId, categories] = await Promise.all([
+    db.findInstallSubscriber(installId),
+    db.listCategories(),
+  ]);
+
+  let state: "not_asked" | "pending" | "subscribed" | "unsubscribed" = "not_asked";
+  let channel: string | null = null;
+
+  if (subscriberId) {
+    const subscriber = await db.subscriberById(subscriberId);
+    if (subscriber) {
+      const at = now();
+      if (platform) {
+        await db.touchSeenPlatform(subscriber.id, platform, version, buildChannel, at);
+      }
+      await db.touchSubscriberLastSeen(subscriber.id, at);
+
+      // SPEC §2.4: bounced and complained map to "unsubscribed" so internal states are never leaked.
+      if (subscriber.status === "pending") state = "pending";
+      else if (subscriber.status === "subscribed") state = "subscribed";
+      else state = "unsubscribed";
+      channel = subscriber.channel;
+    }
+  }
+
+  await db.recordPublicRequest({ endpoint: "status", platform, version, result: state });
+  return json(
+    {
+      ok: true,
+      state,
+      channel,
+      prompt_policy: formatPromptPolicyForApi(resolved.config),
+      channels: formatChannelsForApi(resolved.config),
+      topics: formatTopicsForApi(categories),
+    },
+    200,
+    corsHeaders,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Legacy /api/newsletter/* routes (default project compatibility)
+// ---------------------------------------------------------------------------
+
+async function subscribeLegacy(
+  request: Request,
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  const rl = await checkPublicRateLimit(env, request, db.projectId, "subscribe", 10, 600);
+  if (!rl.allowed) return rateLimitedResponse(rl.retryAfter, {}, "too_many_requests");
+  return subscribeV1(request, env, url, db, resolved, {});
+}
+
+async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): Promise<Response> {
+  const rl = await checkPublicRateLimit(env, request, db.projectId, "events", 120, 600);
+  if (!rl.allowed) return rateLimitedResponse(rl.retryAfter, {}, "too_many_requests");
+  const parsed = await parsePublicBody(request);
+  if (!parsed) return fail("invalid_body");
+  const body = parsed.body;
 
   const installId = validInstallId(body.install_id);
   if (!installId) return fail("invalid_install_id");
 
-  const event = str(body.event, 30) as InstallEvent;
-  if (!INSTALL_EVENTS.includes(event)) return fail("invalid_event");
+  const dbEvent = EVENT_WIRE_TO_DB[str(body.event, 40)];
+  if (!dbEvent) return fail("invalid_event");
 
   const version = str(body.version, LIMITS.version);
+  const p = str(body.platform, 20).toLowerCase();
   await db.recordInstallEvent({
     installId,
-    event,
-    platform: normalizePlatform(body.platform),
+    event: dbEvent,
+    platform: PLATFORM_RE.test(p) ? p : null,
     version: version || null,
     buildChannel: optionalObservedBuild(body.build_channel, version),
     at: now(),
@@ -386,8 +1221,9 @@ async function recordEvent(request: Request, env: Env, db: ProjectScope): Promis
   return ok();
 }
 
-async function status(request: Request, db: ProjectScope): Promise<Response> {
-  const body = (await readJson(request)) ?? {};
+async function statusLegacy(request: Request, db: ProjectScope): Promise<Response> {
+  const parsed = await parsePublicBody(request);
+  const body = parsed?.body ?? {};
   const installId = validInstallId(body.install_id);
   if (!installId) return ok({ state: "not_asked" });
 
@@ -398,15 +1234,48 @@ async function status(request: Request, db: ProjectScope): Promise<Response> {
   if (!subscriber) return ok({ state: "not_asked" });
 
   const at = now();
-  const platform = normalizePlatform(body.platform);
+  const p = str(body.platform, 20).toLowerCase();
   const version = str(body.version, LIMITS.version);
   const buildChannel = optionalObservedBuild(body.build_channel, version);
-  if (platform) {
-    await db.touchSeenPlatform(subscriber.id, platform, version || null, buildChannel, at);
+  if (PLATFORM_RE.test(p)) {
+    await db.touchSeenPlatform(subscriber.id, p, version || null, buildChannel, at);
   }
   await db.touchSubscriberLastSeen(subscriber.id, at);
 
   return ok({ state: subscriber.status, channel: subscriber.channel });
+}
+
+// ---------------------------------------------------------------------------
+// Public Pages: /subscribe, /subscribe/confirm, /unsubscribe, /manage
+// ---------------------------------------------------------------------------
+
+async function subscribeGet(
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  const [ctx, categories, signupOpen] = await Promise.all([
+    loadPageContext(env, url, db, resolved),
+    db.listCategories(),
+    isSignupOpen(env, resolved),
+  ]);
+  const topics = categories.filter((c) => c.type === "topic" && c.enabled === 1);
+  return pageResponse(
+    subscribePage({
+      ctx,
+      publicSignup: signupOpen,
+      channels: resolved.config.channels,
+      topics,
+      prefill: {
+        email: str(url.searchParams.get("email"), LIMITS.email),
+        name: str(url.searchParams.get("name"), LIMITS.name),
+        channel: str(url.searchParams.get("channel"), 64),
+        installId: str(url.searchParams.get("install_id"), 64),
+        source: str(url.searchParams.get("from"), 20) || "hosted_page",
+      },
+    }),
+  );
 }
 
 function timingSafeEqual(left: string, right: string): boolean {
@@ -429,8 +1298,12 @@ interface ConfirmationLookup {
   hashMatches: boolean;
 }
 
-async function lookupConfirmation(db: ProjectScope, token: string): Promise<ConfirmationLookup | null> {
-  const parsed = splitConfirmToken(token);
+async function lookupConfirmation(
+  env: Env,
+  db: ProjectScope,
+  token: string,
+): Promise<ConfirmationLookup | null> {
+  const parsed = await parseConfirmToken(env, db.projectId, token);
   if (!parsed) return null;
   const subscriber = await db.subscriberById(parsed.id);
   if (!subscriber) return null;
@@ -439,20 +1312,25 @@ async function lookupConfirmation(db: ProjectScope, token: string): Promise<Conf
   return { subscriber, hash, hashMatches };
 }
 
-async function confirmGet(env: Env, db: ProjectScope, url: URL): Promise<Response> {
-  const origin = siteOrigin(env);
+async function confirmGet(
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  const ctx = await loadPageContext(env, url, db, resolved);
   const token = formValue(null, url, "t");
-  const lookup = await lookupConfirmation(db, token);
+  const lookup = await lookupConfirmation(env, db, token);
   if (
     lookup?.hashMatches &&
     lookup.subscriber.status === "pending" &&
     !confirmExpired(lookup.subscriber)
   ) {
-    return pageResponse(confirmPage({ origin, token }));
+    return pageResponse(confirmPage({ ctx, token }));
   }
 
   const expired = Boolean(lookup && lookup.hashMatches && confirmExpired(lookup.subscriber));
-  return pageResponse(resendPage({ origin, token, state: expired ? "expired" : "invalid" }), 400);
+  return pageResponse(resendPage({ ctx, token, state: expired ? "expired" : "invalid" }), 400);
 }
 
 async function confirmPost(
@@ -462,17 +1340,18 @@ async function confirmPost(
   url: URL,
   resolved: ResolvedProject,
 ): Promise<Response> {
-  const origin = siteOrigin(env);
-  const body = await readJson(request);
+  const ctx = await loadPageContext(env, url, db, resolved);
+  const parsed = await parsePublicBody(request);
+  const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const wantsResend = formValue(body, url, "resend") === "1";
-  const lookup = await lookupConfirmation(db, token);
+  const lookup = await lookupConfirmation(env, db, token);
 
   if (wantsResend) {
     if (!lookup?.hashMatches || lookup.subscriber.status !== "pending") {
-      return pageResponse(resendPage({ origin, token, state: "invalid" }), 400);
+      return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
     }
-    const confirmation = await issueConfirmation(lookup.subscriber.id);
+    const confirmation = await issueConfirmation(env, resolved.project.id, lookup.subscriber.id);
     await db.updatePendingConfirmation(
       lookup.subscriber.id,
       null,
@@ -481,31 +1360,41 @@ async function confirmPost(
       now(),
       true,
     );
-    await deliverConfirmation(env, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
-    return pageResponse(resendPage({ origin, token, state: "sent" }));
+    await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
+    return pageResponse(resendPage({ ctx, token, state: "sent" }));
   }
 
   if (!lookup?.hashMatches) {
-    return pageResponse(resendPage({ origin, token, state: "invalid" }), 400);
+    return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
   }
 
   if (lookup.subscriber.status === "subscribed") {
-    const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(env, lookup.subscriber.id, "manage")}`;
-    return pageResponse(confirmResultPage({ origin, kind: "already", manageHref: manageUrl }));
+    const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
+      env,
+      lookup.subscriber.id,
+      "manage",
+      resolved.project.id,
+    )}`;
+    return pageResponse(confirmResultPage({ ctx, kind: "already", manageHref: manageUrl }));
   }
 
   if (lookup.subscriber.status !== "pending") {
-    return pageResponse(resendPage({ origin, token, state: "invalid" }), 400);
+    return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
   }
 
   if (confirmExpired(lookup.subscriber)) {
-    return pageResponse(resendPage({ origin, token, state: "expired" }), 400);
+    return pageResponse(resendPage({ ctx, token, state: "expired" }), 400);
   }
 
   await db.confirmSubscriber(lookup.subscriber.id, now());
 
-  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(env, lookup.subscriber.id, "manage")}`;
-  return pageResponse(confirmResultPage({ origin, kind: "success", manageHref: manageUrl }));
+  const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
+    env,
+    lookup.subscriber.id,
+    "manage",
+    resolved.project.id,
+  )}`;
+  return pageResponse(confirmResultPage({ ctx, kind: "success", manageHref: manageUrl }));
 }
 
 async function subscriberForLink(
@@ -514,27 +1403,34 @@ async function subscriberForLink(
   token: string,
   purpose: "unsubscribe" | "manage",
 ): Promise<SubscriberRow | null> {
-  const subscriberId = await parseLinkToken(env, token, purpose);
+  const subscriberId = await parseLinkToken(env, token, purpose, db.projectId);
   if (!subscriberId) return null;
   return db.subscriberById(subscriberId);
 }
 
-async function unsubscribeGet(env: Env, db: ProjectScope, url: URL): Promise<Response> {
-  const origin = siteOrigin(env);
+async function unsubscribeGet(
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+  resolved: ResolvedProject,
+  actionPath: string,
+): Promise<Response> {
+  const ctx = await loadPageContext(env, url, db, resolved);
   const token = formValue(null, url, "t");
   const subscriber = await subscriberForLink(env, db, token, "unsubscribe");
   if (!subscriber) {
     return pageResponse(
       simplePage({
-        origin,
+        origin: ctx.origin,
+        brand: ctx.brand,
         title: "Unsubscribe link not valid",
         heading: "That link is not valid",
-        body: "Open the unsubscribe link from a recent Bydel email and try again.",
+        body: `Open the unsubscribe link from a recent ${ctx.brand.wordmark} email and try again.`,
       }),
       400,
     );
   }
-  return pageResponse(unsubscribePage({ origin, token }));
+  return pageResponse(unsubscribePage({ ctx, token, actionPath }));
 }
 
 async function unsubscribePost(
@@ -542,43 +1438,69 @@ async function unsubscribePost(
   env: Env,
   db: ProjectScope,
   url: URL,
+  resolved: ResolvedProject,
 ): Promise<Response> {
-  const origin = siteOrigin(env);
-  const body = await readJson(request);
+  const ctx = await loadPageContext(env, url, db, resolved);
+  const parsed = await parsePublicBody(request);
+  const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const subscriber = await subscriberForLink(env, db, token, "unsubscribe");
   if (!subscriber) {
     return pageResponse(
       simplePage({
-        origin,
+        origin: ctx.origin,
+        brand: ctx.brand,
         title: "Unsubscribe link not valid",
         heading: "That link is not valid",
-        body: "Open the unsubscribe link from a recent Bydel email and try again.",
+        body: `Open the unsubscribe link from a recent ${ctx.brand.wordmark} email and try again.`,
       }),
       400,
     );
   }
   await db.unsubscribeSubscriber(subscriber.id, now());
-  return pageResponse(unsubscribedPage({ origin }));
+  return pageResponse(unsubscribedPage({ ctx }));
 }
 
-async function manageGet(env: Env, db: ProjectScope, url: URL): Promise<Response> {
-  const origin = siteOrigin(env);
+async function manageGet(
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+  resolved: ResolvedProject,
+  actionPath: string,
+): Promise<Response> {
+  const ctx = await loadPageContext(env, url, db, resolved);
   const token = formValue(null, url, "t");
   const subscriber = await subscriberForLink(env, db, token, "manage");
   if (!subscriber) {
     return pageResponse(
       simplePage({
-        origin,
+        origin: ctx.origin,
+        brand: ctx.brand,
         title: "Preferences link not valid",
         heading: "That link is not valid",
-        body: "Open the preferences link from a recent Bydel email and try again.",
+        body: `Open the preferences link from a recent ${ctx.brand.wordmark} email and try again.`,
       }),
       400,
     );
   }
+  const [categories, optedOut] = await Promise.all([
+    db.listCategories(),
+    db.listSubscriberOptedOutTopics(subscriber.id),
+  ]);
+  const topics = categories.filter((c) => c.type === "topic" && c.enabled === 1);
+  const importantCategories = categories.filter((c) => c.type === "important" && c.enabled === 1);
   return pageResponse(
-    managePage({ origin, token, name: subscriber.name ?? "", channel: subscriber.channel }),
+    managePage({
+      ctx,
+      token,
+      actionPath,
+      name: subscriber.name ?? "",
+      channel: subscriber.channel,
+      channels: resolved.config.channels,
+      topics,
+      importantCategories,
+      optedOutTopics: new Set(optedOut),
+    }),
   );
 }
 
@@ -587,18 +1509,22 @@ async function managePost(
   env: Env,
   db: ProjectScope,
   url: URL,
+  resolved: ResolvedProject,
+  actionPath: string,
 ): Promise<Response> {
-  const origin = siteOrigin(env);
-  const body = await readJson(request);
+  const ctx = await loadPageContext(env, url, db, resolved);
+  const parsed = await parsePublicBody(request);
+  const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const subscriber = await subscriberForLink(env, db, token, "manage");
   if (!subscriber) {
     return pageResponse(
       simplePage({
-        origin,
+        origin: ctx.origin,
+        brand: ctx.brand,
         title: "Preferences link not valid",
         heading: "That link is not valid",
-        body: "Open the preferences link from a recent Bydel email and try again.",
+        body: `Open the preferences link from a recent ${ctx.brand.wordmark} email and try again.`,
       }),
       400,
     );
@@ -606,11 +1532,33 @@ async function managePost(
 
   if (str(body?.action, 20) === "unsubscribe") {
     await db.unsubscribeSubscriber(subscriber.id, now());
-    return pageResponse(unsubscribedPage({ origin }));
+    return pageResponse(unsubscribedPage({ ctx }));
   }
 
+  const at = now();
   const name = normalizeName(body?.name);
-  const channel: Channel = normalizeChannel(body?.channel);
-  await db.updateSubscriberPreferences(subscriber.id, name, channel, now());
-  return pageResponse(manageSavedPage({ origin, token, name: name ?? "", channel }));
+  const validChannelIds = new Set(resolved.config.channels.map((c) => c.id));
+  const requestedChannel = str(body?.channel, 64).toLowerCase();
+  const channel = validChannelIds.has(requestedChannel) ? requestedChannel : subscriber.channel;
+
+  await db.updateSubscriberPreferences(subscriber.id, name, channel, at);
+
+  if (body && Array.isArray(body.topics)) {
+    const categories = await db.listCategories();
+    const enabledTopicIds = categories.filter((c) => c.type === "topic" && c.enabled === 1).map((c) => c.id);
+    const chosen = new Set(body.topics.filter((x): x is string => typeof x === "string"));
+    const optedOut = enabledTopicIds.filter((id) => !chosen.has(id));
+    await db.setSubscriberOptedOutTopics(subscriber.id, optedOut, at);
+  }
+
+  const channelLabel = resolved.config.channels.find((c) => c.id === channel)?.label ?? "";
+  return pageResponse(
+    manageSavedPage({
+      ctx,
+      token,
+      managePath: actionPath,
+      name: name ?? "",
+      channelLabel,
+    }),
+  );
 }

@@ -714,6 +714,76 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeA.isTopicOptedOut(fixture.sharedSubscriberId, fixture.sharedCategoryId)).toBe(true);
     expect(await scopeB.isTopicOptedOut(fixture.sharedSubscriberId, fixture.sharedCategoryId)).toBe(false);
   },
+
+  async promotePendingToSubscribed(ctx) {
+    const { id } = await seedPendingShared(ctx);
+    await ctx.scopeA.promotePendingToSubscribed(id, "Promoted A", "api", T2);
+    expect((await ctx.scopeA.subscriberById(id))?.status).toBe("subscribed");
+    expect((await ctx.scopeA.subscriberById(id))?.name).toBe("Promoted A");
+    expect((await ctx.scopeB.subscriberById(id))?.status).toBe("pending");
+  },
+
+  async listSubscriberOptedOutTopics({ fixture, scopeA, scopeB }) {
+    await scopeA.setSubscriberOptedOutTopics(fixture.sharedSubscriberId, [fixture.sharedCategoryId], T1);
+    expect(await scopeA.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([fixture.sharedCategoryId]);
+    expect(await scopeB.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([]);
+  },
+
+  async setSubscriberOptedOutTopics({ fixture, scopeA, scopeB }) {
+    await scopeA.setSubscriberOptedOutTopics(fixture.sharedSubscriberId, [fixture.sharedCategoryId], T1);
+    expect(await scopeA.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([fixture.sharedCategoryId]);
+    expect(await scopeB.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([]);
+    await scopeA.setSubscriberOptedOutTopics(fixture.sharedSubscriberId, [], T2);
+    expect(await scopeA.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([]);
+  },
+
+  async listPageTexts({ scopeA, scopeB }) {
+    await scopeA.setPageText("subscribe", "heading", "A Heading");
+    await scopeB.setPageText("subscribe", "heading", "B Heading");
+    expect((await scopeA.listPageTexts()).map((r) => r.value)).toEqual(["A Heading"]);
+    expect((await scopeB.listPageTexts()).map((r) => r.value)).toEqual(["B Heading"]);
+  },
+
+  async setPageText({ scopeA, scopeB }) {
+    await scopeA.setPageText("subscribe", "heading", "A Heading");
+    expect((await scopeA.listPageTexts()).map((r) => r.value)).toContain("A Heading");
+    expect((await scopeB.listPageTexts()).map((r) => r.value)).not.toContain("A Heading");
+    await scopeA.setPageText("subscribe", "heading", "A Updated");
+    expect((await scopeA.listPageTexts()).filter((r) => r.key === "heading").map((r) => r.value)).toEqual(["A Updated"]);
+    expect(await scopeB.listPageTexts()).toEqual([]);
+  },
+
+  async recordBlockedOrigin({ scopeA, scopeB }) {
+    await scopeA.recordBlockedOrigin("https://evil.example.com", T1);
+    await scopeA.recordBlockedOrigin("https://evil.example.com", T1);
+    const aRows = await scopeA.listBlockedOrigins();
+    expect(aRows).toHaveLength(1);
+    expect(aRows[0]?.count).toBe(2);
+    expect(await scopeB.listBlockedOrigins()).toEqual([]);
+  },
+
+  async listBlockedOrigins({ fixture, scopeA, scopeB }) {
+    await scopeA.recordBlockedOrigin("https://evil.example.com", T1);
+    await scopeB.recordBlockedOrigin("https://evil.example.com", T1);
+    const aRows = await scopeA.listBlockedOrigins();
+    const bRows = await scopeB.listBlockedOrigins();
+    expect(aRows.map((r) => r.project_id)).toEqual([fixture.projectA]);
+    expect(bRows.map((r) => r.project_id)).toEqual([fixture.projectB]);
+  },
+
+  async recordPublicRequest({ scopeA, scopeB }) {
+    await scopeA.recordPublicRequest({ endpoint: "subscribe", result: "ok", at: T1 });
+    const aRows = await scopeA.listPublicRequests();
+    expect(aRows.map((r) => r.endpoint)).toEqual(["subscribe"]);
+    expect(await scopeB.listPublicRequests()).toEqual([]);
+  },
+
+  async listPublicRequests({ scopeA, scopeB }) {
+    await scopeA.recordPublicRequest({ endpoint: "subscribe", result: "ok", at: T1 });
+    await scopeB.recordPublicRequest({ endpoint: "events", result: "ok", at: T1 });
+    expect((await scopeA.listPublicRequests()).map((r) => r.endpoint)).toEqual(["subscribe"]);
+    expect((await scopeB.listPublicRequests()).map((r) => r.endpoint)).toEqual(["events"]);
+  },
 };
 
 describe("H13 clash suite: scope() data layer", () => {
@@ -771,7 +841,7 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
     "GET & POST /subscribe/confirm rejects project A token under project B and legacy paths without touching A",
     async (ctx) => {
       const { id } = await seedPendingShared(ctx);
-      const tokenA = newConfirmToken(id, "nonce-alpha-1234567890abcdef");
+      const tokenA = await newConfirmToken(env, "alpha", id, "nonce-alpha-1234567890abcdef");
       const getCross = await ctx.fetchB(`/subscribe/confirm?t=${encodeURIComponent(tokenA)}`);
       const postCross = await ctx.fetchB("/subscribe/confirm", formPost({ t: tokenA }));
       const resendCross = await ctx.fetchB("/subscribe/confirm", formPost({ t: tokenA, resend: "1" }));
@@ -787,7 +857,7 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
     },
     async (ctx) => {
       const id = "55555555-5555-4555-8555-555555555555";
-      const tokenA = newConfirmToken(id, "nonce-alpha-1234567890abcdef");
+      const tokenA = await newConfirmToken(env, "alpha", id, "nonce-alpha-1234567890abcdef");
       const beforeA = await ctx.scopeA.subscriberById(id);
       const beforeB = await ctx.scopeB.subscriberById(id);
       const okA = await ctx.fetchA("/subscribe/confirm", formPost({ t: tokenA }));
@@ -830,18 +900,21 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
         confirmExpiresAt: null,
         at: T1,
       });
-      const onlyAToken = await linkToken(env, SUB_ONLY_A, "unsubscribe");
-      const sharedToken = await linkToken(env, ctx.fixture.sharedSubscriberId, "unsubscribe");
+      const onlyAToken = await linkToken(env, SUB_ONLY_A, "unsubscribe", ctx.fixture.projectA);
+      const sharedToken = await linkToken(env, ctx.fixture.sharedSubscriberId, "unsubscribe", ctx.fixture.projectA);
 
       const getOnlyAOnB = await ctx.fetchB(`/subscribe/unsubscribe?t=${encodeURIComponent(onlyAToken)}`);
       const postOnlyAOnB = await ctx.fetchB("/subscribe/unsubscribe", formPost({ t: onlyAToken }));
       const postOnlyAOnLegacy = await ctx.fetchDefault("/subscribe/unsubscribe", formPost({ t: onlyAToken }));
       const postSharedOnB = await ctx.fetchB("/subscribe/unsubscribe", formPost({ t: sharedToken }));
+      const sharedTokenB = await linkToken(env, ctx.fixture.sharedSubscriberId, "unsubscribe", ctx.fixture.projectB);
+      const postSharedBOnB = await ctx.fetchB("/subscribe/unsubscribe", formPost({ t: sharedTokenB }));
       return {
         getOnlyAOnB: getOnlyAOnB.status,
         postOnlyAOnB: postOnlyAOnB.status,
         postOnlyAOnLegacy: postOnlyAOnLegacy.status,
         postSharedOnB: postSharedOnB.status,
+        postSharedBOnB: postSharedBOnB.status,
       };
     },
     async (ctx) => ({
@@ -854,7 +927,8 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
       expect(res.getOnlyAOnB).toBe(400);
       expect(res.postOnlyAOnB).toBe(400);
       expect(res.postOnlyAOnLegacy).toBe(400);
-      expect(res.postSharedOnB).toBe(200);
+      expect(res.postSharedOnB).toBe(400);
+      expect(res.postSharedBOnB).toBe(200);
       expect(db.onlyA?.status).toBe("subscribed");
       expect(db.sharedA?.status).toBe("subscribed");
       expect(db.sharedB?.status).toBe("unsubscribed");
@@ -879,20 +953,22 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
         confirmExpiresAt: null,
         at: T1,
       });
-      const onlyAToken = await linkToken(env, SUB_ONLY_A, "manage");
-      const sharedToken = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage");
+      const onlyAToken = await linkToken(env, SUB_ONLY_A, "manage", ctx.fixture.projectA);
+      const sharedToken = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage", ctx.fixture.projectA);
 
       const getOnlyAOnB = await ctx.fetchB(`/subscribe/manage?t=${encodeURIComponent(onlyAToken)}`);
       const postOnlyAOnB = await ctx.fetchB("/subscribe/manage", formPost({ t: onlyAToken, name: "Hijack" }));
       const getA = await ctx.fetchA(`/subscribe/manage?t=${encodeURIComponent(sharedToken)}`);
-      const getB = await ctx.fetchB(`/subscribe/manage?t=${encodeURIComponent(sharedToken)}`);
+      const sharedTokenB = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage", ctx.fixture.projectB);
+      const getB = await ctx.fetchB(`/subscribe/manage?t=${encodeURIComponent(sharedTokenB)}`);
       const postA = await ctx.fetchA(
         "/subscribe/manage",
         formPost({ t: sharedToken, name: "Alpha Managed", channel: "beta" }),
       );
+      const sharedTokenDefault = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage", "default");
       const postLegacy = await ctx.fetchDefault(
         "/subscribe/manage",
-        formPost({ t: sharedToken, name: "Default Managed", channel: "stable" }),
+        formPost({ t: sharedTokenDefault, name: "Default Managed", channel: "stable" }),
       );
       return {
         getOnlyAOnB: getOnlyAOnB.status,
@@ -968,14 +1044,14 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
       subDefault: await ctx.scopeDefault.subscriberById(ctx.fixture.sharedSubscriberId),
     }),
     (res, db) => {
-      expect(res.crossB).toEqual({ ok: true, state: "not_asked" });
+      expect(res.crossB).toMatchObject({ ok: true, state: "not_asked", channel: null });
       expect(res.aSeenAfterCrossB).toBeNull();
-      expect(res.statusA).toEqual({ ok: true, state: "subscribed", channel: "stable" });
+      expect(res.statusA).toMatchObject({ ok: true, state: "subscribed", channel: "stable" });
       expect(res.bSeenAfterA).toBeNull();
       expect(res.defSeenAfterA).toBeNull();
-      expect(res.statusB).toEqual({ ok: true, state: "subscribed", channel: "beta" });
+      expect(res.statusB).toMatchObject({ ok: true, state: "subscribed", channel: "beta" });
       expect(res.defSeenAfterB).toBeNull();
-      expect(res.statusLegacy).toEqual({ ok: true, state: "subscribed", channel: "stable" });
+      expect(res.statusLegacy).toMatchObject({ ok: true, state: "subscribed", channel: "stable" });
       expect(db.subA?.last_seen_at).not.toBeNull();
       expect(db.subB?.last_seen_at).not.toBeNull();
       expect(db.subDefault?.last_seen_at).not.toBeNull();
@@ -1556,7 +1632,7 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
   clashCase(
     "rule 5.4: project slugs in request bodies are ignored on public and admin endpoints",
     async (ctx) => {
-      const token = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage");
+      const token = await linkToken(env, ctx.fixture.sharedSubscriberId, "manage", ctx.fixture.projectA);
       const subRes = await ctx.fetchA(
         "/v1/subscribe",
         jsonPost({
@@ -1622,7 +1698,7 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
     (res, db) => {
       expect(res.sub).toBe(200);
       expect(res.evt).toBe(200);
-      expect(res.statusBody).toEqual({ ok: true, state: "subscribed", channel: "stable" });
+      expect(res.statusBody).toMatchObject({ ok: true, state: "subscribed", channel: "stable" });
       expect(res.manage).toBe(200);
       expect(res.adminCamp).toBe(201);
       expect(db.aBodySub).not.toBeNull();
