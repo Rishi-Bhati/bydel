@@ -1,4 +1,4 @@
-import type { Channel } from "./db";
+import type { Channel } from "./data";
 import { esc } from "./http";
 
 export interface LayoutOptions {

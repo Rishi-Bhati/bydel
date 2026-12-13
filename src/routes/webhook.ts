@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { now } from "../env";
 import { fail, ok } from "../http";
-import { one, run } from "../db";
+import { applyGlobalBounceOrComplaint, recordDeliveryEvent } from "../data";
 
 /** Svix signs `id.timestamp.body` and sends `v1,<base64>`; the secret is `whsec_<base64>`. */
 async function verifySvix(env: Env, request: Request, rawBody: string): Promise<boolean> {
@@ -33,6 +33,25 @@ interface ResendEvent {
   data?: { email_id?: string; to?: string[] | string };
 }
 
+function mapResendEventType(
+  raw: string,
+): "sent" | "delivered" | "failed" | "bounced" | "complained" | "deferred" {
+  switch (raw) {
+    case "email.delivered":
+      return "delivered";
+    case "email.bounced":
+      return "bounced";
+    case "email.complained":
+      return "complained";
+    case "email.delivery_delayed":
+      return "deferred";
+    case "email.failed":
+      return "failed";
+    default:
+      return "sent";
+  }
+}
+
 export async function handleWebhook(request: Request, env: Env): Promise<Response> {
   if (request.method.toUpperCase() !== "POST") return fail("method_not_allowed", 405);
   const raw = await request.text();
@@ -51,19 +70,16 @@ export async function handleWebhook(request: Request, env: Env): Promise<Respons
   const recipients = event.data?.to;
   const to = Array.isArray(recipients) ? recipients[0] : recipients;
 
-  await run(env.DB, "INSERT INTO mail_events (provider_id, event, created_at) VALUES (?,?,?)", providerId, type, now());
+  await recordDeliveryEvent(env, {
+    connectionId: "resend",
+    messageId: null,
+    type: mapResendEventType(type),
+    detail: JSON.stringify({ provider_id: providerId, raw_type: type }),
+    createdAt: now(),
+  });
 
   if (to && (type === "email.bounced" || type === "email.complained")) {
-    const email = String(to).toLowerCase();
-    const sub = await one<{ id: string }>(
-      env.DB,
-      "SELECT id FROM subscribers WHERE email = ? AND status != 'unsubscribed'",
-      email,
-    );
-    if (sub) {
-      const status = type === "email.complained" ? "complained" : "bounced";
-      await run(env.DB, "UPDATE subscribers SET status = ?, updated_at = ? WHERE id = ?", status, now(), sub.id);
-    }
+    await applyGlobalBounceOrComplaint(env, String(to), type === "email.complained" ? "complained" : "bounced");
   }
 
   return ok();

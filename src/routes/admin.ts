@@ -1,16 +1,18 @@
 import type { Env } from "../env";
 import { now, uuid, siteOrigin } from "../env";
 import {
-  all,
-  one,
-  run,
+  DEFAULT_PROJECT_ID,
   LIMITS,
   normalizeName,
+  readLegacySettings,
+  scope,
+  writeLegacySettings,
   type CampaignRow,
-  type SubscriberRow,
+  type ProjectScope,
+  type SubscriberFilterInput,
   type SubscriberStatus,
-} from "../db";
-import { fail, html, int, json, ok, readJson, str, ADMIN_HEADER, methodNotAllowed } from "../http";
+} from "../data";
+import { fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
   checkAdminPassword,
@@ -18,7 +20,6 @@ import {
   isAdmin,
   jsonWithCookie,
   newPasswordProblem,
-  readCookie,
   requireAdmin,
   sessionCookie,
   setAdminPassword,
@@ -26,11 +27,9 @@ import {
 } from "../auth";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
-import { sendMessage } from "../mail";
+import { sendMessage, sentToday } from "../mail";
 import { estimate, queueCampaign, sendBatch } from "../campaigns";
-import { sentToday } from "../mail";
 import { mailConfig } from "../settings";
-import { linkToken } from "../tokens";
 
 const SUB_STATUSES: SubscriberStatus[] = [
   "pending",
@@ -42,7 +41,12 @@ const SUB_STATUSES: SubscriberStatus[] = [
 
 const DAY_MS = 86_400_000;
 
-export async function handleAdmin(request: Request, env: Env, url: URL): Promise<Response> {
+export async function handleAdmin(
+  request: Request,
+  env: Env,
+  url: URL,
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, "");
   const rest = path.slice("/api/newsletter/admin".length) || "/";
   const method = request.method.toUpperCase();
@@ -53,7 +57,6 @@ export async function handleAdmin(request: Request, env: Env, url: URL): Promise
     return json({ ok: true }, 200, { "set-cookie": clearCookie() });
   }
   if (rest === "/session" && method === "GET") {
-    // Only a signed-in admin learns whether the default password is still in use.
     const state = await adminPasswordState(env);
     const admin = await isAdmin(request, env, state);
     return json({ ok: true, admin, ...(admin ? { must_change_password: state.isDefault } : {}) });
@@ -63,45 +66,47 @@ export async function handleAdmin(request: Request, env: Env, url: URL): Promise
   const denied = await requireAdmin(request, env);
   if (denied) return denied;
 
+  const db = scope(env, projectId);
+
   // --- overview ---------------------------------------------------------
-  if (rest === "/overview" && method === "GET") return overview(env, url);
+  if (rest === "/overview" && method === "GET") return overview(env, db, url);
 
   // --- subscribers ------------------------------------------------------
-  if (rest === "/subscribers" && method === "GET") return subscriberList(env, url);
-  if (rest === "/subscribers.csv" && method === "GET") return subscriberCsv(env, url);
+  if (rest === "/subscribers" && method === "GET") return subscriberList(db, url);
+  if (rest === "/subscribers.csv" && method === "GET") return subscriberCsv(db, url);
   if (rest.startsWith("/subscribers/") && method === "PATCH") {
-    return patchSubscriber(request, env, rest.slice("/subscribers/".length));
+    return patchSubscriber(request, db, rest.slice("/subscribers/".length));
   }
   if (rest.startsWith("/subscribers/") && method === "DELETE") {
-    return deleteSubscriber(env, rest.slice("/subscribers/".length));
+    return deleteSubscriber(db, rest.slice("/subscribers/".length));
   }
 
   // --- campaigns --------------------------------------------------------
-  if (rest === "/campaigns" && method === "GET") return campaignList(env);
-  if (rest === "/campaigns" && method === "POST") return createCampaign(request, env);
+  if (rest === "/campaigns" && method === "GET") return campaignList(env, db);
+  if (rest === "/campaigns" && method === "POST") return createCampaign(request, db);
 
   const campaignMatch = /^\/campaigns\/([a-f0-9-]{36})(\/[a-z]+)?$/.exec(rest);
   if (campaignMatch) {
     const id = campaignMatch[1]!;
     const action = campaignMatch[2] ?? "";
-    if (action === "" && method === "GET") return getCampaign(env, id);
-    if (action === "" && method === "PATCH") return patchCampaign(request, env, id);
-    if (action === "" && method === "DELETE") return deleteCampaign(env, id);
-    if (action === "/preview" && method === "POST") return previewCampaign(request, env, id);
-    if (action === "/test" && method === "POST") return testCampaign(request, env, id);
-    if (action === "/queue" && method === "POST") return queue(env, id);
-    if (action === "/batch" && method === "POST") return batch(request, env, id);
-    if (action === "/cancel" && method === "POST") return cancel(env, id);
+    if (action === "" && method === "GET") return getCampaign(env, db, id);
+    if (action === "" && method === "PATCH") return patchCampaign(request, db, id);
+    if (action === "" && method === "DELETE") return deleteCampaign(db, id);
+    if (action === "/preview" && method === "POST") return previewCampaign(request, env, db, id);
+    if (action === "/test" && method === "POST") return testCampaign(request, env, db, id);
+    if (action === "/queue" && method === "POST") return queue(env, db.projectId, id);
+    if (action === "/batch" && method === "POST") return batch(request, env, db.projectId, id);
+    if (action === "/cancel" && method === "POST") return cancel(db, id);
   }
 
   // --- outbox (development transport) -----------------------------------
-  if (rest === "/outbox" && method === "GET") return outbox(env);
+  if (rest === "/outbox" && method === "GET") return outbox(env, db);
   if (rest === "/outbox" && method === "DELETE") {
-    await run(env.DB, "DELETE FROM mail_outbox");
+    await db.clearOutbox();
     return ok({ cleared: true });
   }
   const mailMatch = /^\/outbox\/([a-f0-9-]{36})$/.exec(rest);
-  if (mailMatch && method === "GET") return readOutboxMail(env, mailMatch[1]!);
+  if (mailMatch && method === "GET") return readOutboxMail(db, mailMatch[1]!);
 
   // --- settings ---------------------------------------------------------
   if (rest === "/settings" && method === "GET") return settings(env);
@@ -125,7 +130,6 @@ async function login(request: Request, env: Env): Promise<Response> {
   return jsonWithCookie({ ok: true, admin: true, must_change_password: state.isDefault }, sessionCookie(token));
 }
 
-/** Set a new admin password. Required on first sign-in, allowed any time after. Ends every other session. */
 async function changePassword(request: Request, env: Env): Promise<Response> {
   const state = await adminPasswordState(env);
   const denied = await requireAdmin(request, env, { allowDefaultPassword: true, state });
@@ -150,246 +154,90 @@ function paging(url: URL): { limit: number; offset: number; page: number } {
   return { limit, offset: (page - 1) * limit, page };
 }
 
-interface Filter {
-  where: string[];
-  args: unknown[];
-}
-
-function subscriberFilter(url: URL): Filter {
-  const where: string[] = [];
-  const args: unknown[] = [];
-
+function subscriberFilter(url: URL): SubscriberFilterInput {
+  const filter: SubscriberFilterInput = {};
   const q = str(url.searchParams.get("query"), 120);
-  if (q) {
-    where.push("(s.email LIKE ? OR COALESCE(s.name,'') LIKE ?)");
-    args.push(`%${q}%`, `%${q}%`);
-  }
+  if (q) filter.query = q;
+
   const status = str(url.searchParams.get("status"), 20);
-  if (SUB_STATUSES.includes(status as SubscriberStatus)) {
-    where.push("s.status = ?");
-    args.push(status);
-  }
+  if (SUB_STATUSES.includes(status as SubscriberStatus)) filter.status = status as SubscriberStatus;
+
   const channel = str(url.searchParams.get("channel"), 20);
-  if (channel === "stable" || channel === "beta") {
-    where.push("s.channel = ?");
-    args.push(channel);
-  }
+  if (channel === "stable" || channel === "beta") filter.channel = channel;
+
   const signupBuild = str(url.searchParams.get("signupBuild"), 20);
-  if (["stable", "beta", "website", "unknown"].includes(signupBuild)) {
-    where.push("s.signup_build_channel = ?");
-    args.push(signupBuild);
-  }
+  if (["stable", "beta", "website", "unknown"].includes(signupBuild)) filter.signupBuild = signupBuild;
+
   const source = str(url.searchParams.get("source"), 20);
-  if (["website", "linux", "windows", "android", "unknown"].includes(source)) {
-    where.push("s.source = ?");
-    args.push(source);
-  }
+  if (["website", "linux", "windows", "android", "unknown"].includes(source)) filter.source = source;
+
   const platform = str(url.searchParams.get("platform"), 20);
-  if (["linux", "windows", "android", "website"].includes(platform)) {
-    where.push(
-      "EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.subscriber_id = s.id AND p.platform = ?)",
-    );
-    args.push(platform);
-  }
+  if (["linux", "windows", "android", "website"].includes(platform)) filter.platform = platform;
+
   const currentBuild = str(url.searchParams.get("currentBuild"), 20);
-  if (["stable", "beta", "unknown"].includes(currentBuild)) {
-    where.push(
-      "EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.subscriber_id = s.id AND p.last_build_channel = ?)",
-    );
-    args.push(currentBuild);
-  }
-  return { where, args };
+  if (["stable", "beta", "unknown"].includes(currentBuild)) filter.currentBuild = currentBuild;
+
+  return filter;
 }
 
-async function overview(env: Env, url: URL): Promise<Response> {
-  const db = env.DB;
+async function overview(env: Env, db: ProjectScope, url: URL): Promise<Response> {
   const days = Math.min(Math.max(int(url.searchParams.get("days"), 30), 7), 90);
-
-  const counts = await one<{
-    subscribed: number;
-    pending: number;
-    unsubscribed: number;
-    bounced: number;
-    complained: number;
-    beta_pref: number;
-    beta_signup: number;
-    website: number;
-  }>(
-    db,
-    `SELECT
-       SUM(CASE WHEN status = 'subscribed' THEN 1 ELSE 0 END) AS subscribed,
-       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-       SUM(CASE WHEN status = 'unsubscribed' THEN 1 ELSE 0 END) AS unsubscribed,
-       SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) AS bounced,
-       SUM(CASE WHEN status = 'complained' THEN 1 ELSE 0 END) AS complained,
-       SUM(CASE WHEN status = 'subscribed' AND channel = 'beta' THEN 1 ELSE 0 END) AS beta_pref,
-       SUM(CASE WHEN status = 'subscribed' AND signup_build_channel = 'beta' THEN 1 ELSE 0 END) AS beta_signup,
-       SUM(CASE WHEN signup_build_channel = 'website' THEN 1 ELSE 0 END) AS website
-     FROM subscribers`,
-  );
-
-  const skipped = await one<{ n: number }>(
-    db,
-    `SELECT COUNT(*) AS n FROM (
-       SELECT install_id FROM install_events
-       WHERE event IN ('deferred','never')
-         AND install_id NOT IN (SELECT install_id FROM subscriber_installs)
-       GROUP BY install_id)`,
-  );
-
-  const promptEvents = await one<{ shown: number; skipped: number; subscribed: number }>(
-    db,
-    `SELECT
-       SUM(CASE WHEN event = 'prompt_shown' THEN 1 ELSE 0 END) AS shown,
-       SUM(CASE WHEN event IN ('deferred','never') THEN 1 ELSE 0 END) AS skipped,
-       SUM(CASE WHEN event = 'subscribed' THEN 1 ELSE 0 END) AS subscribed
-     FROM install_events`,
-  );
-
-  const currentBeta = await one<{ n: number }>(
-    db,
-    `SELECT COUNT(DISTINCT p.subscriber_id) AS n FROM subscriber_platforms p
-     JOIN subscribers s ON s.id = p.subscriber_id
-     WHERE p.last_build_channel = 'beta' AND s.status = 'subscribed'`,
-  );
-
-  const platforms = await all<{ platform: string; n: number }>(
-    db,
-    `SELECT p.platform AS platform, COUNT(*) AS n FROM subscriber_platforms p
-     JOIN subscribers s ON s.id = p.subscriber_id
-     WHERE s.status = 'subscribed' GROUP BY p.platform ORDER BY n DESC`,
-  );
-
   const since = new Date(Date.now() - (days - 1) * DAY_MS).toISOString().slice(0, 10);
-  const series = await all<{ day: string; n: number }>(
-    db,
-    `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM subscribers
-     WHERE substr(created_at, 1, 10) >= ? GROUP BY day ORDER BY day`,
-    since,
-  );
 
-  const byBuild = await all<{ channel: string; n: number }>(
-    db,
-    `SELECT signup_build_channel AS channel, COUNT(*) AS n FROM subscribers
-     WHERE status = 'subscribed' GROUP BY signup_build_channel`,
-  );
-
-  const recent = await all<CampaignRow>(
-    db,
-    `SELECT id, subject, audience, status, total, sent_count, failed_count, created_at, sent_at,
-       queued_at, preview, body_md, platform, updated_at FROM campaigns
-     ORDER BY created_at DESC LIMIT 5`,
-  );
-
+  const stats = await db.overviewStats(since);
   const sent = await sentToday(env);
   const config = await mailConfig(env);
   const limit = config.dailySendLimit;
 
-  const map = new Map(series.map((r) => [r.day, r.n]));
+  const map = new Map(stats.series.map((r) => [r.day, r.n]));
   const outSeries: { day: string; n: number }[] = [];
   for (let i = days - 1; i >= 0; i--) {
     const day = new Date(Date.now() - i * DAY_MS).toISOString().slice(0, 10);
     outSeries.push({ day, n: map.get(day) ?? 0 });
   }
 
-  const subscribed = counts?.subscribed ?? 0;
-  const skippedN = skipped?.n ?? 0;
+  const subscribed = stats.counts?.subscribed ?? 0;
+  const skippedN = stats.skippedInstalls;
   return json({
     ok: true,
     days,
     cards: {
       subscribed,
-      pending: counts?.pending ?? 0,
-      skipped: promptEvents?.shown ? skippedN : null,
-      totalReached: promptEvents?.shown ? subscribed + skippedN : subscribed,
-      betaPreference: counts?.beta_pref ?? 0,
-      betaSignups: counts?.beta_signup ?? 0,
-      betaCurrent: currentBeta?.n ?? 0,
-      unsubscribed: counts?.unsubscribed ?? 0,
-      bounced: counts?.bounced ?? 0,
-      complained: counts?.complained ?? 0,
-      website: counts?.website ?? 0,
+      pending: stats.counts?.pending ?? 0,
+      skipped: stats.promptEvents?.shown ? skippedN : null,
+      totalReached: stats.promptEvents?.shown ? subscribed + skippedN : subscribed,
+      betaPreference: stats.counts?.beta_pref ?? 0,
+      betaSignups: stats.counts?.beta_signup ?? 0,
+      betaCurrent: stats.currentBeta,
+      unsubscribed: stats.counts?.unsubscribed ?? 0,
+      bounced: stats.counts?.bounced ?? 0,
+      complained: stats.counts?.complained ?? 0,
+      website: stats.counts?.website ?? 0,
     },
     funnel: {
-      promptShown: promptEvents?.shown ?? 0,
-      deferredOrNever: promptEvents?.skipped ?? 0,
-      subscribedEvents: promptEvents?.subscribed ?? 0,
+      promptShown: stats.promptEvents?.shown ?? 0,
+      deferredOrNever: stats.promptEvents?.skipped ?? 0,
+      subscribedEvents: stats.promptEvents?.subscribed ?? 0,
     },
     series: outSeries,
-    platforms,
-    byBuild,
-    recent,
+    platforms: stats.platforms,
+    byBuild: stats.byBuild,
+    recent: stats.recentCampaigns,
     sending: { sentToday: sent, dailyLimit: limit },
   });
 }
 
-interface SubscriberView extends Omit<SubscriberRow, "confirm_hash"> {
-  platforms: { platform: string; version: string | null; build: string | null; lastSeen: string | null }[];
-  linkedInstalls: number;
-}
-
-async function decorate(db: D1Database, rows: SubscriberRow[]): Promise<SubscriberView[]> {
-  if (!rows.length) return [];
-  const ids = rows.map((r) => r.id);
-  const placeholders = ids.map(() => "?").join(",");
-  const platforms = await all<{
-    subscriber_id: string;
-    platform: string;
-    last_version: string | null;
-    last_build_channel: string | null;
-    last_seen_at: string | null;
-  }>(
-    db,
-    `SELECT subscriber_id, platform, last_version, last_build_channel, last_seen_at
-     FROM subscriber_platforms WHERE subscriber_id IN (${placeholders}) ORDER BY platform`,
-    ...ids,
-  );
-  const installs = await all<{ subscriber_id: string; n: number }>(
-    db,
-    `SELECT subscriber_id, COUNT(*) AS n FROM subscriber_installs
-     WHERE subscriber_id IN (${placeholders}) GROUP BY subscriber_id`,
-    ...ids,
-  );
-  const installCount = new Map(installs.map((i) => [i.subscriber_id, i.n]));
-
-  return rows.map(({ confirm_hash: _ignored, ...row }) => ({
-    ...row,
-    platforms: platforms
-      .filter((p) => p.subscriber_id === row.id)
-      .map((p) => ({
-        platform: p.platform,
-        version: p.last_version,
-        build: p.last_build_channel,
-        lastSeen: p.last_seen_at,
-      })),
-    linkedInstalls: installCount.get(row.id) ?? 0,
-  }));
-}
-
-async function subscriberList(env: Env, url: URL): Promise<Response> {
+async function subscriberList(db: ProjectScope, url: URL): Promise<Response> {
   const { limit, offset, page } = paging(url);
-  const { where, args } = subscriberFilter(url);
-  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-
-  const total = await one<{ n: number }>(
-    env.DB,
-    `SELECT COUNT(*) AS n FROM subscribers s ${clause}`,
-    ...args,
-  );
-  const rows = await all<SubscriberRow>(
-    env.DB,
-    `SELECT s.* FROM subscribers s ${clause} ORDER BY s.created_at DESC LIMIT ? OFFSET ?`,
-    ...args,
-    limit,
-    offset,
-  );
+  const filter = subscriberFilter(url);
+  const { total, rows } = await db.listSubscribers(filter, limit, offset);
 
   return json({
     ok: true,
     page,
     limit,
-    total: total?.n ?? 0,
-    rows: await decorate(env.DB, rows),
+    total,
+    rows: await db.decorateSubscribers(rows),
   });
 }
 
@@ -412,15 +260,10 @@ function csvCell(value: unknown): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-async function subscriberCsv(env: Env, url: URL): Promise<Response> {
-  const { where, args } = subscriberFilter(url);
-  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const rows = await all<SubscriberRow>(
-    env.DB,
-    `SELECT s.* FROM subscribers s ${clause} ORDER BY s.created_at DESC LIMIT 10000`,
-    ...args,
-  );
-  const views = await decorate(env.DB, rows);
+async function subscriberCsv(db: ProjectScope, url: URL): Promise<Response> {
+  const filter = subscriberFilter(url);
+  const { rows } = await db.listSubscribers(filter, 10_000, 0);
+  const views = await db.decorateSubscribers(rows);
   const lines = [CSV_COLUMNS.join(",")];
   for (const v of views) {
     lines.push(
@@ -452,69 +295,51 @@ async function subscriberCsv(env: Env, url: URL): Promise<Response> {
   });
 }
 
-async function patchSubscriber(request: Request, env: Env, id: string): Promise<Response> {
+async function patchSubscriber(request: Request, db: ProjectScope, id: string): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const sub = await one<SubscriberRow>(env.DB, "SELECT * FROM subscribers WHERE id = ?", id);
+  const sub = await db.subscriberById(id);
   if (!sub) return fail("not_found", 404);
 
-  const sets: string[] = [];
-  const args: unknown[] = [];
+  const patch: { name?: string | null; channel?: "stable" | "beta"; status?: SubscriberStatus; at: string } = {
+    at: now(),
+  };
 
   if (body.name !== undefined) {
-    sets.push("name = ?");
-    args.push(normalizeName(body.name));
+    patch.name = normalizeName(body.name);
   }
   if (body.channel !== undefined) {
     const channel = str(body.channel, 10);
     if (channel !== "stable" && channel !== "beta") return fail("invalid_channel");
-    sets.push("channel = ?");
-    args.push(channel);
+    patch.channel = channel;
   }
   if (body.status !== undefined) {
     const status = str(body.status, 20) as SubscriberStatus;
     if (!SUB_STATUSES.includes(status)) return fail("invalid_status");
-    sets.push("status = ?");
-    args.push(status);
-    if (status === "subscribed") {
-      sets.push("confirmed_at = COALESCE(confirmed_at, ?)");
-      args.push(now());
-    }
-    if (status === "unsubscribed") {
-      sets.push("unsubscribed_at = ?");
-      args.push(now());
-    }
+    patch.status = status;
   }
-  if (!sets.length) return fail("nothing_to_update");
 
-  sets.push("updated_at = ?");
-  args.push(now(), id);
-  await run(env.DB, `UPDATE subscribers SET ${sets.join(", ")} WHERE id = ?`, ...args);
+  const updated = await db.updateSubscriberFields(id, patch);
+  if (!updated) return fail("nothing_to_update");
   return ok({ id });
 }
 
-async function deleteSubscriber(env: Env, id: string): Promise<Response> {
-  await run(env.DB, "DELETE FROM subscribers WHERE id = ?", id);
+async function deleteSubscriber(db: ProjectScope, id: string): Promise<Response> {
+  await db.deleteSubscriber(id);
   return ok({ id, deleted: true });
 }
 
 // --- campaigns -----------------------------------------------------------
 
-const campaignSelect = `id, subject, preview, body_md, audience, platform, status, total,
-  sent_count, failed_count, queued_at, sent_at, created_at, updated_at`;
-
-async function campaignList(env: Env): Promise<Response> {
-  const rows = await all<CampaignRow & { estimated?: number }>(
-    env.DB,
-    `SELECT ${campaignSelect} FROM campaigns ORDER BY created_at DESC LIMIT 100`,
-  );
+async function campaignList(env: Env, db: ProjectScope): Promise<Response> {
+  const rows = await db.listCampaigns(100);
   const out = [];
   for (const row of rows) {
     out.push({
       ...row,
       estimated:
         row.status === "draft" || row.status === "cancelled"
-          ? await estimate(env, row.audience, row.platform)
+          ? await estimate(env, row.audience, row.platform, db.projectId)
           : row.total,
     });
   }
@@ -556,7 +381,7 @@ function campaignFields(body: Record<string, unknown>): { sets: string[]; args: 
   return { sets, args };
 }
 
-async function createCampaign(request: Request, env: Env): Promise<Response> {
+async function createCampaign(request: Request, db: ProjectScope): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const subject = str(body.subject, LIMITS.subject).replace(/[\r\n]+/g, " ") || "Untitled";
@@ -570,65 +395,51 @@ async function createCampaign(request: Request, env: Env): Promise<Response> {
     : null;
 
   const id = uuid();
-  await run(
-    env.DB,
-    `INSERT INTO campaigns (id, subject, preview, body_md, audience, platform, status, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,'draft',?,?)`,
-    id,
-    subject,
-    preview,
-    bodyMd,
-    audience,
-    platform,
-    now(),
-    now(),
-  );
+  await db.createCampaign({ id, subject, preview, bodyMd, audience, platform, at: now() });
   return json({ ok: true, id }, 201);
 }
 
-async function getCampaign(env: Env, id: string): Promise<Response> {
-  const row = await one<CampaignRow>(env.DB, `SELECT ${campaignSelect} FROM campaigns WHERE id = ?`, id);
+async function getCampaign(env: Env, db: ProjectScope, id: string): Promise<Response> {
+  const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
-  const breakdown = await all<{ status: string; n: number }>(
-    env.DB,
-    `SELECT status, COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? GROUP BY status`,
-    id,
-  );
+  const breakdown = await db.getCampaignBreakdown(id);
   return json({
     ok: true,
-    campaign: { ...row, estimated: await estimate(env, row.audience, row.platform) },
+    campaign: { ...row, estimated: await estimate(env, row.audience, row.platform, db.projectId) },
     breakdown,
   });
 }
 
-async function patchCampaign(request: Request, env: Env, id: string): Promise<Response> {
+async function patchCampaign(request: Request, db: ProjectScope, id: string): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const existing = await one<CampaignRow>(env.DB, "SELECT * FROM campaigns WHERE id = ?", id);
+  const existing = await db.getCampaign(id);
   if (!existing) return fail("not_found", 404);
   if (existing.status !== "draft") return fail("campaign_locked", 409, { status: existing.status });
 
   const parsed = campaignFields(body);
   if (typeof parsed === "string") return fail(parsed);
   if (!parsed.sets.length) return fail("nothing_to_update");
-  parsed.sets.push("updated_at = ?");
-  parsed.args.push(now(), id);
-  await run(env.DB, `UPDATE campaigns SET ${parsed.sets.join(", ")} WHERE id = ?`, ...parsed.args);
-  const row = await one<CampaignRow>(env.DB, `SELECT ${campaignSelect} FROM campaigns WHERE id = ?`, id);
+  const row = await db.updateCampaignFields(id, parsed.sets, parsed.args, now());
   return json({ ok: true, campaign: row });
 }
 
-async function deleteCampaign(env: Env, id: string): Promise<Response> {
-  const row = await one<CampaignRow>(env.DB, "SELECT status FROM campaigns WHERE id = ?", id);
+async function deleteCampaign(db: ProjectScope, id: string): Promise<Response> {
+  const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
   if (row.status === "sending") return fail("campaign_sending", 409);
-  await run(env.DB, "DELETE FROM campaigns WHERE id = ?", id);
+  await db.deleteCampaign(id);
   return ok({ id, deleted: true });
 }
 
-async function previewCampaign(request: Request, env: Env, id: string): Promise<Response> {
+async function previewCampaign(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  id: string,
+): Promise<Response> {
   const body = (await readJson(request)) ?? {};
-  const row = await one<CampaignRow>(env.DB, `SELECT ${campaignSelect} FROM campaigns WHERE id = ?`, id);
+  const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
   const subject = body.subject !== undefined ? str(body.subject, LIMITS.subject) : row.subject;
@@ -649,11 +460,16 @@ async function previewCampaign(request: Request, env: Env, id: string): Promise<
   return json({ ok: true, subject: rendered.subject, html: rendered.html, text: rendered.text });
 }
 
-async function testCampaign(request: Request, env: Env, id: string): Promise<Response> {
+async function testCampaign(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  id: string,
+): Promise<Response> {
   const body = await readJson(request);
   const to = str(body?.to, LIMITS.email).toLowerCase();
   if (!to.includes("@")) return fail("invalid_email");
-  const row = await one<CampaignRow>(env.DB, `SELECT ${campaignSelect} FROM campaigns WHERE id = ?`, id);
+  const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
   const origin = siteOrigin(env);
@@ -672,6 +488,7 @@ async function testCampaign(request: Request, env: Env, id: string): Promise<Res
     env,
     { to, subject: rendered.subject, html: rendered.html, text: rendered.text },
     "test",
+    db.projectId,
   );
   return json({
     ok: result.failed.length === 0,
@@ -680,9 +497,9 @@ async function testCampaign(request: Request, env: Env, id: string): Promise<Res
   });
 }
 
-async function queue(env: Env, id: string): Promise<Response> {
+async function queue(env: Env, projectId: string, id: string): Promise<Response> {
   try {
-    const { total } = await queueCampaign(env, id);
+    const { total } = await queueCampaign(env, id, projectId);
     return ok({ id, total });
   } catch (error) {
     const code = error instanceof Error ? error.message : "queue_failed";
@@ -690,10 +507,10 @@ async function queue(env: Env, id: string): Promise<Response> {
   }
 }
 
-async function batch(request: Request, env: Env, id: string): Promise<Response> {
+async function batch(request: Request, env: Env, projectId: string, id: string): Promise<Response> {
   const body = await readJson(request);
   try {
-    const outcome = await sendBatch(env, id, int(body?.size, 0) || undefined);
+    const outcome = await sendBatch(env, id, int(body?.size, 0) || undefined, projectId);
     return json({ ok: true, ...outcome });
   } catch (error) {
     const code = error instanceof Error ? error.message : "batch_failed";
@@ -701,56 +518,38 @@ async function batch(request: Request, env: Env, id: string): Promise<Response> 
   }
 }
 
-async function cancel(env: Env, id: string): Promise<Response> {
-  const row = await one<CampaignRow>(env.DB, "SELECT * FROM campaigns WHERE id = ?", id);
+async function cancel(db: ProjectScope, id: string): Promise<Response> {
+  const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
   if (row.status === "sent") return fail("already_sent", 409);
-  await run(env.DB, "UPDATE campaigns SET status = 'cancelled', updated_at = ? WHERE id = ?", now(), id);
-  const res = await run(
-    env.DB,
-    `UPDATE campaign_recipients SET status = 'skipped', error = 'cancelled'
-     WHERE campaign_id = ? AND status = 'queued'`,
-    id,
-  );
-  return ok({ id, stopped: res.meta.changes ?? 0 });
+  const stopped = await db.cancelCampaign(id, now());
+  return ok({ id, stopped });
 }
 
 // --- outbox --------------------------------------------------------------
 
-async function outbox(env: Env): Promise<Response> {
-  const rows = await all<{
-    id: string;
-    to_address: string;
-    subject: string;
-    purpose: string;
-    created_at: string;
-  }>(
-    env.DB,
-    `SELECT id, to_address, subject, purpose, created_at FROM mail_outbox
-     ORDER BY created_at DESC LIMIT 50`,
-  );
+async function outbox(env: Env, db: ProjectScope): Promise<Response> {
+  const rows = await db.listOutbox(50);
   return json({ ok: true, rows, transport: env.MAIL_MODE ?? "outbox" });
 }
 
-async function readOutboxMail(env: Env, id: string): Promise<Response> {
-  const row = await one<{ html: string; text: string; subject: string; to_address: string; created_at: string }>(
-    env.DB,
-    "SELECT html, text, subject, to_address, created_at FROM mail_outbox WHERE id = ?",
-    id,
-  );
+async function readOutboxMail(db: ProjectScope, id: string): Promise<Response> {
+  const row = await db.getOutboxItem(id);
   if (!row) return fail("not_found", 404);
-  return json({ ok: true, ...row });
+  return json({
+    ok: true,
+    html: row.html,
+    text: row.text,
+    subject: row.subject,
+    to_address: row.to_address,
+    created_at: row.created_at,
+  });
 }
 
 // --- settings ------------------------------------------------------------
 
 async function settings(env: Env): Promise<Response> {
-  // Admin credentials live in the same table and never leave the server.
-  const rows = await all<{ key: string; value: string }>(
-    env.DB,
-    "SELECT key, value FROM settings WHERE substr(key, 1, 6) <> 'admin_'",
-  );
-  const values = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const values = await readLegacySettings(env);
   const config = await mailConfig(env);
   return json({
     ok: true,
@@ -777,11 +576,7 @@ const EDITABLE_SETTINGS = new Set([
 async function saveSettings(request: Request, env: Env): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const stmt = env.DB.prepare(
-    `INSERT INTO settings (key, value) VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-  );
-  const statements: D1PreparedStatement[] = [];
+  const entries: [string, string][] = [];
   for (const [key, raw] of Object.entries(body)) {
     if (!EDITABLE_SETTINGS.has(key)) continue;
     let value = str(raw, 250).replace(/[\r\n]+/g, " ");
@@ -790,9 +585,9 @@ async function saveSettings(request: Request, env: Env): Promise<Response> {
       const n = Number.parseInt(value, 10);
       value = String(Number.isFinite(n) && n > 0 ? Math.min(n, 5000) : 90);
     }
-    statements.push(stmt.bind(key, value));
+    entries.push([key, value]);
   }
-  if (!statements.length) return fail("nothing_to_update");
-  await env.DB.batch(statements);
+  if (!entries.length) return fail("nothing_to_update");
+  await writeLegacySettings(env, entries);
   return settings(env);
 }

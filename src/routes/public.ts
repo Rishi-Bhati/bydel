@@ -2,20 +2,20 @@ import type { Env } from "../env";
 import { now, siteOrigin, uuid } from "../env";
 import {
   buildChannelFromVersion,
+  DEFAULT_PROJECT_ID,
   LIMITS,
   normalizeChannel,
   normalizeEmail,
   normalizeName,
   normalizeSource,
-  one,
-  run,
-  subscriberByEmail,
-  subscriberById,
+  scope,
   type BuildChannel,
   type Channel,
+  type ProjectScope,
   type Source,
   type SubscriberRow,
-} from "../db";
+} from "../data";
+import type { ResolvedProject } from "../resolve";
 import { fail, html, methodNotAllowed, ok, readJson, str, type Json } from "../http";
 import { sendMessage } from "../mail";
 import {
@@ -59,40 +59,46 @@ const INSTALL_EVENTS: readonly InstallEvent[] = [
   "subscribed",
 ];
 
-export async function handlePublic(request: Request, env: Env, url: URL): Promise<Response> {
-  const path = url.pathname.replace(/\/+$/, "") || "/";
+export async function handlePublic(
+  request: Request,
+  env: Env,
+  url: URL,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  const path = resolved.subpath;
   const method = request.method.toUpperCase();
+  const db = scope(env, resolved.project.id);
 
-  if (path === "/api/newsletter/subscribe") {
+  if (path === "/api/newsletter/subscribe" || path === "/v1/subscribe") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
-    return subscribe(request, env);
+    return subscribe(request, env, db, resolved);
   }
 
-  if (path === "/api/newsletter/events") {
+  if (path === "/api/newsletter/events" || path === "/v1/events") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
-    return recordEvent(request, env);
+    return recordEvent(request, env, db);
   }
 
-  if (path === "/api/newsletter/status") {
+  if (path === "/api/newsletter/status" || path === "/v1/status") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
-    return status(request, env);
+    return status(request, db);
   }
 
   if (path === "/subscribe/confirm") {
-    if (method === "GET") return confirmGet(env, url);
-    if (method === "POST") return confirmPost(request, env, url);
+    if (method === "GET") return confirmGet(env, db, url);
+    if (method === "POST") return confirmPost(request, env, db, url, resolved);
     return methodNotAllowed(["GET", "POST"]);
   }
 
   if (path === "/subscribe/unsubscribe") {
-    if (method === "GET") return unsubscribeGet(env, url);
-    if (method === "POST") return unsubscribePost(request, env, url);
+    if (method === "GET") return unsubscribeGet(env, db, url);
+    if (method === "POST") return unsubscribePost(request, env, db, url);
     return methodNotAllowed(["GET", "POST"]);
   }
 
   if (path === "/subscribe/manage") {
-    if (method === "GET") return manageGet(env, url);
-    if (method === "POST") return managePost(request, env, url);
+    if (method === "GET") return manageGet(env, db, url);
+    if (method === "POST") return managePost(request, env, db, url);
     return methodNotAllowed(["GET", "POST"]);
   }
 
@@ -150,91 +156,6 @@ function formValue(body: Json | null, url: URL, name: string): string {
   return str(body?.[name], TOKEN_MAX) || str(url.searchParams.get(name), TOKEN_MAX);
 }
 
-async function touchPlatform(
-  env: Env,
-  subscriberId: string,
-  source: Source,
-  version: string,
-  buildChannel: ObservedBuildChannel,
-  seenAt: string,
-): Promise<void> {
-  const platform = platformFromSource(source);
-  if (!platform) return;
-  await run(
-    env.DB,
-    `INSERT INTO subscriber_platforms
-       (subscriber_id, platform, last_version, last_build_channel, last_seen_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(subscriber_id, platform) DO UPDATE SET
-       last_version = excluded.last_version,
-       last_build_channel = excluded.last_build_channel,
-       last_seen_at = excluded.last_seen_at`,
-    subscriberId,
-    platform,
-    version || null,
-    buildChannel,
-    seenAt,
-  );
-}
-
-async function touchSeenPlatform(
-  env: Env,
-  subscriberId: string,
-  platform: Platform,
-  version: string | null,
-  buildChannel: ObservedBuildChannel | null,
-  seenAt: string,
-): Promise<void> {
-  await run(
-    env.DB,
-    `INSERT INTO subscriber_platforms
-       (subscriber_id, platform, last_version, last_build_channel, last_seen_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(subscriber_id, platform) DO UPDATE SET
-       last_version = COALESCE(excluded.last_version, subscriber_platforms.last_version),
-       last_build_channel = COALESCE(excluded.last_build_channel, subscriber_platforms.last_build_channel),
-       last_seen_at = excluded.last_seen_at`,
-    subscriberId,
-    platform,
-    version,
-    buildChannel,
-    seenAt,
-  );
-}
-
-async function linkInstall(
-  env: Env,
-  installId: string,
-  subscriberId: string,
-  platform: Platform | null,
-  version: string,
-  buildChannel: ObservedBuildChannel,
-  linkedAt: string,
-): Promise<void> {
-  await run(
-    env.DB,
-    `INSERT INTO subscriber_installs (install_id, subscriber_id, linked_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(install_id) DO UPDATE SET
-       subscriber_id = excluded.subscriber_id,
-       linked_at = excluded.linked_at`,
-    installId,
-    subscriberId,
-    linkedAt,
-  );
-  await run(
-    env.DB,
-    `INSERT OR IGNORE INTO install_events
-       (install_id, event, platform, version, build_channel, created_at)
-     VALUES (?, 'subscribed', ?, ?, ?, ?)`,
-    installId,
-    platform,
-    version || null,
-    buildChannel,
-    linkedAt,
-  );
-}
-
 interface IssuedConfirmation {
   token: string;
   hash: string;
@@ -250,14 +171,19 @@ async function issueConfirmation(subscriberId: string): Promise<IssuedConfirmati
   };
 }
 
-async function deliverConfirmation(env: Env, to: string, token: string): Promise<boolean> {
+async function deliverConfirmation(
+  env: Env,
+  resolved: ResolvedProject,
+  to: string,
+  token: string,
+): Promise<boolean> {
   const origin = siteOrigin(env);
   const config = await mailConfig(env);
   const rendered = renderSystemEmail({
     heading: "Confirm your Bydel subscription",
     body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
     actionLabel: "Confirm subscription",
-    actionUrl: `${origin}/subscribe/confirm?t=${encodeURIComponent(token)}`,
+    actionUrl: `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`,
     footnote: "This link works for 7 days.",
     footerAddress: config.footerAddress,
     reason: "You asked to confirm this address for Bydel news.",
@@ -272,6 +198,7 @@ async function deliverConfirmation(env: Env, to: string, token: string): Promise
         text: rendered.text,
       },
       "confirm",
+      resolved.project.id,
     );
     return result.failed.length === 0;
   } catch {
@@ -279,10 +206,14 @@ async function deliverConfirmation(env: Env, to: string, token: string): Promise
   }
 }
 
-async function deliverAlreadySubscribed(env: Env, subscriber: SubscriberRow): Promise<void> {
+async function deliverAlreadySubscribed(
+  env: Env,
+  resolved: ResolvedProject,
+  subscriber: SubscriberRow,
+): Promise<void> {
   const origin = siteOrigin(env);
   const config = await mailConfig(env);
-  const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, subscriber.id, "manage")}`;
+  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(env, subscriber.id, "manage")}`;
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
     body: "This address is already on the Bydel list. You can change what you get at any time.",
@@ -302,18 +233,27 @@ async function deliverAlreadySubscribed(env: Env, subscriber: SubscriberRow): Pr
         text: rendered.text,
       },
       "already_subscribed",
+      resolved.project.id,
     );
   } catch {
     // The public response must not reveal whether this address exists or whether mail was sent.
   }
 }
 
-async function subscribe(request: Request, env: Env): Promise<Response> {
-  if (!(await allow(env, request, "subscribe", 10, 600))) {
+async function subscribe(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  if (!(await allow(env, request, `${db.projectId}:subscribe`, 10, 600))) {
     return fail("too_many_requests", 429);
   }
-  const config = await mailConfig(env);
-  if (!config.publicSignup) return fail("signup_closed", 403);
+  const signupOpen =
+    resolved.project.id === DEFAULT_PROJECT_ID
+      ? (await mailConfig(env)).publicSignup
+      : resolved.config.public_signup;
+  if (!signupOpen) return fail("signup_closed", 403);
 
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
@@ -325,144 +265,107 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
   const source = normalizeSource(body.source, str(body.platform, 20));
   const version = str(body.version, LIMITS.version);
   const observed = observedBuild(body.build_channel, version);
-  // Who created the subscription is provenance, not a preference. A website signup
-  // records "website" even though the schema's observed-build values are narrower.
   const signupBuild: BuildChannel = source === "website" ? "website" : observed;
   const channel = normalizeChannel(body.channel, observed === "beta" ? "beta" : "stable");
   const installId = validInstallId(body.install_id);
   const at = now();
+  const platform = platformFromSource(source);
 
-  const existing = await subscriberByEmail(env.DB, email);
+  const existing = await db.subscriberByEmail(email);
   if (existing) {
     if (existing.status === "pending") {
-      await refreshPending(env, existing, name, at);
+      await refreshPending(env, db, resolved, existing, name, at);
     } else if (existing.status === "subscribed") {
-      await refreshSubscribed(env, existing, name, at);
+      await refreshSubscribed(env, db, resolved, existing, name, at);
     } else if (existing.status === "unsubscribed") {
-      await restartSubscription(env, existing, name, at);
+      await restartSubscription(env, db, resolved, existing, name, at);
     }
     // bounced and complained are accepted silently and never mailed again.
 
-    if (existing.status !== "bounced" && existing.status !== "complained") {
-      await touchPlatform(env, existing.id, source, version, observed, at);
+    if (existing.status !== "bounced" && existing.status !== "complained" && platform) {
+      await db.touchPlatform(existing.id, platform, version || null, observed, at);
     }
     if (installId) {
-      await linkInstall(env, installId, existing.id, platformFromSource(source), version, observed, at);
+      await db.linkInstall(installId, existing.id, platform, version || null, observed, at);
     }
     return ok();
   }
 
   const id = uuid();
   const confirmation = await issueConfirmation(id);
-  await run(
-    env.DB,
-    `INSERT INTO subscribers
-       (id, email, name, status, channel, signup_build_channel, source, signup_version,
-        confirm_hash, confirm_expires_at, confirmed_at, unsubscribed_at, last_seen_at, created_at, updated_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+  await db.createSubscriber({
     id,
     email,
     name,
     channel,
-    signupBuild,
+    signupBuildChannel: signupBuild,
     source,
-    version || null,
-    confirmation.hash,
-    confirmation.expiresAt,
+    signupVersion: version || null,
+    confirmHash: confirmation.hash,
+    confirmExpiresAt: confirmation.expiresAt,
     at,
-    at,
-  );
+  });
 
-  await touchPlatform(env, id, source, version, observed, at);
-  if (installId) {
-    await linkInstall(env, installId, id, platformFromSource(source), version, observed, at);
+  if (platform) {
+    await db.touchPlatform(id, platform, version || null, observed, at);
   }
-  await deliverConfirmation(env, email, confirmation.token);
+  if (installId) {
+    await db.linkInstall(installId, id, platform, version || null, observed, at);
+  }
+  await deliverConfirmation(env, resolved, email, confirmation.token);
   return ok();
 }
 
 async function refreshPending(
   env: Env,
+  db: ProjectScope,
+  resolved: ResolvedProject,
   subscriber: SubscriberRow,
   name: string | null,
   at: string,
 ): Promise<void> {
   const expiresAt = subscriber.confirm_expires_at ? Date.parse(subscriber.confirm_expires_at) : Number.NaN;
-  // The nonce itself is never retained, so a recent request cannot resend the same link.
-  // It is a no-op until the link is old enough to justify issuing a fresh one.
   const recentlySent =
     Number.isFinite(expiresAt) && expiresAt > Date.now() + CONFIRM_TTL_MS - CONFIRM_RECENT_MS;
   if (recentlySent) {
-    await run(
-      env.DB,
-      "UPDATE subscribers SET name = COALESCE(?, name), updated_at = ? WHERE id = ?",
-      name,
-      at,
-      subscriber.id,
-    );
+    await db.updateSubscriberName(subscriber.id, name, at);
     return;
   }
 
   const confirmation = await issueConfirmation(subscriber.id);
-  await run(
-    env.DB,
-    `UPDATE subscribers
-     SET name = COALESCE(?, name), confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
-     WHERE id = ?`,
-    name,
-    confirmation.hash,
-    confirmation.expiresAt,
-    at,
-    subscriber.id,
-  );
-  await deliverConfirmation(env, subscriber.email, confirmation.token);
+  await db.updatePendingConfirmation(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
+  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token);
 }
 
 async function refreshSubscribed(
   env: Env,
+  db: ProjectScope,
+  resolved: ResolvedProject,
   subscriber: SubscriberRow,
   name: string | null,
   at: string,
 ): Promise<void> {
   const lastSeen = subscriber.last_seen_at ? Date.parse(subscriber.last_seen_at) : Number.NaN;
   const maySend = !Number.isFinite(lastSeen) || Date.now() - lastSeen >= ALREADY_SUBSCRIBED_WINDOW_MS;
-  await run(
-    env.DB,
-    "UPDATE subscribers SET name = COALESCE(?, name), last_seen_at = ?, updated_at = ? WHERE id = ?",
-    name,
-    at,
-    at,
-    subscriber.id,
-  );
-  if (maySend) await deliverAlreadySubscribed(env, subscriber);
+  await db.refreshSubscribedSubscriber(subscriber.id, name, at);
+  if (maySend) await deliverAlreadySubscribed(env, resolved, subscriber);
 }
 
 async function restartSubscription(
   env: Env,
+  db: ProjectScope,
+  resolved: ResolvedProject,
   subscriber: SubscriberRow,
   name: string | null,
   at: string,
 ): Promise<void> {
   const confirmation = await issueConfirmation(subscriber.id);
-  // A fresh double opt-in starts without the old confirmation timestamp. Channel and
-  // signup provenance stay untouched; preference changes belong on the manage page.
-  await run(
-    env.DB,
-    `UPDATE subscribers
-     SET name = COALESCE(?, name), status = 'pending', confirmed_at = NULL,
-         unsubscribed_at = NULL, confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
-     WHERE id = ?`,
-    name,
-    confirmation.hash,
-    confirmation.expiresAt,
-    at,
-    subscriber.id,
-  );
-  await deliverConfirmation(env, subscriber.email, confirmation.token);
+  await db.restartSubscriber(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
+  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token);
 }
 
-async function recordEvent(request: Request, env: Env): Promise<Response> {
-  if (!(await allow(env, request, "events", 120, 600))) {
+async function recordEvent(request: Request, env: Env, db: ProjectScope): Promise<Response> {
+  if (!(await allow(env, request, `${db.projectId}:events`, 120, 600))) {
     return fail("too_many_requests", 429);
   }
   const body = await readJson(request);
@@ -475,34 +378,26 @@ async function recordEvent(request: Request, env: Env): Promise<Response> {
   if (!INSTALL_EVENTS.includes(event)) return fail("invalid_event");
 
   const version = str(body.version, LIMITS.version);
-  await run(
-    env.DB,
-    `INSERT OR IGNORE INTO install_events
-       (install_id, event, platform, version, build_channel, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+  await db.recordInstallEvent({
     installId,
     event,
-    normalizePlatform(body.platform),
-    version || null,
-    optionalObservedBuild(body.build_channel, version),
-    now(),
-  );
+    platform: normalizePlatform(body.platform),
+    version: version || null,
+    buildChannel: optionalObservedBuild(body.build_channel, version),
+    at: now(),
+  });
   return ok();
 }
 
-async function status(request: Request, env: Env): Promise<Response> {
+async function status(request: Request, db: ProjectScope): Promise<Response> {
   const body = (await readJson(request)) ?? {};
   const installId = validInstallId(body.install_id);
   if (!installId) return ok({ state: "not_asked" });
 
-  const link = await one<{ subscriber_id: string }>(
-    env.DB,
-    "SELECT subscriber_id FROM subscriber_installs WHERE install_id = ?",
-    installId,
-  );
-  if (!link) return ok({ state: "not_asked" });
+  const subscriberId = await db.findInstallSubscriber(installId);
+  if (!subscriberId) return ok({ state: "not_asked" });
 
-  const subscriber = await subscriberById(env.DB, link.subscriber_id);
+  const subscriber = await db.subscriberById(subscriberId);
   if (!subscriber) return ok({ state: "not_asked" });
 
   const at = now();
@@ -510,9 +405,9 @@ async function status(request: Request, env: Env): Promise<Response> {
   const version = str(body.version, LIMITS.version);
   const buildChannel = optionalObservedBuild(body.build_channel, version);
   if (platform) {
-    await touchSeenPlatform(env, subscriber.id, platform, version || null, buildChannel, at);
+    await db.touchSeenPlatform(subscriber.id, platform, version || null, buildChannel, at);
   }
-  await run(env.DB, "UPDATE subscribers SET last_seen_at = ? WHERE id = ?", at, subscriber.id);
+  await db.touchSubscriberLastSeen(subscriber.id, at);
 
   return ok({ state: subscriber.status, channel: subscriber.channel });
 }
@@ -537,20 +432,20 @@ interface ConfirmationLookup {
   hashMatches: boolean;
 }
 
-async function lookupConfirmation(env: Env, token: string): Promise<ConfirmationLookup | null> {
+async function lookupConfirmation(db: ProjectScope, token: string): Promise<ConfirmationLookup | null> {
   const parsed = splitConfirmToken(token);
   if (!parsed) return null;
-  const subscriber = await subscriberById(env.DB, parsed.id);
+  const subscriber = await db.subscriberById(parsed.id);
   if (!subscriber) return null;
   const hash = await nonceHash(parsed.nonce);
   const hashMatches = subscriber.confirm_hash ? timingSafeEqual(hash, subscriber.confirm_hash) : false;
   return { subscriber, hash, hashMatches };
 }
 
-async function confirmGet(env: Env, url: URL): Promise<Response> {
+async function confirmGet(env: Env, db: ProjectScope, url: URL): Promise<Response> {
   const origin = siteOrigin(env);
   const token = formValue(null, url, "t");
-  const lookup = await lookupConfirmation(env, token);
+  const lookup = await lookupConfirmation(db, token);
   if (
     lookup?.hashMatches &&
     lookup.subscriber.status === "pending" &&
@@ -563,29 +458,33 @@ async function confirmGet(env: Env, url: URL): Promise<Response> {
   return pageResponse(resendPage({ origin, token, state: expired ? "expired" : "invalid" }), 400);
 }
 
-async function confirmPost(request: Request, env: Env, url: URL): Promise<Response> {
+async function confirmPost(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+  resolved: ResolvedProject,
+): Promise<Response> {
   const origin = siteOrigin(env);
   const body = await readJson(request);
   const token = formValue(body, url, "t");
   const wantsResend = formValue(body, url, "resend") === "1";
-  const lookup = await lookupConfirmation(env, token);
+  const lookup = await lookupConfirmation(db, token);
 
   if (wantsResend) {
     if (!lookup?.hashMatches || lookup.subscriber.status !== "pending") {
       return pageResponse(resendPage({ origin, token, state: "invalid" }), 400);
     }
     const confirmation = await issueConfirmation(lookup.subscriber.id);
-    await run(
-      env.DB,
-      `UPDATE subscribers
-       SET confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'pending'`,
+    await db.updatePendingConfirmation(
+      lookup.subscriber.id,
+      null,
       confirmation.hash,
       confirmation.expiresAt,
       now(),
-      lookup.subscriber.id,
+      true,
     );
-    await deliverConfirmation(env, lookup.subscriber.email, confirmation.token);
+    await deliverConfirmation(env, resolved, lookup.subscriber.email, confirmation.token);
     return pageResponse(resendPage({ origin, token, state: "sent" }));
   }
 
@@ -594,7 +493,7 @@ async function confirmPost(request: Request, env: Env, url: URL): Promise<Respon
   }
 
   if (lookup.subscriber.status === "subscribed") {
-    const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, lookup.subscriber.id, "manage")}`;
+    const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(env, lookup.subscriber.id, "manage")}`;
     return pageResponse(confirmResultPage({ origin, kind: "already", manageHref: manageUrl }));
   }
 
@@ -606,47 +505,27 @@ async function confirmPost(request: Request, env: Env, url: URL): Promise<Respon
     return pageResponse(resendPage({ origin, token, state: "expired" }), 400);
   }
 
-  const at = now();
-  await run(
-    env.DB,
-    `UPDATE subscribers
-     SET status = 'subscribed', confirmed_at = ?, confirm_hash = NULL,
-         confirm_expires_at = NULL, updated_at = ?
-     WHERE id = ? AND status = 'pending'`,
-    at,
-    at,
-    lookup.subscriber.id,
-  );
+  await db.confirmSubscriber(lookup.subscriber.id, now());
 
-  const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, lookup.subscriber.id, "manage")}`;
+  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(env, lookup.subscriber.id, "manage")}`;
   return pageResponse(confirmResultPage({ origin, kind: "success", manageHref: manageUrl }));
 }
 
 async function subscriberForLink(
   env: Env,
+  db: ProjectScope,
   token: string,
   purpose: "unsubscribe" | "manage",
 ): Promise<SubscriberRow | null> {
   const subscriberId = await parseLinkToken(env, token, purpose);
   if (!subscriberId) return null;
-  return subscriberById(env.DB, subscriberId);
+  return db.subscriberById(subscriberId);
 }
 
-async function unsubscribeSubscriber(env: Env, subscriberId: string): Promise<void> {
-  const at = now();
-  await run(
-    env.DB,
-    "UPDATE subscribers SET status = 'unsubscribed', unsubscribed_at = ?, updated_at = ? WHERE id = ?",
-    at,
-    at,
-    subscriberId,
-  );
-}
-
-async function unsubscribeGet(env: Env, url: URL): Promise<Response> {
+async function unsubscribeGet(env: Env, db: ProjectScope, url: URL): Promise<Response> {
   const origin = siteOrigin(env);
   const token = formValue(null, url, "t");
-  const subscriber = await subscriberForLink(env, token, "unsubscribe");
+  const subscriber = await subscriberForLink(env, db, token, "unsubscribe");
   if (!subscriber) {
     return pageResponse(
       simplePage({
@@ -661,11 +540,16 @@ async function unsubscribeGet(env: Env, url: URL): Promise<Response> {
   return pageResponse(unsubscribePage({ origin, token }));
 }
 
-async function unsubscribePost(request: Request, env: Env, url: URL): Promise<Response> {
+async function unsubscribePost(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+): Promise<Response> {
   const origin = siteOrigin(env);
   const body = await readJson(request);
   const token = formValue(body, url, "t");
-  const subscriber = await subscriberForLink(env, token, "unsubscribe");
+  const subscriber = await subscriberForLink(env, db, token, "unsubscribe");
   if (!subscriber) {
     return pageResponse(
       simplePage({
@@ -677,14 +561,14 @@ async function unsubscribePost(request: Request, env: Env, url: URL): Promise<Re
       400,
     );
   }
-  await unsubscribeSubscriber(env, subscriber.id);
+  await db.unsubscribeSubscriber(subscriber.id, now());
   return pageResponse(unsubscribedPage({ origin }));
 }
 
-async function manageGet(env: Env, url: URL): Promise<Response> {
+async function manageGet(env: Env, db: ProjectScope, url: URL): Promise<Response> {
   const origin = siteOrigin(env);
   const token = formValue(null, url, "t");
-  const subscriber = await subscriberForLink(env, token, "manage");
+  const subscriber = await subscriberForLink(env, db, token, "manage");
   if (!subscriber) {
     return pageResponse(
       simplePage({
@@ -701,11 +585,16 @@ async function manageGet(env: Env, url: URL): Promise<Response> {
   );
 }
 
-async function managePost(request: Request, env: Env, url: URL): Promise<Response> {
+async function managePost(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+): Promise<Response> {
   const origin = siteOrigin(env);
   const body = await readJson(request);
   const token = formValue(body, url, "t");
-  const subscriber = await subscriberForLink(env, token, "manage");
+  const subscriber = await subscriberForLink(env, db, token, "manage");
   if (!subscriber) {
     return pageResponse(
       simplePage({
@@ -719,21 +608,12 @@ async function managePost(request: Request, env: Env, url: URL): Promise<Respons
   }
 
   if (str(body?.action, 20) === "unsubscribe") {
-    await unsubscribeSubscriber(env, subscriber.id);
+    await db.unsubscribeSubscriber(subscriber.id, now());
     return pageResponse(unsubscribedPage({ origin }));
   }
 
-  // Provenance fields (signup_build_channel and signup_version) are intentionally not
-  // editable here: they describe the build that first created the subscription.
   const name = normalizeName(body?.name);
   const channel: Channel = normalizeChannel(body?.channel);
-  await run(
-    env.DB,
-    "UPDATE subscribers SET name = ?, channel = ?, updated_at = ? WHERE id = ?",
-    name,
-    channel,
-    now(),
-    subscriber.id,
-  );
+  await db.updateSubscriberPreferences(subscriber.id, name, channel, now());
   return pageResponse(manageSavedPage({ origin, token, name: name ?? "", channel }));
 }

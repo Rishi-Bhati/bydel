@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { now, uuid } from "./env";
+import { DEFAULT_PROJECT_ID, getSentToday, incrementSendCounts, scope } from "./data";
 import { oneLine } from "./markdown";
 import { mailConfig } from "./settings";
 
@@ -24,37 +25,51 @@ export const mailMode = (env: Env): "resend" | "outbox" =>
   env.MAIL_MODE === "resend" && env.RESEND_API_KEY ? "resend" : "outbox";
 
 /** Records today's sends so the provider cap cannot be exceeded by any sender. */
-export async function countSent(env: Env, n: number): Promise<void> {
-  if (n <= 0) return;
-  const day = new Date().toISOString().slice(0, 10);
-  await env.DB.prepare(
-    `INSERT INTO send_days (day, sent) VALUES (?, ?)
-     ON CONFLICT(day) DO UPDATE SET sent = sent + excluded.sent`,
-  )
-    .bind(day, n)
-    .run();
+export async function countSent(
+  env: Env,
+  n: number,
+  projectId = DEFAULT_PROJECT_ID,
+  categoryId?: string,
+): Promise<void> {
+  const scopes = [projectId];
+  if (categoryId) scopes.push(`${projectId}:${categoryId}`);
+  await incrementSendCounts(env, n, scopes);
 }
 
-export async function sentToday(env: Env): Promise<number> {
-  const day = new Date().toISOString().slice(0, 10);
-  const row = await env.DB.prepare("SELECT sent FROM send_days WHERE day = ?")
-    .bind(day)
-    .first<{ sent: number }>();
-  return row?.sent ?? 0;
+export async function sentToday(env: Env, scopeKey = "*"): Promise<number> {
+  return getSentToday(env, scopeKey);
 }
 
-async function storeInOutbox(env: Env, messages: Message[], purpose: string): Promise<SendResult> {
+async function storeInOutbox(
+  env: Env,
+  messages: Message[],
+  purpose: string,
+  projectId: string,
+): Promise<SendResult> {
   const result: SendResult = { ok: [], failed: [], transport: "outbox" };
-  const stmt = env.DB.prepare(
-    "INSERT INTO mail_outbox (id, to_address, subject, html, text, purpose, created_at) VALUES (?,?,?,?,?,?,?)",
-  );
-  const statements = messages.map((m) => {
+  const config = await mailConfig(env);
+  const from = `${config.fromName} <${config.fromAddress}>`;
+  const at = now();
+  const entries = messages.map((m) => {
     const id = uuid();
     result.ok.push({ to: m.to, providerId: id });
-    return stmt.bind(id, m.to, oneLine(m.subject), m.html, m.text, purpose, now());
+    return {
+      id,
+      categoryId: purpose,
+      to: m.to,
+      from,
+      replyTo: m.replyTo ?? config.replyTo,
+      subject: oneLine(m.subject),
+      headers: m.headers,
+      html: m.html,
+      text: m.text,
+      createdAt: at,
+    };
   });
-  if (statements.length) await env.DB.batch(statements);
-  await countSent(env, messages.length);
+  if (entries.length) {
+    await scope(env, projectId).insertOutbox(entries);
+    await countSent(env, messages.length, projectId, purpose);
+  }
   return result;
 }
 
@@ -65,7 +80,12 @@ interface ResendResponse {
   name?: string;
 }
 
-async function sendWithResend(env: Env, messages: Message[], purpose: string): Promise<SendResult> {
+async function sendWithResend(
+  env: Env,
+  messages: Message[],
+  purpose: string,
+  projectId: string,
+): Promise<SendResult> {
   const result: SendResult = { ok: [], failed: [], transport: "resend" };
   const config = await mailConfig(env);
   const from = `${config.fromName} <${config.fromAddress}>`;
@@ -89,8 +109,7 @@ async function sendWithResend(env: Env, messages: Message[], purpose: string): P
         headers: {
           authorization: `Bearer ${env.RESEND_API_KEY}`,
           "content-type": "application/json",
-          // Batch sends are safe to retry with the same key for the whole chunk.
-          "idempotency-key": `imx-${purpose}-${chunk.map((m) => m.to).join(",").length}-${chunk[0]?.to ?? ""}-${Math.floor(Date.now() / 1000)}`,
+          "idempotency-key": `bydel-${projectId}-${purpose}-${chunk.map((m) => m.to).join(",").length}-${chunk[0]?.to ?? ""}-${Math.floor(Date.now() / 1000)}`,
         },
         body: JSON.stringify(payload),
       });
@@ -115,16 +134,26 @@ async function sendWithResend(env: Env, messages: Message[], purpose: string): P
     }
   }
 
-  if (result.ok.length) await countSent(env, result.ok.length);
+  if (result.ok.length) await countSent(env, result.ok.length, projectId, purpose);
   return result;
 }
 
-export async function sendMessages(env: Env, messages: Message[], purpose = "other"): Promise<SendResult> {
+export async function sendMessages(
+  env: Env,
+  messages: Message[],
+  purpose = "other",
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<SendResult> {
   if (!messages.length) return { ok: [], failed: [], transport: mailMode(env) };
-  if (mailMode(env) === "resend") return sendWithResend(env, messages, purpose);
-  return storeInOutbox(env, messages, purpose);
+  if (mailMode(env) === "resend") return sendWithResend(env, messages, purpose, projectId);
+  return storeInOutbox(env, messages, purpose, projectId);
 }
 
-export async function sendMessage(env: Env, message: Message, purpose = "other"): Promise<SendResult> {
-  return sendMessages(env, [message], purpose);
+export async function sendMessage(
+  env: Env,
+  message: Message,
+  purpose = "other",
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<SendResult> {
+  return sendMessages(env, [message], purpose, projectId);
 }

@@ -1,0 +1,1038 @@
+/**
+ * Project-scoped data layer (isolation rule 5.2).
+ * Every query here automatically binds `project_id = projectId`.
+ * No file outside `src/data/` may touch `env.DB`.
+ */
+import type { Env } from "../env";
+import { now, uuid } from "../env";
+import type {
+  BuildChannel,
+  CampaignRow,
+  CategoryRow,
+  Channel,
+  ConsentMethod,
+  OutboxRow,
+  SenderRow,
+  Source,
+  SubscriberRow,
+  SubscriberStatus,
+} from "./types";
+
+export interface SubscriberFilterInput {
+  query?: string;
+  status?: SubscriberStatus;
+  channel?: string;
+  signupBuild?: string;
+  source?: string;
+  platform?: string;
+  currentBuild?: string;
+}
+
+export interface SubscriberView extends Omit<SubscriberRow, "confirm_hash"> {
+  platforms: { platform: string; version: string | null; build: string | null; lastSeen: string | null }[];
+  linkedInstalls: number;
+}
+
+export interface OverviewStats {
+  counts: {
+    subscribed: number;
+    pending: number;
+    unsubscribed: number;
+    bounced: number;
+    complained: number;
+    beta_pref: number;
+    beta_signup: number;
+    website: number;
+  } | null;
+  skippedInstalls: number;
+  promptEvents: { shown: number; skipped: number; subscribed: number } | null;
+  currentBeta: number;
+  platforms: { platform: string; n: number }[];
+  series: { day: string; n: number }[];
+  byBuild: { channel: string; n: number }[];
+  recentCampaigns: CampaignRow[];
+}
+
+export interface OutboxInsert {
+  id: string;
+  categoryId: string;
+  to: string;
+  from: string;
+  replyTo?: string | null;
+  subject: string;
+  headers?: Record<string, string>;
+  html: string;
+  text: string;
+  createdAt: string;
+}
+
+const CAMPAIGN_SELECT = `project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform,
+  status, total, sent_count, failed_count, queued_at, sent_at, created_at, updated_at`;
+
+export function scope(env: Env, projectId: string) {
+  const db = env.DB;
+
+  const one = async <T>(sql: string, ...args: unknown[]): Promise<T | null> =>
+    (await db.prepare(sql).bind(...args).first<T>()) ?? null;
+
+  const all = async <T>(sql: string, ...args: unknown[]): Promise<T[]> => {
+    const res = await db.prepare(sql).bind(...args).all<T>();
+    return (res.results ?? []) as T[];
+  };
+
+  const run = (sql: string, ...args: unknown[]): Promise<D1Result> =>
+    db.prepare(sql).bind(...args).run();
+
+  function buildSubscriberWhere(filter: SubscriberFilterInput): { clause: string; args: unknown[] } {
+    const where: string[] = ["s.project_id = ?"];
+    const args: unknown[] = [projectId];
+
+    if (filter.query) {
+      where.push("(s.email LIKE ? OR COALESCE(s.name,'') LIKE ?)");
+      args.push(`%${filter.query}%`, `%${filter.query}%`);
+    }
+    if (filter.status) {
+      where.push("s.status = ?");
+      args.push(filter.status);
+    }
+    if (filter.channel) {
+      where.push("s.channel = ?");
+      args.push(filter.channel);
+    }
+    if (filter.signupBuild) {
+      where.push("s.signup_build_channel = ?");
+      args.push(filter.signupBuild);
+    }
+    if (filter.source) {
+      where.push("s.source = ?");
+      args.push(filter.source);
+    }
+    if (filter.platform) {
+      where.push(
+        "EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.project_id = s.project_id AND p.subscriber_id = s.id AND p.platform = ?)",
+      );
+      args.push(filter.platform);
+    }
+    if (filter.currentBuild) {
+      where.push(
+        "EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.project_id = s.project_id AND p.subscriber_id = s.id AND p.last_build_channel = ?)",
+      );
+      args.push(filter.currentBuild);
+    }
+    return { clause: `WHERE ${where.join(" AND ")}`, args };
+  }
+
+  return {
+    projectId,
+
+    // --- Subscribers ------------------------------------------------------
+
+    subscriberByEmail(email: string): Promise<SubscriberRow | null> {
+      return one<SubscriberRow>(
+        "SELECT * FROM subscribers WHERE project_id = ? AND email = ?",
+        projectId,
+        email,
+      );
+    },
+
+    subscriberById(id: string): Promise<SubscriberRow | null> {
+      return one<SubscriberRow>(
+        "SELECT * FROM subscribers WHERE project_id = ? AND id = ?",
+        projectId,
+        id,
+      );
+    },
+
+    async createSubscriber(input: {
+      id: string;
+      email: string;
+      name: string | null;
+      status?: SubscriberStatus;
+      channel: Channel;
+      signupBuildChannel: BuildChannel;
+      source: Source;
+      signupVersion: string | null;
+      confirmHash: string | null;
+      confirmExpiresAt: string | null;
+      confirmedAt?: string | null;
+      consentMethod?: ConsentMethod;
+      consentSource?: string;
+      consentAt?: string | null;
+      at: string;
+    }): Promise<void> {
+      await run(
+        `INSERT INTO subscribers
+           (project_id, id, email, name, status, channel, signup_build_channel, source, signup_version,
+            confirm_hash, confirm_expires_at, confirmed_at, unsubscribed_at,
+            consent_method, consent_source, consent_at, consent_text_version,
+            last_seen_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?)`,
+        projectId,
+        input.id,
+        input.email,
+        input.name,
+        input.status ?? "pending",
+        input.channel,
+        input.signupBuildChannel,
+        input.source,
+        input.signupVersion,
+        input.confirmHash,
+        input.confirmExpiresAt,
+        input.confirmedAt ?? null,
+        input.consentMethod ?? "double_opt_in",
+        input.consentSource ?? (input.source === "website" ? "website" : "app"),
+        input.consentAt ?? null,
+        input.at,
+        input.at,
+      );
+    },
+
+    async updateSubscriberFields(
+      id: string,
+      patch: {
+        name?: string | null;
+        channel?: Channel;
+        status?: SubscriberStatus;
+        at: string;
+      },
+    ): Promise<boolean> {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        args.push(patch.name);
+      }
+      if (patch.channel !== undefined) {
+        sets.push("channel = ?");
+        args.push(patch.channel);
+      }
+      if (patch.status !== undefined) {
+        sets.push("status = ?");
+        args.push(patch.status);
+        if (patch.status === "subscribed") {
+          sets.push("confirmed_at = COALESCE(confirmed_at, ?)");
+          args.push(patch.at);
+          sets.push("consent_at = COALESCE(consent_at, ?)");
+          args.push(patch.at);
+        }
+        if (patch.status === "unsubscribed") {
+          sets.push("unsubscribed_at = ?");
+          args.push(patch.at);
+        }
+      }
+      if (!sets.length) return false;
+      sets.push("updated_at = ?");
+      args.push(patch.at, projectId, id);
+      await run(`UPDATE subscribers SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+      return true;
+    },
+
+    async deleteSubscriber(id: string): Promise<void> {
+      await db.batch([
+        db.prepare("DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
+        db.prepare("DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
+        db.prepare("DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
+        db.prepare("DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
+        db.prepare("DELETE FROM subscribers WHERE project_id = ? AND id = ?").bind(projectId, id),
+      ]);
+    },
+
+    async listSubscribers(
+      filter: SubscriberFilterInput,
+      limit: number,
+      offset: number,
+    ): Promise<{ total: number; rows: SubscriberRow[] }> {
+      const { clause, args } = buildSubscriberWhere(filter);
+      const total = await one<{ n: number }>(`SELECT COUNT(*) AS n FROM subscribers s ${clause}`, ...args);
+      const rows = await all<SubscriberRow>(
+        `SELECT s.* FROM subscribers s ${clause} ORDER BY s.created_at DESC LIMIT ? OFFSET ?`,
+        ...args,
+        limit,
+        offset,
+      );
+      return { total: total?.n ?? 0, rows };
+    },
+
+    async decorateSubscribers(rows: SubscriberRow[]): Promise<SubscriberView[]> {
+      if (!rows.length) return [];
+      const ids = rows.map((r) => r.id);
+      const placeholders = ids.map(() => "?").join(",");
+      const platforms = await all<{
+        subscriber_id: string;
+        platform: string;
+        last_version: string | null;
+        last_build_channel: string | null;
+        last_seen_at: string | null;
+      }>(
+        `SELECT subscriber_id, platform, last_version, last_build_channel, last_seen_at
+         FROM subscriber_platforms
+         WHERE project_id = ? AND subscriber_id IN (${placeholders})
+         ORDER BY platform`,
+        projectId,
+        ...ids,
+      );
+      const installs = await all<{ subscriber_id: string; n: number }>(
+        `SELECT subscriber_id, COUNT(*) AS n FROM subscriber_installs
+         WHERE project_id = ? AND subscriber_id IN (${placeholders})
+         GROUP BY subscriber_id`,
+        projectId,
+        ...ids,
+      );
+      const installCount = new Map(installs.map((i) => [i.subscriber_id, i.n]));
+
+      return rows.map(({ confirm_hash: _ignored, ...row }) => ({
+        ...row,
+        platforms: platforms
+          .filter((p) => p.subscriber_id === row.id)
+          .map((p) => ({
+            platform: p.platform,
+            version: p.last_version,
+            build: p.last_build_channel,
+            lastSeen: p.last_seen_at,
+          })),
+        linkedInstalls: installCount.get(row.id) ?? 0,
+      }));
+    },
+
+    async touchPlatform(
+      subscriberId: string,
+      platform: string,
+      version: string | null,
+      buildChannel: string | null,
+      seenAt: string,
+    ): Promise<void> {
+      await run(
+        `INSERT INTO subscriber_platforms
+           (project_id, subscriber_id, platform, last_version, last_build_channel, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, subscriber_id, platform) DO UPDATE SET
+           last_version = excluded.last_version,
+           last_build_channel = excluded.last_build_channel,
+           last_seen_at = excluded.last_seen_at`,
+        projectId,
+        subscriberId,
+        platform,
+        version,
+        buildChannel,
+        seenAt,
+      );
+    },
+
+    async touchSeenPlatform(
+      subscriberId: string,
+      platform: string,
+      version: string | null,
+      buildChannel: string | null,
+      seenAt: string,
+    ): Promise<void> {
+      await run(
+        `INSERT INTO subscriber_platforms
+           (project_id, subscriber_id, platform, last_version, last_build_channel, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, subscriber_id, platform) DO UPDATE SET
+           last_version = COALESCE(excluded.last_version, subscriber_platforms.last_version),
+           last_build_channel = COALESCE(excluded.last_build_channel, subscriber_platforms.last_build_channel),
+           last_seen_at = excluded.last_seen_at`,
+        projectId,
+        subscriberId,
+        platform,
+        version,
+        buildChannel,
+        seenAt,
+      );
+    },
+
+    async linkInstall(
+      installId: string,
+      subscriberId: string,
+      platform: string | null,
+      version: string | null,
+      buildChannel: string | null,
+      linkedAt: string,
+    ): Promise<void> {
+      await run(
+        `INSERT INTO subscriber_installs (project_id, install_id, subscriber_id, linked_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(project_id, install_id) DO UPDATE SET
+           subscriber_id = excluded.subscriber_id,
+           linked_at = excluded.linked_at`,
+        projectId,
+        installId,
+        subscriberId,
+        linkedAt,
+      );
+      await run(
+        `INSERT OR IGNORE INTO install_events
+           (project_id, install_id, event, platform, version, build_channel, created_at)
+         VALUES (?, ?, 'subscribed', ?, ?, ?, ?)`,
+        projectId,
+        installId,
+        platform,
+        version,
+        buildChannel,
+        linkedAt,
+      );
+    },
+
+    async findInstallSubscriber(installId: string): Promise<string | null> {
+      const row = await one<{ subscriber_id: string }>(
+        "SELECT subscriber_id FROM subscriber_installs WHERE project_id = ? AND install_id = ?",
+        projectId,
+        installId,
+      );
+      return row?.subscriber_id ?? null;
+    },
+
+    async recordInstallEvent(input: {
+      installId: string;
+      event: string;
+      platform: string | null;
+      version: string | null;
+      buildChannel: string | null;
+      at: string;
+    }): Promise<void> {
+      await run(
+        `INSERT OR IGNORE INTO install_events
+           (project_id, install_id, event, platform, version, build_channel, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        projectId,
+        input.installId,
+        input.event,
+        input.platform,
+        input.version,
+        input.buildChannel,
+        input.at,
+      );
+    },
+
+    async touchSubscriberLastSeen(id: string, at: string): Promise<void> {
+      await run("UPDATE subscribers SET last_seen_at = ? WHERE project_id = ? AND id = ?", at, projectId, id);
+    },
+
+    async updateSubscriberName(id: string, name: string | null, at: string): Promise<void> {
+      await run(
+        "UPDATE subscribers SET name = COALESCE(?, name), updated_at = ? WHERE project_id = ? AND id = ?",
+        name,
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    async updatePendingConfirmation(
+      id: string,
+      name: string | null,
+      confirmHash: string,
+      confirmExpiresAt: string,
+      at: string,
+      onlyIfPending = false,
+    ): Promise<void> {
+      const sql = onlyIfPending
+        ? `UPDATE subscribers
+           SET confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
+           WHERE project_id = ? AND id = ? AND status = 'pending'`
+        : `UPDATE subscribers
+           SET name = COALESCE(?, name), confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
+           WHERE project_id = ? AND id = ?`;
+      if (onlyIfPending) {
+        await run(sql, confirmHash, confirmExpiresAt, at, projectId, id);
+      } else {
+        await run(sql, name, confirmHash, confirmExpiresAt, at, projectId, id);
+      }
+    },
+
+    async refreshSubscribedSubscriber(id: string, name: string | null, at: string): Promise<void> {
+      await run(
+        "UPDATE subscribers SET name = COALESCE(?, name), last_seen_at = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+        name,
+        at,
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    async restartSubscriber(
+      id: string,
+      name: string | null,
+      confirmHash: string,
+      confirmExpiresAt: string,
+      at: string,
+    ): Promise<void> {
+      await run(
+        `UPDATE subscribers
+         SET name = COALESCE(?, name), status = 'pending', confirmed_at = NULL,
+             unsubscribed_at = NULL, confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
+         WHERE project_id = ? AND id = ?`,
+        name,
+        confirmHash,
+        confirmExpiresAt,
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    async confirmSubscriber(id: string, at: string): Promise<void> {
+      await run(
+        `UPDATE subscribers
+         SET status = 'subscribed', confirmed_at = ?, consent_at = COALESCE(consent_at, ?),
+             confirm_hash = NULL, confirm_expires_at = NULL, updated_at = ?
+         WHERE project_id = ? AND id = ? AND status = 'pending'`,
+        at,
+        at,
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    async unsubscribeSubscriber(id: string, at: string): Promise<void> {
+      await run(
+        "UPDATE subscribers SET status = 'unsubscribed', unsubscribed_at = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+        at,
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    async updateSubscriberPreferences(id: string, name: string | null, channel: Channel, at: string): Promise<void> {
+      await run(
+        "UPDATE subscribers SET name = ?, channel = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+        name,
+        channel,
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    // --- Overview ---------------------------------------------------------
+
+    async overviewStats(since: string): Promise<OverviewStats> {
+      const counts = await one<NonNullable<OverviewStats["counts"]>>(
+        `SELECT
+           SUM(CASE WHEN status = 'subscribed' THEN 1 ELSE 0 END) AS subscribed,
+           SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+           SUM(CASE WHEN status = 'unsubscribed' THEN 1 ELSE 0 END) AS unsubscribed,
+           SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) AS bounced,
+           SUM(CASE WHEN status = 'complained' THEN 1 ELSE 0 END) AS complained,
+           SUM(CASE WHEN status = 'subscribed' AND channel = 'beta' THEN 1 ELSE 0 END) AS beta_pref,
+           SUM(CASE WHEN status = 'subscribed' AND signup_build_channel = 'beta' THEN 1 ELSE 0 END) AS beta_signup,
+           SUM(CASE WHEN signup_build_channel = 'website' THEN 1 ELSE 0 END) AS website
+         FROM subscribers WHERE project_id = ?`,
+        projectId,
+      );
+
+      const skipped = await one<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT install_id FROM install_events
+           WHERE project_id = ?
+             AND event IN ('deferred','never')
+             AND install_id NOT IN (SELECT install_id FROM subscriber_installs WHERE project_id = ?)
+           GROUP BY install_id)`,
+        projectId,
+        projectId,
+      );
+
+      const promptEvents = await one<{ shown: number; skipped: number; subscribed: number }>(
+        `SELECT
+           SUM(CASE WHEN event = 'prompt_shown' THEN 1 ELSE 0 END) AS shown,
+           SUM(CASE WHEN event IN ('deferred','never') THEN 1 ELSE 0 END) AS skipped,
+           SUM(CASE WHEN event = 'subscribed' THEN 1 ELSE 0 END) AS subscribed
+         FROM install_events WHERE project_id = ?`,
+        projectId,
+      );
+
+      const currentBeta = await one<{ n: number }>(
+        `SELECT COUNT(DISTINCT p.subscriber_id) AS n FROM subscriber_platforms p
+         JOIN subscribers s ON s.project_id = p.project_id AND s.id = p.subscriber_id
+         WHERE p.project_id = ? AND p.last_build_channel = 'beta' AND s.status = 'subscribed'`,
+        projectId,
+      );
+
+      const platforms = await all<{ platform: string; n: number }>(
+        `SELECT p.platform AS platform, COUNT(*) AS n FROM subscriber_platforms p
+         JOIN subscribers s ON s.project_id = p.project_id AND s.id = p.subscriber_id
+         WHERE p.project_id = ? AND s.status = 'subscribed'
+         GROUP BY p.platform ORDER BY n DESC`,
+        projectId,
+      );
+
+      const series = await all<{ day: string; n: number }>(
+        `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM subscribers
+         WHERE project_id = ? AND substr(created_at, 1, 10) >= ?
+         GROUP BY day ORDER BY day`,
+        projectId,
+        since,
+      );
+
+      const byBuild = await all<{ channel: string; n: number }>(
+        `SELECT signup_build_channel AS channel, COUNT(*) AS n FROM subscribers
+         WHERE project_id = ? AND status = 'subscribed'
+         GROUP BY signup_build_channel`,
+        projectId,
+      );
+
+      const recentCampaigns = await all<CampaignRow>(
+        `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? ORDER BY created_at DESC LIMIT 5`,
+        projectId,
+      );
+
+      return {
+        counts,
+        skippedInstalls: skipped?.n ?? 0,
+        promptEvents,
+        currentBeta: currentBeta?.n ?? 0,
+        platforms,
+        series,
+        byBuild,
+        recentCampaigns,
+      };
+    },
+
+    // --- Campaigns --------------------------------------------------------
+
+    listCampaigns(limit = 100): Promise<CampaignRow[]> {
+      return all<CampaignRow>(
+        `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? ORDER BY created_at DESC LIMIT ?`,
+        projectId,
+        limit,
+      );
+    },
+
+    getCampaign(id: string): Promise<CampaignRow | null> {
+      return one<CampaignRow>(
+        `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? AND id = ?`,
+        projectId,
+        id,
+      );
+    },
+
+    async createCampaign(input: {
+      id: string;
+      categoryId?: string;
+      layoutId?: string | null;
+      subject: string;
+      preview: string;
+      bodyMd: string;
+      audience: CampaignRow["audience"];
+      platform: string | null;
+      at: string;
+    }): Promise<void> {
+      await run(
+        `INSERT INTO campaigns
+           (project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+        projectId,
+        input.id,
+        input.categoryId ?? "updates",
+        input.layoutId ?? null,
+        input.subject,
+        input.preview,
+        input.bodyMd,
+        input.audience,
+        input.platform,
+        input.at,
+        input.at,
+      );
+    },
+
+    async updateCampaignFields(
+      id: string,
+      sets: string[],
+      args: unknown[],
+      at: string,
+    ): Promise<CampaignRow | null> {
+      await run(
+        `UPDATE campaigns SET ${[...sets, "updated_at = ?"].join(", ")} WHERE project_id = ? AND id = ?`,
+        ...args,
+        at,
+        projectId,
+        id,
+      );
+      return one<CampaignRow>(
+        `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? AND id = ?`,
+        projectId,
+        id,
+      );
+    },
+
+    async deleteCampaign(id: string): Promise<void> {
+      await db.batch([
+        db.prepare("DELETE FROM campaign_recipients WHERE project_id = ? AND campaign_id = ?").bind(projectId, id),
+        db.prepare("DELETE FROM campaigns WHERE project_id = ? AND id = ?").bind(projectId, id),
+      ]);
+    },
+
+    async cancelCampaign(id: string, at: string): Promise<number> {
+      await run(
+        "UPDATE campaigns SET status = 'cancelled', updated_at = ? WHERE project_id = ? AND id = ?",
+        at,
+        projectId,
+        id,
+      );
+      const res = await run(
+        `UPDATE campaign_recipients SET status = 'skipped'
+         WHERE project_id = ? AND campaign_id = ? AND status = 'queued'`,
+        projectId,
+        id,
+      );
+      return res.meta.changes ?? 0;
+    },
+
+    async estimateAudience(audience: CampaignRow["audience"], platform: string | null): Promise<number> {
+      const where = ["s.project_id = ?", "s.status = 'subscribed'"];
+      const args: unknown[] = [projectId];
+      if (audience === "beta") where.push("s.channel = 'beta'");
+      else if (audience === "stable") where.push("s.channel = 'stable'");
+      if (platform) {
+        where.push(
+          "EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.project_id = s.project_id AND p.subscriber_id = s.id AND p.platform = ?)",
+        );
+        args.push(platform);
+      }
+      const row = await one<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM subscribers s WHERE ${where.join(" AND ")}`,
+        ...args,
+      );
+      return row?.n ?? 0;
+    },
+
+    async queueCampaignRecipients(
+      campaignId: string,
+      audience: CampaignRow["audience"],
+      platform: string | null,
+      at: string,
+    ): Promise<number> {
+      const where = ["s.project_id = ?", "s.status = 'subscribed'"];
+      const args: unknown[] = [projectId];
+      if (audience === "beta") where.push("s.channel = 'beta'");
+      if (audience === "stable") where.push("s.channel = 'stable'");
+      if (platform) {
+        where.push(
+          "EXISTS (SELECT 1 FROM subscriber_platforms p WHERE p.project_id = s.project_id AND p.subscriber_id = s.id AND p.platform = ?)",
+        );
+        args.push(platform);
+      }
+
+      const recipients = await all<{ id: string }>(
+        `SELECT s.id FROM subscribers s WHERE ${where.join(" AND ")} ORDER BY s.created_at ASC`,
+        ...args,
+      );
+
+      const stmt = db.prepare(
+        `INSERT OR IGNORE INTO campaign_recipients (project_id, campaign_id, subscriber_id, status)
+         VALUES (?, ?, ?, 'queued')`,
+      );
+      for (let i = 0; i < recipients.length; i += 50) {
+        const chunk = recipients.slice(i, i + 50);
+        await db.batch(chunk.map((r) => stmt.bind(projectId, campaignId, r.id)));
+      }
+
+      await run(
+        `UPDATE campaigns SET status = 'queued', queued_at = ?, total = ?, sent_count = 0,
+           failed_count = 0, sent_at = NULL, updated_at = ?
+         WHERE project_id = ? AND id = ?`,
+        at,
+        recipients.length,
+        at,
+        projectId,
+        campaignId,
+      );
+      return recipients.length;
+    },
+
+    getPendingRecipients(
+      campaignId: string,
+      limit: number,
+    ): Promise<{ subscriber_id: string; email: string; message_id: string | null }[]> {
+      return all<{ subscriber_id: string; email: string; message_id: string | null }>(
+        `SELECT r.subscriber_id, s.email, r.message_id
+         FROM campaign_recipients r
+         JOIN subscribers s ON s.project_id = r.project_id AND s.id = r.subscriber_id
+         WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued'
+         ORDER BY r.rowid LIMIT ?`,
+        projectId,
+        campaignId,
+        limit,
+      );
+    },
+
+    async markRecipientsSkipped(campaignId: string, subscriberIds: string[]): Promise<void> {
+      if (!subscriberIds.length) return;
+      const stmt = db.prepare(
+        `UPDATE campaign_recipients SET status = 'skipped'
+         WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
+      );
+      for (let i = 0; i < subscriberIds.length; i += 50) {
+        await db.batch(subscriberIds.slice(i, i + 50).map((id) => stmt.bind(projectId, campaignId, id)));
+      }
+    },
+
+    async setCampaignStatus(
+      campaignId: string,
+      status: CampaignRow["status"],
+      at: string,
+      counts?: { sent: number; failed: number },
+    ): Promise<void> {
+      if (counts) {
+        await run(
+          `UPDATE campaigns SET sent_count = ?, failed_count = ?, status = ?,
+             sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END, updated_at = ?
+           WHERE project_id = ? AND id = ?`,
+          counts.sent,
+          counts.failed,
+          status,
+          status,
+          at,
+          at,
+          projectId,
+          campaignId,
+        );
+      } else {
+        await run(
+          `UPDATE campaigns SET status = ?,
+             sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END, updated_at = ?
+           WHERE project_id = ? AND id = ?`,
+          status,
+          status,
+          at,
+          at,
+          projectId,
+          campaignId,
+        );
+      }
+    },
+
+    async recordRecipientSendOutcome(input: {
+      campaignId: string;
+      categoryId: string;
+      subscriberId: string;
+      existingMessageId: string | null;
+      providerId?: string;
+      error?: string;
+      connectionId: string;
+      senderId: string;
+      at: string;
+    }): Promise<void> {
+      const msgId = input.existingMessageId ?? uuid();
+      const existing = input.existingMessageId
+        ? await one<{ attempts: number }>(
+            "SELECT attempts FROM messages WHERE id = ? AND project_id = ?",
+            msgId,
+            projectId,
+          )
+        : null;
+      const attempts = (existing?.attempts ?? 0) + 1;
+      const ok = Boolean(input.providerId);
+      const msgStatus = ok ? "sent" : "failed";
+      const recStatus = ok ? "sent" : attempts >= 5 ? "failed" : "queued";
+
+      if (existing) {
+        await run(
+          `UPDATE messages SET remote_id = COALESCE(?, remote_id), status = ?, error = ?, attempts = ?, updated_at = ?
+           WHERE id = ? AND project_id = ?`,
+          input.providerId ?? null,
+          msgStatus,
+          ok ? null : (input.error ?? "send failed"),
+          attempts,
+          input.at,
+          msgId,
+          projectId,
+        );
+      } else {
+        await run(
+          `INSERT INTO messages
+             (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+              idempotency_key, remote_id, status, error, attempts, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          msgId,
+          projectId,
+          input.categoryId,
+          input.campaignId,
+          input.subscriberId,
+          input.senderId,
+          input.connectionId,
+          `bydel:local:${projectId}:${input.categoryId}:${msgId}`,
+          input.providerId ?? null,
+          msgStatus,
+          ok ? null : (input.error ?? "send failed"),
+          attempts,
+          input.at,
+          input.at,
+        );
+      }
+
+      await run(
+        `UPDATE campaign_recipients SET status = ?, message_id = ?
+         WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status = 'queued'`,
+        recStatus,
+        msgId,
+        projectId,
+        input.campaignId,
+        input.subscriberId,
+      );
+    },
+
+    async getCampaignRecipientCounts(
+      campaignId: string,
+    ): Promise<{ sent: number; failed: number; left: number }> {
+      const counts = await one<{ sent: number; failed: number; left: number }>(
+        `SELECT
+           SUM(CASE WHEN status IN ('sent','skipped') THEN 1 ELSE 0 END) AS sent,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS left
+         FROM campaign_recipients WHERE project_id = ? AND campaign_id = ?`,
+        projectId,
+        campaignId,
+      );
+      return { sent: counts?.sent ?? 0, failed: counts?.failed ?? 0, left: counts?.left ?? 0 };
+    },
+
+    getCampaignBreakdown(campaignId: string): Promise<{ status: string; n: number }[]> {
+      return all<{ status: string; n: number }>(
+        `SELECT status, COUNT(*) AS n FROM campaign_recipients
+         WHERE project_id = ? AND campaign_id = ? GROUP BY status`,
+        projectId,
+        campaignId,
+      );
+    },
+
+    // --- Outbox -----------------------------------------------------------
+
+    async insertOutbox(entries: OutboxInsert[]): Promise<void> {
+      if (!entries.length) return;
+      const stmt = db.prepare(
+        `INSERT INTO mail_outbox
+           (id, project_id, category_id, to_address, from_address, reply_to, subject, headers, html, text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      await db.batch(
+        entries.map((e) =>
+          stmt.bind(
+            e.id,
+            projectId,
+            e.categoryId,
+            e.to,
+            e.from,
+            e.replyTo ?? null,
+            e.subject,
+            JSON.stringify(e.headers ?? {}),
+            e.html,
+            e.text,
+            e.createdAt,
+          ),
+        ),
+      );
+    },
+
+    listOutbox(limit = 50): Promise<
+      { id: string; to_address: string; subject: string; purpose: string; created_at: string }[]
+    > {
+      return all<{ id: string; to_address: string; subject: string; purpose: string; created_at: string }>(
+        `SELECT id, to_address, subject, category_id AS purpose, created_at
+         FROM mail_outbox WHERE project_id = ? ORDER BY created_at DESC LIMIT ?`,
+        projectId,
+        limit,
+      );
+    },
+
+    getOutboxItem(id: string): Promise<OutboxRow | null> {
+      return one<OutboxRow>(
+        "SELECT * FROM mail_outbox WHERE project_id = ? AND id = ?",
+        projectId,
+        id,
+      );
+    },
+
+    async clearOutbox(): Promise<void> {
+      await run("DELETE FROM mail_outbox WHERE project_id = ?", projectId);
+    },
+
+    // --- Senders, layouts, categories -------------------------------------
+
+    listSenders(): Promise<SenderRow[]> {
+      return all<SenderRow>("SELECT * FROM senders WHERE project_id = ? ORDER BY id ASC", projectId);
+    },
+
+    async createSender(input: {
+      id: string;
+      label: string;
+      fromName: string;
+      fromAddress: string;
+      replyTo?: string | null;
+      connectionId?: string | null;
+      checkStatus?: "unchecked" | "ok" | "rejected";
+    }): Promise<void> {
+      await run(
+        `INSERT INTO senders (project_id, id, label, from_name, from_address, reply_to, connection_id, check_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        projectId,
+        input.id,
+        input.label,
+        input.fromName,
+        input.fromAddress,
+        input.replyTo ?? null,
+        input.connectionId ?? null,
+        input.checkStatus ?? "ok",
+      );
+    },
+
+    async createLayout(input: { id: string; name: string; html: string; text: string; at?: string }): Promise<void> {
+      await run(
+        `INSERT INTO layouts (project_id, id, name, html, text, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        projectId,
+        input.id,
+        input.name,
+        input.html,
+        input.text,
+        input.at ?? now(),
+      );
+    },
+
+    listCategories(): Promise<CategoryRow[]> {
+      return all<CategoryRow>("SELECT * FROM categories WHERE project_id = ? ORDER BY builtin DESC, id ASC", projectId);
+    },
+
+    async createCategory(input: {
+      id: string;
+      type: CategoryRow["type"];
+      label: string;
+      description?: string;
+      enabled?: boolean;
+      senderId?: string | null;
+      replyTo?: string | null;
+      layoutId?: string | null;
+      defaultAudience?: string | null;
+      dailyShare?: number | null;
+      priority?: CategoryRow["priority"];
+      builtin?: boolean;
+    }): Promise<void> {
+      await run(
+        `INSERT INTO categories
+           (project_id, id, type, label, description, enabled, sender_id, reply_to, layout_id,
+            default_audience, daily_share, priority, builtin)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        projectId,
+        input.id,
+        input.type,
+        input.label,
+        input.description ?? "",
+        input.enabled === false ? 0 : 1,
+        input.senderId ?? null,
+        input.replyTo ?? null,
+        input.layoutId ?? null,
+        input.defaultAudience ?? null,
+        input.dailyShare ?? null,
+        input.priority ?? "normal",
+        input.builtin ? 1 : 0,
+      );
+    },
+  };
+}
+
+export type ProjectScope = ReturnType<typeof scope>;
