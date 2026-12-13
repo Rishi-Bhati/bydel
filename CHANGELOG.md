@@ -32,7 +32,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   records with rollups, webhook routing, and the outbox adapter.
 - Public API v1 for subscribers (`/v1/subscribe`, `/v1/status`, `/v1/events`) with per-project tokens, CORS,
   rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
-- TypeScript (`clients/typescript/`) and Rust (`clients/rust/`) client libraries.
+- TypeScript (`clients/typescript/`), Rust (`clients/rust/`), and Kotlin/Android (`clients/kotlin/`)
+  client libraries.
 - Public signup abuse protection (S1): per-address confirmation throttling (1 per project / 3 per instance
   per 24 hours, HMAC-keyed), confirmation emails never include requester-supplied text or untrusted origins,
   identical replies in every subscribe state, and automatic 7-day clean-up of unconfirmed signups.
