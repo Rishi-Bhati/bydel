@@ -87,11 +87,18 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
         { email: victim, name: `Attacker Payload ${i}` },
         ip,
       );
-      expect(res.status).toBe(200);
-      bodies.push(await res.text());
+      // S3 attack mode may trip mid-burst and answer 403 challenge_required instead;
+      // the S1 guarantee under test is at most one email and identical 200 replies.
+      expect([200, 403]).toContain(res.status);
+      const bodyText = await res.text();
+      if (res.status === 403) {
+        expect(JSON.parse(bodyText).error).toBe("challenge_required");
+      } else {
+        bodies.push(bodyText);
+      }
     }
 
-    // Every single reply is identical.
+    // Every 200 reply is identical.
     expect(new Set(bodies).size).toBe(1);
     expect(JSON.parse(bodies[0]!)).toEqual({ ok: true, next: "check_email" });
 
@@ -122,8 +129,10 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     for (let i = 0; i < 100; i++) {
       const ip = `203.0.113.${(i % 200) + 1}`;
       const res = await jsonSubscribe(`/p/${clash.projectA}`, { email: clash.sharedEmail }, ip);
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ ok: true, next: "check_email" });
+      expect([200, 403]).toContain(res.status);
+      const parsed = (await res.json()) as { ok?: boolean; next?: string; error?: string };
+      if (res.status === 403) expect(parsed.error).toBe("challenge_required");
+      else expect(parsed).toEqual({ ok: true, next: "check_email" });
     }
     const subOutbox = (await dbA.listOutbox(200)).filter((m) => m.to_address === clash.sharedEmail);
     expect(subOutbox).toHaveLength(1);
@@ -151,8 +160,10 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     for (let i = 0; i < 100; i++) {
       const ip = `203.0.114.${(i % 200) + 1}`;
       const res = await jsonSubscribe(`/p/${clash.projectA}`, { email: unsubEmail }, ip);
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ ok: true, next: "check_email" });
+      expect([200, 403]).toContain(res.status);
+      const parsed = (await res.json()) as { ok?: boolean; next?: string; error?: string };
+      if (res.status === 403) expect(parsed.error).toBe("challenge_required");
+      else expect(parsed).toEqual({ ok: true, next: "check_email" });
     }
     const unsubOutbox = (await dbA.listOutbox(200)).filter((m) => m.to_address === unsubEmail);
     expect(unsubOutbox).toHaveLength(1);

@@ -6,7 +6,7 @@
  */
 import type { Env } from "../env";
 import { now } from "../env";
-import type { ConfigHistoryRow, InstanceRow, ProjectRow, ProjectStatus } from "./types";
+import type { ConfigHistoryRow, DisposableDomainRow, InstanceRow, ProjectRow, ProjectStatus } from "./types";
 
 export const DEFAULT_PROJECT_ID = "default";
 
@@ -224,6 +224,99 @@ export async function listProjectsWithExpiredPending(
     .bind(cutoffNow, sevenDaysAgo, limit)
     .all<{ project_id: string }>();
   return (results ?? []).map((r) => r.project_id);
+}
+
+export async function listActiveAutoAttackProjects(env: Env): Promise<string[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT project_id FROM project_attack_state WHERE auto_active = 1",
+  ).all<{ project_id: string }>();
+  return ((results ?? []) as { project_id: string }[]).map((r) => r.project_id);
+}
+
+export async function cleanupAllSignupRateWindows(env: Env, olderThanWindowStart: number): Promise<void> {
+  await env.DB.prepare("DELETE FROM signup_rate_windows WHERE window_start < ?")
+    .bind(olderThanWindowStart)
+    .run();
+}
+
+export async function listDisposableDomains(
+  env: Env,
+  opts: { query?: string; limit?: number; offset?: number } = {},
+): Promise<{ total: number; rows: DisposableDomainRow[] }> {
+  const limit = Math.min(Math.max(opts.limit ?? 200, 1), 1000);
+  const offset = Math.max(opts.offset ?? 0, 0);
+  const q = opts.query?.trim().toLowerCase();
+
+  if (q) {
+    const like = `%${q}%`;
+    const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM disposable_domains WHERE domain LIKE ?")
+      .bind(like)
+      .first<{ n: number }>();
+    const { results } = await env.DB.prepare(
+      "SELECT domain, source, created_at FROM disposable_domains WHERE domain LIKE ? ORDER BY domain ASC LIMIT ? OFFSET ?",
+    )
+      .bind(like, limit, offset)
+      .all<DisposableDomainRow>();
+    return { total: totalRow?.n ?? 0, rows: (results ?? []) as DisposableDomainRow[] };
+  }
+
+  const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM disposable_domains").first<{ n: number }>();
+  const { results } = await env.DB.prepare(
+    "SELECT domain, source, created_at FROM disposable_domains ORDER BY domain ASC LIMIT ? OFFSET ?",
+  )
+    .bind(limit, offset)
+    .all<DisposableDomainRow>();
+  return { total: totalRow?.n ?? 0, rows: (results ?? []) as DisposableDomainRow[] };
+}
+
+export async function hasAnyDisposableDomain(env: Env, domains: string[]): Promise<boolean> {
+  if (!domains.length) return false;
+  const placeholders = domains.map(() => "?").join(",");
+  const row = await env.DB.prepare(`SELECT 1 AS hit FROM disposable_domains WHERE domain IN (${placeholders}) LIMIT 1`)
+    .bind(...domains)
+    .first<{ hit: number }>();
+  return row?.hit === 1;
+}
+
+export async function addDisposableDomains(
+  env: Env,
+  domains: string[],
+  source: "builtin" | "custom" = "custom",
+  at = now(),
+): Promise<number> {
+  if (!domains.length) return 0;
+  const unique = [...new Set(domains)];
+  const stmt = env.DB.prepare(
+    `INSERT INTO disposable_domains (domain, source, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(domain) DO UPDATE SET source = excluded.source`,
+  );
+  for (let i = 0; i < unique.length; i += 50) {
+    await env.DB.batch(unique.slice(i, i + 50).map((d) => stmt.bind(d, source, at)));
+  }
+  return unique.length;
+}
+
+export async function removeDisposableDomain(env: Env, domain: string): Promise<boolean> {
+  const res = await env.DB.prepare("DELETE FROM disposable_domains WHERE domain = ?").bind(domain).run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function replaceDisposableDomains(
+  env: Env,
+  domains: string[],
+  source: "builtin" | "custom" = "builtin",
+  at = now(),
+): Promise<number> {
+  const unique = [...new Set(domains)];
+  await env.DB.prepare("DELETE FROM disposable_domains").run();
+  if (!unique.length) return 0;
+  const stmt = env.DB.prepare(
+    "INSERT OR IGNORE INTO disposable_domains (domain, source, created_at) VALUES (?, ?, ?)",
+  );
+  for (let i = 0; i < unique.length; i += 50) {
+    await env.DB.batch(unique.slice(i, i + 50).map((d) => stmt.bind(d, source, at)));
+  }
+  return unique.length;
 }
 
 export async function addSuppression(

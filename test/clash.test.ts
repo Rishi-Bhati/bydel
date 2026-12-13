@@ -1009,6 +1009,70 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeA.listPublicRequests()).map((r) => r.endpoint)).toEqual(["subscribe"]);
     expect((await scopeB.listPublicRequests()).map((r) => r.endpoint)).toEqual(["events"]);
   },
+
+  async getAttackState({ scopeA, scopeB }) {
+    await scopeA.upsertAttackState({
+      manualEnabled: true,
+      autoActive: false,
+      autoTriggeredAt: null,
+      autoReason: null,
+      baselinePerWindow: 1,
+      lastWindowCount: 2,
+      quietWindows: 0,
+      updatedAt: T1,
+    });
+    expect((await scopeA.getAttackState())?.manual_enabled).toBe(1);
+    expect(await scopeB.getAttackState()).toBeNull();
+  },
+
+  async upsertAttackState({ scopeA, scopeB }) {
+    await scopeA.upsertAttackState({
+      manualEnabled: true,
+      autoActive: true,
+      autoTriggeredAt: T1,
+      autoReason: "spike-a",
+      baselinePerWindow: 2,
+      lastWindowCount: 25,
+      quietWindows: 0,
+      updatedAt: T1,
+    });
+    await scopeB.upsertAttackState({
+      manualEnabled: false,
+      autoActive: false,
+      autoTriggeredAt: null,
+      autoReason: null,
+      baselinePerWindow: 0,
+      lastWindowCount: 1,
+      quietWindows: 0,
+      updatedAt: T1,
+    });
+    expect((await scopeA.getAttackState())?.auto_reason).toBe("spike-a");
+    expect((await scopeB.getAttackState())?.auto_active).toBe(0);
+  },
+
+  async recordSignupRateHit({ scopeA, scopeB }) {
+    expect(await scopeA.recordSignupRateHit(1700000040)).toBe(1);
+    expect(await scopeA.recordSignupRateHit(1700000040)).toBe(2);
+    expect(await scopeB.recordSignupRateHit(1700000040)).toBe(1);
+  },
+
+  async listSignupRateWindows({ scopeA, scopeB }) {
+    await scopeA.recordSignupRateHit(1700000040);
+    await scopeA.recordSignupRateHit(1700000040);
+    await scopeB.recordSignupRateHit(1700000040);
+    const aRows = await scopeA.listSignupRateWindows(1700000000);
+    const bRows = await scopeB.listSignupRateWindows(1700000000);
+    expect(aRows.map((r) => r.count)).toEqual([2]);
+    expect(bRows.map((r) => r.count)).toEqual([1]);
+  },
+
+  async cleanupSignupRateWindows({ scopeA, scopeB }) {
+    await scopeA.recordSignupRateHit(1700000000);
+    await scopeB.recordSignupRateHit(1700000000);
+    await scopeA.cleanupSignupRateWindows(1700000100);
+    expect(await scopeA.listSignupRateWindows(0)).toEqual([]);
+    expect((await scopeB.listSignupRateWindows(0)).length).toBe(1);
+  },
 };
 
 describe("H13 clash suite: scope() data layer", () => {
@@ -2014,5 +2078,112 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
       jsonPost({ install_id: "inst-rl-allowed-b", event: "prompt_shown" }, evtIp),
     );
     expect(allowedEvtB.status).toBe(200);
+  });
+
+  it("S3: attack mode (manual & admin API) and per-project overall rate limits isolate project A and project B", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    // Enable manual attack mode on project A via admin API; project B must remain unaffected.
+    const putA = await ctx.adminFetch(
+      `/api/newsletter/admin/security/attack-mode?project=${ctx.fixture.projectA}`,
+      jsonPut({ manual: true }),
+    );
+    expect(putA.status).toBe(200);
+    const putABody = (await putA.json()) as { ok: boolean; attack_mode: { active: boolean; manual: boolean } };
+    expect(putABody.attack_mode.active).toBe(true);
+    expect(putABody.attack_mode.manual).toBe(true);
+
+    const getB = await ctx.adminFetch(
+      `/api/newsletter/admin/security/attack-mode?project=${ctx.fixture.projectB}`,
+    );
+    expect(getB.status).toBe(200);
+    const getBBody = (await getB.json()) as { ok: boolean; attack_mode: { active: boolean; manual: boolean } };
+    expect(getBBody.attack_mode.active).toBe(false);
+    expect(getBBody.attack_mode.manual).toBe(false);
+
+    // Clashing email without Turnstile token is challenged on A, allowed on B.
+    const subA = await ctx.fetchA(
+      "/v1/subscribe",
+      jsonPost({ email: "clash-attack@example.com" }, { "cf-connecting-ip": "198.51.100.30" }),
+    );
+    expect(subA.status).toBe(403);
+    expect(((await subA.json()) as { error: string }).error).toBe("challenge_required");
+
+    const subB = await ctx.fetchB(
+      "/v1/subscribe",
+      jsonPost({ email: "clash-attack@example.com" }, { "cf-connecting-ip": "198.51.100.30" }),
+    );
+    expect(subB.status).toBe(200);
+
+    // Per-project overall subscribe cap on A does not block B.
+    const projA = await env.DB.prepare("SELECT config FROM projects WHERE id = ?")
+      .bind(ctx.fixture.projectA)
+      .first<{ config: string }>();
+    const cfgA = JSON.parse(projA!.config) as Record<string, unknown>;
+    cfgA.rate_limits = {
+      window_seconds: 600,
+      subscribe_per_ip: 10,
+      subscribe_with_token_per_ip: 30,
+      subscribe_per_project: 2,
+    };
+    await env.DB.prepare("UPDATE projects SET config = ? WHERE id = ?")
+      .bind(JSON.stringify(cfgA), ctx.fixture.projectA)
+      .run();
+    await ctx.adminFetch(
+      `/api/newsletter/admin/security/attack-mode?project=${ctx.fixture.projectA}`,
+      jsonPut({ manual: false }),
+    );
+
+    // 2nd and 3rd calls on A from different IPs hit A's per-project overall limit (1 was already counted above).
+    const a2 = await ctx.fetchA(
+      "/v1/subscribe",
+      jsonPost({ email: "overall-2@example.com" }, { "cf-connecting-ip": "198.51.100.31" }),
+    );
+    expect(a2.status).toBe(200);
+    const a3 = await ctx.fetchA(
+      "/v1/subscribe",
+      jsonPost({ email: "overall-3@example.com" }, { "cf-connecting-ip": "198.51.100.32" }),
+    );
+    expect(a3.status).toBe(429);
+
+    // Project B is unaffected by A's overall limit.
+    const bOk = await ctx.fetchB(
+      "/v1/subscribe",
+      jsonPost({ email: "overall-3@example.com" }, { "cf-connecting-ip": "198.51.100.32" }),
+    );
+    expect(bOk.status).toBe(200);
+  });
+
+  it("S3: disposable-domain project overrides isolate project A and project B for the same email", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    // Add a dummy disposable domain via admin API.
+    const addRes = await ctx.adminFetch(
+      "/api/newsletter/admin/security/disposable-domains",
+      jsonPost({ domains: ["disposable.example.com"] }),
+    );
+    expect(addRes.status).toBe(201);
+
+    // Enable disposable blocking on project A only; leave project B off.
+    const projA = await env.DB.prepare("SELECT config FROM projects WHERE id = ?")
+      .bind(ctx.fixture.projectA)
+      .first<{ config: string }>();
+    const cfgA = JSON.parse(projA!.config) as Record<string, unknown>;
+    cfgA.security = { block_disposable_domains: true, disposable_allow: [], disposable_block: [] };
+    await env.DB.prepare("UPDATE projects SET config = ? WHERE id = ?")
+      .bind(JSON.stringify(cfgA), ctx.fixture.projectA)
+      .run();
+
+    const email = "shared-throwaway@disposable.example.com";
+    const resA = await ctx.fetchA(
+      "/v1/subscribe",
+      jsonPost({ email }, { "cf-connecting-ip": "198.51.100.40" }),
+    );
+    expect(resA.status).toBe(400);
+    expect(((await resA.json()) as { error: string }).error).toBe("disposable_email");
+
+    const resB = await ctx.fetchB(
+      "/v1/subscribe",
+      jsonPost({ email }, { "cf-connecting-ip": "198.51.100.40" }),
+    );
+    expect(resB.status).toBe(200);
   });
 });

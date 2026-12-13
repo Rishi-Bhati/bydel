@@ -50,6 +50,30 @@ export interface TurnstileConfig {
   site_key: string | null;
 }
 
+export interface RateLimitConfig {
+  window_seconds: number;
+  subscribe_per_ip: number;
+  subscribe_with_token_per_ip: number;
+  subscribe_per_project: number;
+}
+
+export interface AttackModeConfig {
+  enabled: boolean;
+  window_seconds: number;
+  baseline_windows: number;
+  spike_multiplier: number;
+  min_threshold: number;
+  clear_multiplier: number;
+  clear_threshold: number;
+  cooldown_windows: number;
+}
+
+export interface SecurityConfig {
+  block_disposable_domains: boolean | null;
+  disposable_allow: string[];
+  disposable_block: string[];
+}
+
 export interface ProjectConfig {
   brand: BrandConfig;
   defaults: ProjectDefaults;
@@ -62,6 +86,9 @@ export interface ProjectConfig {
   unsubscribe_mailto: string | null;
   prompt_policy: PromptPolicy;
   turnstile?: TurnstileConfig;
+  rate_limits?: RateLimitConfig;
+  attack_mode?: AttackModeConfig;
+  security?: SecurityConfig;
 }
 
 export interface ConfigValidationError {
@@ -538,6 +565,133 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     }
   }
 
+  // --- rate_limits (optional, S3) -----------------------------------------
+  let rateLimits: RateLimitConfig | undefined;
+  if (input.rate_limits !== undefined) {
+    if (!isPlainObject(input.rate_limits)) {
+      errors.push({ path: "rate_limits", message: "rate_limits must be an object" });
+    } else {
+      const rl: RateLimitConfig = {
+        window_seconds: 600,
+        subscribe_per_ip: 10,
+        subscribe_with_token_per_ip: 30,
+        subscribe_per_project: 300,
+      };
+      const checkInt = (
+        field: keyof RateLimitConfig,
+        min: number,
+        max: number,
+      ) => {
+        const val = (input.rate_limits as Record<string, unknown>)[field];
+        if (val === undefined) return;
+        if (typeof val !== "number" || !Number.isInteger(val) || val < min || val > max) {
+          errors.push({ path: `rate_limits.${field}`, message: `must be an integer between ${min} and ${max}` });
+        } else {
+          rl[field] = val;
+        }
+      };
+      checkInt("window_seconds", 10, 86_400);
+      checkInt("subscribe_per_ip", 1, 10_000);
+      checkInt("subscribe_with_token_per_ip", 1, 10_000);
+      checkInt("subscribe_per_project", 1, 100_000);
+      if (rl.subscribe_with_token_per_ip < rl.subscribe_per_ip) {
+        errors.push({
+          path: "rate_limits.subscribe_with_token_per_ip",
+          message: "must be greater than or equal to subscribe_per_ip",
+        });
+      }
+      rateLimits = rl;
+    }
+  }
+
+  // --- attack_mode (optional, S3) -----------------------------------------
+  let attackMode: AttackModeConfig | undefined;
+  if (input.attack_mode !== undefined) {
+    if (!isPlainObject(input.attack_mode)) {
+      errors.push({ path: "attack_mode", message: "attack_mode must be an object" });
+    } else {
+      const am: AttackModeConfig = {
+        enabled: true,
+        window_seconds: 60,
+        baseline_windows: 15,
+        spike_multiplier: 5,
+        min_threshold: 20,
+        clear_multiplier: 2,
+        clear_threshold: 5,
+        cooldown_windows: 3,
+      };
+      const rawAm = input.attack_mode;
+      if (rawAm.enabled !== undefined) {
+        if (typeof rawAm.enabled !== "boolean") {
+          errors.push({ path: "attack_mode.enabled", message: "must be a boolean" });
+        } else {
+          am.enabled = rawAm.enabled;
+        }
+      }
+      const checkAmInt = (field: Exclude<keyof AttackModeConfig, "enabled">, min: number, max: number) => {
+        const val = rawAm[field];
+        if (val === undefined) return;
+        if (typeof val !== "number" || !Number.isInteger(val) || val < min || val > max) {
+          errors.push({ path: `attack_mode.${field}`, message: `must be an integer between ${min} and ${max}` });
+        } else {
+          am[field] = val;
+        }
+      };
+      checkAmInt("window_seconds", 10, 3600);
+      checkAmInt("baseline_windows", 1, 120);
+      checkAmInt("spike_multiplier", 2, 100);
+      checkAmInt("min_threshold", 2, 100_000);
+      checkAmInt("clear_multiplier", 1, 50);
+      checkAmInt("clear_threshold", 0, 100_000);
+      checkAmInt("cooldown_windows", 1, 60);
+      attackMode = am;
+    }
+  }
+
+  // --- security (optional, S3) --------------------------------------------
+  let security: SecurityConfig | undefined;
+  if (input.security !== undefined) {
+    if (!isPlainObject(input.security)) {
+      errors.push({ path: "security", message: "security must be an object" });
+    } else {
+      const sec: SecurityConfig = {
+        block_disposable_domains: null,
+        disposable_allow: [],
+        disposable_block: [],
+      };
+      const rawSec = input.security;
+      if (rawSec.block_disposable_domains !== undefined && rawSec.block_disposable_domains !== null) {
+        if (typeof rawSec.block_disposable_domains !== "boolean") {
+          errors.push({ path: "security.block_disposable_domains", message: "must be a boolean or null" });
+        } else {
+          sec.block_disposable_domains = rawSec.block_disposable_domains;
+        }
+      }
+      const domainRe = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+      const parseDomainArray = (field: "disposable_allow" | "disposable_block") => {
+        const rawList = rawSec[field];
+        if (rawList === undefined) return;
+        if (!Array.isArray(rawList)) {
+          errors.push({ path: `security.${field}`, message: "must be an array of domain names" });
+          return;
+        }
+        const seen = new Set<string>();
+        rawList.forEach((item, idx) => {
+          const norm = typeof item === "string" ? item.trim().toLowerCase().replace(/\.+$/, "") : "";
+          if (!norm || norm.length > 253 || !domainRe.test(norm)) {
+            errors.push({ path: `security.${field}[${idx}]`, message: "must be a valid domain name" });
+          } else if (!seen.has(norm)) {
+            seen.add(norm);
+            sec[field].push(norm);
+          }
+        });
+      };
+      parseDomainArray("disposable_allow");
+      parseDomainArray("disposable_block");
+      security = sec;
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -553,6 +707,9 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       unsubscribe_mailto: unsubscribeMailto,
       prompt_policy: promptPolicy,
       ...(turnstile ? { turnstile } : {}),
+      ...(rateLimits ? { rate_limits: rateLimits } : {}),
+      ...(attackMode ? { attack_mode: attackMode } : {}),
+      ...(security ? { security } : {}),
     },
   };
 }

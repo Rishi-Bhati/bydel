@@ -14,6 +14,7 @@ import {
   type CampaignBatchOutcome,
   type PipelineOptions,
 } from "./delivery";
+import { sweepAttackMode } from "./attack-mode";
 
 /**
  * Interleave campaigns round-robin by project within each priority tier (`immediate` -> `normal` -> `bulk`).
@@ -60,6 +61,8 @@ export interface CronRunResult {
   outcomes: CampaignBatchOutcome[];
   polled: number;
   pollUpdated: number;
+  attackModeChecked: number;
+  attackModeCleared: number;
 }
 
 /**
@@ -120,11 +123,16 @@ export async function runCron(
   // 4. Poll status() for adapters with statusLookup and no webhooks (7.7)
   const poll = await pollPendingStatuses(env, { fetch: opts.fetch });
 
+  // 4. Re-evaluate active automatic attack-mode projects and prune old signup rate windows (17.3, S3)
+  const attackSweep = await sweepAttackMode(env);
+
   return {
     recoveredUnknown: recovered.length,
     deletedPending,
     outcomes,
     polled: poll.polled,
     pollUpdated: poll.updated,
+    attackModeChecked: attackSweep.checked,
+    attackModeCleared: attackSweep.cleared,
   };
 }

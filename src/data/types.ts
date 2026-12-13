@@ -130,6 +130,30 @@ export interface PublicRequestLogRow {
   created_at: string;
 }
 
+export interface ProjectAttackStateRow {
+  project_id: string;
+  manual_enabled: number;
+  auto_active: number;
+  auto_triggered_at: string | null;
+  auto_reason: string | null;
+  baseline_per_window: number;
+  last_window_count: number;
+  quiet_windows: number;
+  updated_at: string;
+}
+
+export interface SignupRateWindowRow {
+  project_id: string;
+  window_start: number;
+  count: number;
+}
+
+export interface DisposableDomainRow {
+  domain: string;
+  source: "builtin" | "custom";
+  created_at: string;
+}
+
 export interface CampaignRow {
   project_id: string;
   id: string;
