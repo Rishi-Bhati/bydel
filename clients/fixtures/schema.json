@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bydel.example.com/schemas/client-fixture-suite.v1.json",
+  "title": "Bydel Client Conformance Fixture Suite",
+  "description": "Shared test fixture format that every Bydel client library (TypeScript, Rust, Kotlin, etc.) must pass against the fake Bydel server.",
+  "type": "object",
+  "required": ["suite", "description", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "suite": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/testCase"
+      }
+    }
+  },
+  "$defs": {
+    "promptState": {
+      "type": "string",
+      "enum": ["not_asked", "later", "never", "pending", "subscribed"]
+    },
+    "clientConfig": {
+      "type": "object",
+      "required": ["projectUrl", "platform"],
+      "additionalProperties": false,
+      "properties": {
+        "projectUrl": {
+          "type": "string",
+          "description": "Logical project URL (the test harness rewrites its origin to the fake server's localhost URL while preserving any /p/<slug> path prefix)."
+        },
+        "platform": { "type": "string" },
+        "version": { "type": "string" },
+        "buildChannel": { "type": "string", "enum": ["stable", "beta", "unknown"] },
+        "events": { "type": "boolean", "default": true },
+        "rng": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 1,
+          "default": 0.5,
+          "description": "Deterministic RNG value in [0, 1) used for backoff jitter (0.5 => exact base delay)."
+        },
+        "generatedInstallId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9-]{8,64}$",
+          "description": "Deterministic install_id returned by the client's UUID generator when storage has none."
+        },
+        "origin": {
+          "type": "string",
+          "description": "Optional Origin header sent by browser-like clients."
+        }
+      }
+    },
+    "scriptedResponse": {
+      "type": "object",
+      "required": ["method", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "type": "string", "enum": ["GET", "POST", "OPTIONS"] },
+        "path": { "type": "string", "minLength": 1 },
+        "networkError": {
+          "type": "boolean",
+          "description": "When true, the fake server aborts/destroys the socket to simulate an offline or network failure."
+        },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "body": {
+          "description": "JSON response body (omitted for 204/304 or networkError)."
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["call"],
+      "additionalProperties": false,
+      "properties": {
+        "call": {
+          "type": "string",
+          "enum": [
+            "shouldAsk",
+            "shown",
+            "later",
+            "never",
+            "settingsOpened",
+            "subscribe",
+            "sync",
+            "state",
+            "installId",
+            "config",
+            "advanceClockMs",
+            "setClock"
+          ]
+        },
+        "args": {
+          "type": "object"
+        },
+        "expect": {
+          "description": "Expected return value (deep subset match for objects, exact match for primitives/null)."
+        }
+      }
+    },
+    "expectedRequest": {
+      "type": "object",
+      "required": ["method", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "type": "string", "enum": ["GET", "POST", "OPTIONS"] },
+        "path": { "type": "string", "minLength": 1 },
+        "headersSubset": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "bodySubset": {
+          "type": "object"
+        },
+        "bodyAbsentKeys": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "expectedStorage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "type": "integer" },
+        "install_id": { "type": "string" },
+        "state": { "$ref": "#/$defs/promptState" },
+        "pre_subscribe_state": {
+          "oneOf": [{ "$ref": "#/$defs/promptState" }, { "type": "null" }]
+        },
+        "challenge_pending": { "type": "boolean" },
+        "channel": { "type": ["string", "null"] },
+        "first_seen_at": { "type": "string" },
+        "ask_count": { "type": "integer", "minimum": 0 },
+        "last_asked_at": { "type": ["string", "null"] },
+        "deferred_at": { "type": ["string", "null"] },
+        "last_sync_at": { "type": ["string", "null"] },
+        "config_etag": { "type": ["string", "null"] },
+        "has_config": { "type": "boolean" },
+        "queue_length": { "type": "integer", "minimum": 0 },
+        "queue_kinds": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["event", "subscribe"] }
+        },
+        "queue_head": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "enum": ["event", "subscribe"] },
+            "attempts": { "type": "integer", "minimum": 0 },
+            "next_retry_at": { "type": "string" },
+            "payloadSubset": { "type": "object" }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "testCase": {
+      "type": "object",
+      "required": [
+        "id",
+        "description",
+        "client",
+        "initialStorage",
+        "clock",
+        "server",
+        "steps",
+        "expectRequests",
+        "expectFinalStorage"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "client": {
+          "$ref": "#/$defs/clientConfig"
+        },
+        "initialStorage": {
+          "description": "null for empty storage, a JSON object for structured state (v1, legacy v0, or future version), or a raw string to test corrupted storage."
+        },
+        "clock": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Initial UTC ISO-8601 clock timestamp."
+        },
+        "server": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scriptedResponse" }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/step" }
+        },
+        "expectRequests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/expectedRequest" }
+        },
+        "expectOpenUrls": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "expectFinalStorage": {
+          "$ref": "#/$defs/expectedStorage"
+        }
+      }
+    }
+  }
+}

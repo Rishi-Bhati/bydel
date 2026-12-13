@@ -1,0 +1,368 @@
+{
+  "$schema": "./schema.json",
+  "suite": "policy-timing",
+  "description": "prompt_policy timing rules (first_ask_after_days, reask_after_days, max_asks) and daily sync throttling.",
+  "cases": [
+    {
+      "id": "pt-01-first-ask-delay-blocks-before-boundary",
+      "description": "first_ask_after_days=7 blocks at 7 days minus 1 ms and allows at exact 7 days.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "22222222-2222-4222-8222-222222222201",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T00:00:00.000Z",
+        "config_etag": null,
+        "config": {
+          "api_version": 1,
+          "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+          "channels": [],
+          "topics": [],
+          "platforms": ["linux"],
+          "prompt_policy": { "first_ask_after_days": 7, "reask_after_days": 30, "max_asks": 2 },
+          "confirmation": { "app": true, "website": true, "hosted_page": true },
+          "turnstile": { "mode": "off", "site_key": null },
+          "texts": {},
+          "hosted_subscribe_url": "https://news.example.com/subscribe"
+        },
+        "queue": []
+      },
+      "clock": "2026-06-07T23:59:59.999Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false },
+        { "call": "advanceClockMs", "args": { "ms": 1 } },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": true }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "ask_count": 0
+      }
+    },
+    {
+      "id": "pt-02-reask-after-days-boundary",
+      "description": "After later(), re-ask is blocked until exact reask_after_days boundary (30 days).",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "22222222-2222-4222-8222-222222222202",
+        "state": "later",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": "2026-05-01T00:00:00.000Z",
+        "last_sync_at": "2026-05-30T23:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-05-30T23:59:59.999Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false },
+        { "call": "advanceClockMs", "args": { "ms": 1 } },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": true }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "later",
+        "ask_count": 1
+      }
+    },
+    {
+      "id": "pt-03-max-asks-exhausted-after-second-later",
+      "description": "With max_asks=2, a second shown()+later() exhausts asks so shouldAsk stays false even after 60 days.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "22222222-2222-4222-8222-222222222203",
+        "state": "later",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": "2026-05-01T00:00:00.000Z",
+        "last_sync_at": "2026-05-31T00:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T00:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": true },
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "advanceClockMs", "args": { "ms": 5184000000 } },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "later",
+        "ask_count": 2,
+        "deferred_at": "2026-06-01T00:00:00.000Z"
+      }
+    },
+    {
+      "id": "pt-04-max-asks-one-never-reasks",
+      "description": "With max_asks=1, later() prevents any future re-ask.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "22222222-2222-4222-8222-222222222204",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T00:00:00.000Z",
+        "config_etag": null,
+        "config": {
+          "api_version": 1,
+          "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+          "channels": [],
+          "topics": [],
+          "platforms": ["linux"],
+          "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 7, "max_asks": 1 },
+          "confirmation": { "app": true, "website": true, "hosted_page": true },
+          "turnstile": { "mode": "off", "site_key": null },
+          "texts": {},
+          "hosted_subscribe_url": "https://news.example.com/subscribe"
+        },
+        "queue": []
+      },
+      "clock": "2026-06-01T00:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": true },
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "advanceClockMs", "args": { "ms": 7776000000 } },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "later",
+        "ask_count": 1
+      }
+    },
+    {
+      "id": "pt-05-server-policy-update-shortens-reask",
+      "description": "Updated prompt_policy from /v1/config takes effect immediately on shouldAsk.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "22222222-2222-4222-8222-222222222205",
+        "state": "later",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-20T00:00:00.000Z",
+        "deferred_at": "2026-05-20T00:00:00.000Z",
+        "last_sync_at": null,
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-05-30T00:00:00.000Z",
+      "server": [
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 7, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        }
+      ],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false },
+        { "call": "sync", "expect": { "ok": true, "synced": true } },
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": true }
+      ],
+      "expectRequests": [
+        { "method": "GET", "path": "/v1/config" }
+      ],
+      "expectFinalStorage": {
+        "state": "later",
+        "last_sync_at": "2026-05-30T00:00:00.000Z",
+        "has_config": true
+      }
+    },
+    {
+      "id": "pt-06-sync-throttled-within-24h",
+      "description": "sync() makes no requests within 24h of last_sync_at and syncs again at exact 24h.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "22222222-2222-4222-8222-222222222206"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T00:00:00.000Z",
+      "server": [
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        }
+      ],
+      "steps": [
+        { "call": "sync", "expect": { "ok": true, "synced": true } },
+        { "call": "advanceClockMs", "args": { "ms": 86399999 } },
+        { "call": "sync", "expect": { "ok": true, "synced": false, "flushed": 0, "remaining": 0 } },
+        { "call": "advanceClockMs", "args": { "ms": 1 } },
+        { "call": "sync", "expect": { "ok": true, "synced": true } }
+      ],
+      "expectRequests": [
+        { "method": "GET", "path": "/v1/config" },
+        { "method": "GET", "path": "/v1/config" }
+      ],
+      "expectFinalStorage": {
+        "last_sync_at": "2026-06-02T00:00:00.000Z"
+      }
+    },
+    {
+      "id": "pt-07-sync-force-bypasses-24h-throttle",
+      "description": "sync({ force: true }) refreshes even within 24 hours of last_sync_at.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "22222222-2222-4222-8222-222222222207",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T00:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T01:00:00.000Z",
+      "server": [
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        }
+      ],
+      "steps": [
+        { "call": "sync", "args": { "force": true }, "expect": { "ok": true, "synced": true } }
+      ],
+      "expectRequests": [
+        { "method": "GET", "path": "/v1/config" }
+      ],
+      "expectFinalStorage": {
+        "last_sync_at": "2026-06-01T01:00:00.000Z",
+        "has_config": true
+      }
+    }
+  ]
+}

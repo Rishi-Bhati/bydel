@@ -1,0 +1,422 @@
+{
+  "$schema": "./schema.json",
+  "suite": "errors-and-challenge",
+  "description": "Every v1 error code and the challenge_required browser fallback flow.",
+  "cases": [
+    {
+      "id": "ec-01-challenge-required-opens-url-and-syncs-later",
+      "description": "403 challenge_required invokes openUrl, sets challenge_pending, does not queue, and sync(force) reconciles status.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "buildChannel": "stable",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444401"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 403,
+          "body": {
+            "ok": false,
+            "error": "challenge_required",
+            "challenge_url": "https://news.example.com/subscribe?email=user%40example.com&from=app&install_id=44444444-4444-4444-8444-444444444401"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "always", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/status",
+          "status": 200,
+          "body": { "ok": true, "state": "pending", "channel": "stable" }
+        }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": {
+            "ok": false,
+            "error": "challenge_required",
+            "challengeUrl": "https://news.example.com/subscribe?email=user%40example.com&from=app&install_id=44444444-4444-4444-8444-444444444401"
+          }
+        },
+        { "call": "state", "expect": "not_asked" },
+        { "call": "sync", "args": { "force": true }, "expect": { "ok": true, "synced": true } },
+        { "call": "state", "expect": "pending" }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" },
+        { "method": "GET", "path": "/v1/config" },
+        { "method": "POST", "path": "/v1/status" }
+      ],
+      "expectOpenUrls": [
+        "https://news.example.com/subscribe?email=user%40example.com&from=app&install_id=44444444-4444-4444-8444-444444444401"
+      ],
+      "expectFinalStorage": {
+        "state": "pending",
+        "challenge_pending": false,
+        "channel": "stable",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-02-invalid-email-local-validation",
+      "description": "Obviously invalid email fails locally with invalid_email and sends no request.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444402"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "not-an-email" },
+          "expect": { "ok": false, "error": "invalid_email" }
+        },
+        {
+          "call": "subscribe",
+          "args": { "email": "   " },
+          "expect": { "ok": false, "error": "invalid_email" }
+        }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-03-invalid-email-server-rejection",
+      "description": "Server 400 invalid_email (e.g. disposable domain) returns error without queueing.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444403"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 400, "body": { "ok": false, "error": "invalid_email" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "throwaway@disposable.example.com" },
+          "expect": { "ok": false, "error": "invalid_email" }
+        }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-04-signup-closed",
+      "description": "403 signup_closed returns error permanently without queueing.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444404"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 403, "body": { "ok": false, "error": "signup_closed" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": false, "error": "signup_closed" }
+        }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-05-unknown-project",
+      "description": "404 unknown_project fails subscribe permanently without queueing.",
+      "client": {
+        "projectUrl": "https://bydel.example.com/p/missing",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444405"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/p/missing/v1/subscribe", "status": 404, "body": { "ok": false, "error": "unknown_project" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": false, "error": "unknown_project" }
+        }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/p/missing/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-06-project-paused-queues-subscribe",
+      "description": "503 project_paused is retryable: subscribe is queued and state becomes optimistic pending.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444406"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 503, "body": { "ok": false, "error": "project_paused" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": true, "next": "queued", "queued": true }
+        },
+        { "call": "state", "expect": "pending" }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "pending",
+        "pre_subscribe_state": "not_asked",
+        "queue_length": 1,
+        "queue_head": {
+          "kind": "subscribe",
+          "attempts": 1,
+          "next_retry_at": "2026-06-01T12:01:00.000Z"
+        }
+      }
+    },
+    {
+      "id": "ec-07-origin-not-allowed",
+      "description": "403 origin_not_allowed fails permanently without queueing.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "website",
+        "origin": "https://untrusted.example.com",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444407"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 403, "body": { "ok": false, "error": "origin_not_allowed" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": false, "error": "origin_not_allowed" }
+        }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "headersSubset": { "origin": "https://untrusted.example.com" }
+        }
+      ],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-08-invalid-channel-and-topics",
+      "description": "400 invalid_channel and 400 invalid_topics fail permanently without queueing.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444408"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 400, "body": { "ok": false, "error": "invalid_channel" } },
+        { "method": "POST", "path": "/v1/subscribe", "status": 400, "body": { "ok": false, "error": "invalid_topics" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com", "channel": "nightly" },
+          "expect": { "ok": false, "error": "invalid_channel" }
+        },
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com", "topics": ["nonexistent"] },
+          "expect": { "ok": false, "error": "invalid_topics" }
+        }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" },
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "ec-09-rate-limited-with-retry-after",
+      "description": "429 rate_limited queues subscribe and schedules next_retry_at using Retry-After when greater than base backoff.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444409"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 429,
+          "headers": { "retry-after": "180" },
+          "body": { "ok": false, "error": "rate_limited", "retry_after": 180 }
+        }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": true, "next": "queued", "queued": true }
+        }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "pending",
+        "pre_subscribe_state": "not_asked",
+        "queue_length": 1,
+        "queue_head": {
+          "kind": "subscribe",
+          "attempts": 1,
+          "next_retry_at": "2026-06-01T12:03:00.000Z"
+        }
+      }
+    },
+    {
+      "id": "ec-10-invalid-event-dropped-and-server-error-retried",
+      "description": "400 invalid_event permanently drops the queued event; 500 server_error keeps it with backoff.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "44444444-4444-4444-8444-444444444410",
+        "state": "later",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-01T11:00:00.000Z",
+        "deferred_at": "2026-06-01T11:00:00.000Z",
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": [
+          {
+            "id": "q-1",
+            "kind": "event",
+            "payload": { "install_id": "44444444-4444-4444-8444-444444444410", "event": "prompt_shown" },
+            "attempts": 0,
+            "next_retry_at": "2026-06-01T11:00:00.000Z",
+            "created_at": "2026-06-01T11:00:00.000Z"
+          },
+          {
+            "id": "q-2",
+            "kind": "event",
+            "payload": { "install_id": "44444444-4444-4444-8444-444444444410", "event": "prompt_deferred" },
+            "attempts": 0,
+            "next_retry_at": "2026-06-01T11:00:00.000Z",
+            "created_at": "2026-06-01T11:00:00.000Z"
+          }
+        ]
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/events", "status": 400, "body": { "ok": false, "error": "invalid_event" } },
+        { "method": "POST", "path": "/v1/events", "status": 500, "body": { "ok": false, "error": "server_error" } }
+      ],
+      "steps": [
+        { "call": "sync", "expect": { "ok": true, "flushed": 0, "remaining": 1 } }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/events", "bodySubset": { "event": "prompt_shown" } },
+        { "method": "POST", "path": "/v1/events", "bodySubset": { "event": "prompt_deferred" } }
+      ],
+      "expectFinalStorage": {
+        "queue_length": 1,
+        "queue_head": {
+          "kind": "event",
+          "attempts": 1,
+          "next_retry_at": "2026-06-01T12:01:00.000Z",
+          "payloadSubset": { "event": "prompt_deferred" }
+        }
+      }
+    }
+  ]
+}

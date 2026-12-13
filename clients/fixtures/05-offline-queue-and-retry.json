@@ -1,0 +1,355 @@
+{
+  "$schema": "./schema.json",
+  "suite": "offline-queue-and-retry",
+  "description": "Offline queueing, FIFO flushing, exponential backoff, jitter bounds, max attempts, and subscribe deduplication.",
+  "cases": [
+    {
+      "id": "oq-01-offline-subscribe-queues-and-flushes-to-done",
+      "description": "Network error on subscribe queues it; after backoff elapses, sync flushes it and transitions to subscribed on next=done.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "buildChannel": "stable",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "55555555-5555-4555-8555-555555555501"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "55555555-5555-4555-8555-555555555501",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-01T11:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "networkError": true },
+        { "method": "POST", "path": "/v1/subscribe", "status": 200, "body": { "ok": true, "next": "done" } }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "offline@example.com", "channel": "stable" },
+          "expect": { "ok": true, "next": "queued", "queued": true }
+        },
+        { "call": "state", "expect": "pending" },
+        { "call": "advanceClockMs", "args": { "ms": 30000 } },
+        { "call": "sync", "expect": { "ok": true, "synced": false, "flushed": 0, "remaining": 1 } },
+        { "call": "advanceClockMs", "args": { "ms": 30000 } },
+        { "call": "sync", "expect": { "ok": true, "flushed": 1, "remaining": 0 } },
+        { "call": "state", "expect": "subscribed" }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe", "bodySubset": { "email": "offline@example.com" } },
+        { "method": "POST", "path": "/v1/subscribe", "bodySubset": { "email": "offline@example.com" } }
+      ],
+      "expectFinalStorage": {
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "channel": "stable",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "oq-02-exponential-backoff-sequence",
+      "description": "Queued event failing with 500 follows 60s -> 120s -> 240s backoff with rng=0.5 before succeeding.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "55555555-5555-4555-8555-555555555502",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-01T12:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T12:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": [
+          {
+            "id": "q-1",
+            "kind": "event",
+            "payload": { "install_id": "55555555-5555-4555-8555-555555555502", "event": "prompt_shown" },
+            "attempts": 0,
+            "next_retry_at": "2026-06-01T12:00:00.000Z",
+            "created_at": "2026-06-01T12:00:00.000Z"
+          }
+        ]
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/events", "status": 500, "body": { "ok": false, "error": "server_error" } },
+        { "method": "POST", "path": "/v1/events", "status": 500, "body": { "ok": false, "error": "server_error" } },
+        { "method": "POST", "path": "/v1/events", "status": 500, "body": { "ok": false, "error": "server_error" } },
+        { "method": "POST", "path": "/v1/events", "status": 200, "body": { "ok": true } }
+      ],
+      "steps": [
+        { "call": "sync", "expect": { "flushed": 0, "remaining": 1 } },
+        { "call": "advanceClockMs", "args": { "ms": 60000 } },
+        { "call": "sync", "expect": { "flushed": 0, "remaining": 1 } },
+        { "call": "advanceClockMs", "args": { "ms": 119999 } },
+        { "call": "sync", "expect": { "synced": false, "flushed": 0, "remaining": 1 } },
+        { "call": "advanceClockMs", "args": { "ms": 1 } },
+        { "call": "sync", "expect": { "flushed": 0, "remaining": 1 } },
+        { "call": "advanceClockMs", "args": { "ms": 240000 } },
+        { "call": "sync", "expect": { "flushed": 1, "remaining": 0 } }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/events" },
+        { "method": "POST", "path": "/v1/events" },
+        { "method": "POST", "path": "/v1/events" },
+        { "method": "POST", "path": "/v1/events" }
+      ],
+      "expectFinalStorage": {
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "oq-03-jitter-lower-bound",
+      "description": "With rng=0.0, jitter factor is 0.8 so attempt 1 schedules next_retry_at at +48s.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.0
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "55555555-5555-4555-8555-555555555503",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T12:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 503, "body": { "ok": false, "error": "service_unavailable" } }
+      ],
+      "steps": [
+        { "call": "subscribe", "args": { "email": "jitter@example.com" }, "expect": { "ok": true, "next": "queued", "queued": true } }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "queue_length": 1,
+        "queue_head": {
+          "kind": "subscribe",
+          "attempts": 1,
+          "next_retry_at": "2026-06-01T12:00:48.000Z"
+        }
+      }
+    },
+    {
+      "id": "oq-04-max-attempts-drops-subscribe-and-reverts-state",
+      "description": "When a queued subscribe hits MAX_ATTEMPTS (10), it is dropped and state reverts to pre_subscribe_state.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "55555555-5555-4555-8555-555555555504",
+        "state": "pending",
+        "pre_subscribe_state": "later",
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": "2026-05-01T00:00:00.000Z",
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": [
+          {
+            "id": "q-sub",
+            "kind": "subscribe",
+            "payload": { "email": "fail@example.com", "install_id": "55555555-5555-4555-8555-555555555504", "platform": "linux" },
+            "attempts": 9,
+            "next_retry_at": "2026-06-01T12:00:00.000Z",
+            "created_at": "2026-05-30T00:00:00.000Z"
+          }
+        ]
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 500, "body": { "ok": false, "error": "server_error" } }
+      ],
+      "steps": [
+        { "call": "sync", "expect": { "flushed": 0, "remaining": 0 } },
+        { "call": "state", "expect": "later" }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "later",
+        "pre_subscribe_state": null,
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "oq-05-permanent-error-on-queued-subscribe-reverts-state",
+      "description": "When a queued subscribe gets a permanent 403 signup_closed on flush, it is dropped and state reverts.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "55555555-5555-4555-8555-555555555505",
+        "state": "pending",
+        "pre_subscribe_state": "not_asked",
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-01T11:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": [
+          {
+            "id": "q-sub",
+            "kind": "subscribe",
+            "payload": { "email": "closed@example.com", "install_id": "55555555-5555-4555-8555-555555555505", "platform": "linux" },
+            "attempts": 1,
+            "next_retry_at": "2026-06-01T12:00:00.000Z",
+            "created_at": "2026-06-01T11:55:00.000Z"
+          }
+        ]
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 403, "body": { "ok": false, "error": "signup_closed" } }
+      ],
+      "steps": [
+        { "call": "sync", "expect": { "flushed": 0, "remaining": 0 } },
+        { "call": "state", "expect": "not_asked" }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "oq-06-subscribe-replaces-older-queued-subscribe",
+      "description": "Calling subscribe offline twice keeps only the latest queued subscribe item.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "55555555-5555-4555-8555-555555555506"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "networkError": true },
+        { "method": "POST", "path": "/v1/subscribe", "networkError": true }
+      ],
+      "steps": [
+        { "call": "subscribe", "args": { "email": "first@example.com" }, "expect": { "ok": true, "next": "queued", "queued": true } },
+        { "call": "subscribe", "args": { "email": "second@example.com" }, "expect": { "ok": true, "next": "queued", "queued": true } }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe", "bodySubset": { "email": "first@example.com" } },
+        { "method": "POST", "path": "/v1/subscribe", "bodySubset": { "email": "second@example.com" } }
+      ],
+      "expectFinalStorage": {
+        "state": "pending",
+        "pre_subscribe_state": "not_asked",
+        "queue_length": 1,
+        "queue_head": {
+          "kind": "subscribe",
+          "attempts": 1,
+          "payloadSubset": { "email": "second@example.com" }
+        }
+      }
+    },
+    {
+      "id": "oq-07-event-deduplication-and-fifo-flush",
+      "description": "Duplicate queued events are deduplicated and distinct events flush in FIFO order.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "55555555-5555-4555-8555-555555555507",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/events", "status": 200, "body": { "ok": true } },
+        { "method": "POST", "path": "/v1/events", "status": 200, "body": { "ok": true } },
+        { "method": "POST", "path": "/v1/events", "status": 200, "body": { "ok": true } }
+      ],
+      "steps": [
+        { "call": "shown" },
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "settingsOpened" },
+        { "call": "sync", "expect": { "ok": true, "flushed": 3, "remaining": 0 } }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/events", "bodySubset": { "event": "prompt_shown" } },
+        { "method": "POST", "path": "/v1/events", "bodySubset": { "event": "prompt_deferred" } },
+        { "method": "POST", "path": "/v1/events", "bodySubset": { "event": "settings_opened" } }
+      ],
+      "expectFinalStorage": {
+        "state": "later",
+        "queue_length": 0
+      }
+    }
+  ]
+}

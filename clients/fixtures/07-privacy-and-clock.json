@@ -1,0 +1,245 @@
+{
+  "$schema": "./schema.json",
+  "suite": "privacy-and-clock",
+  "description": "Privacy rules (events: false, no stored email) and clock skew edge cases.",
+  "cases": [
+    {
+      "id": "pc-01-events-false-suppresses-all-event-requests",
+      "description": "When events=false, shown/later/never/settingsOpened update local state and never enqueue or send /v1/events.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "77777777-7777-4777-8777-777777777701"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        }
+      ],
+      "steps": [
+        { "call": "shown" },
+        { "call": "later" },
+        { "call": "settingsOpened" },
+        { "call": "never" },
+        { "call": "sync", "expect": { "ok": true, "synced": true, "flushed": 0, "remaining": 0 } }
+      ],
+      "expectRequests": [
+        { "method": "GET", "path": "/v1/config" }
+      ],
+      "expectFinalStorage": {
+        "state": "never",
+        "ask_count": 1,
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "pc-02-events-false-still-allows-subscribe-and-status",
+      "description": "With events=false, subscribe and status checks continue to function normally.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "77777777-7777-4777-8777-777777777702"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/subscribe", "status": 200, "body": { "ok": true, "next": "check_email" } },
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        },
+        { "method": "POST", "path": "/v1/status", "status": 200, "body": { "ok": true, "state": "subscribed", "channel": "stable" } }
+      ],
+      "steps": [
+        { "call": "shown" },
+        { "call": "subscribe", "args": { "email": "quiet@example.com" }, "expect": { "ok": true, "next": "check_email", "queued": false } },
+        { "call": "sync", "expect": { "ok": true, "synced": true } },
+        { "call": "state", "expect": "subscribed" }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" },
+        { "method": "GET", "path": "/v1/config" },
+        { "method": "POST", "path": "/v1/status" }
+      ],
+      "expectFinalStorage": {
+        "state": "subscribed",
+        "queue_length": 0
+      }
+    },
+    {
+      "id": "pc-03-backward-clock-skew-blocks-reask",
+      "description": "When system clock moves backward before deferred_at, shouldAsk returns false rather than asking early.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "77777777-7777-4777-8777-777777777703",
+        "state": "later",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-06-10T00:00:00.000Z",
+        "deferred_at": "2026-06-10T00:00:00.000Z",
+        "last_sync_at": "2026-06-10T00:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-05T00:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "later",
+        "ask_count": 1
+      }
+    },
+    {
+      "id": "pc-04-backward-clock-skew-recovers-sync",
+      "description": "When last_sync_at is more than 24h in the future due to backward clock jump, sync() recovers instead of stalling.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "77777777-7777-4777-8777-777777777704",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-01T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-10T00:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "queue": []
+      },
+      "clock": "2026-06-05T00:00:00.000Z",
+      "server": [
+        {
+          "method": "GET",
+          "path": "/v1/config",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "api_version": 1,
+            "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+            "channels": [],
+            "topics": [],
+            "platforms": ["linux"],
+            "prompt_policy": { "first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2 },
+            "confirmation": { "app": true, "website": true, "hosted_page": true },
+            "turnstile": { "mode": "off", "site_key": null },
+            "texts": {},
+            "hosted_subscribe_url": "https://news.example.com/subscribe"
+          }
+        }
+      ],
+      "steps": [
+        { "call": "sync", "expect": { "ok": true, "synced": true } }
+      ],
+      "expectRequests": [
+        { "method": "GET", "path": "/v1/config" }
+      ],
+      "expectFinalStorage": {
+        "last_sync_at": "2026-06-05T00:00:00.000Z",
+        "has_config": true
+      }
+    },
+    {
+      "id": "pc-05-backward-clock-skew-blocks-first-ask-delay",
+      "description": "When first_ask_after_days > 0 and clock moves before first_seen_at, shouldAsk returns false.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "77777777-7777-4777-8777-777777777705",
+        "state": "not_asked",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": null,
+        "first_seen_at": "2026-06-10T00:00:00.000Z",
+        "ask_count": 0,
+        "last_asked_at": null,
+        "deferred_at": null,
+        "last_sync_at": "2026-06-10T00:00:00.000Z",
+        "config_etag": null,
+        "config": {
+          "api_version": 1,
+          "project": { "id": "example", "name": "Example", "public_signup": true, "brand": { "wordmark": "Example", "accent": "#3a5aff", "logo_url": null, "site_url": null, "privacy_url": null } },
+          "channels": [],
+          "topics": [],
+          "platforms": ["linux"],
+          "prompt_policy": { "first_ask_after_days": 3, "reask_after_days": 30, "max_asks": 2 },
+          "confirmation": { "app": true, "website": true, "hosted_page": true },
+          "turnstile": { "mode": "off", "site_key": null },
+          "texts": {},
+          "hosted_subscribe_url": "https://news.example.com/subscribe"
+        },
+        "queue": []
+      },
+      "clock": "2026-06-08T00:00:00.000Z",
+      "server": [],
+      "steps": [
+        { "call": "shouldAsk", "args": { "goodMoment": true }, "expect": false }
+      ],
+      "expectRequests": [],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "ask_count": 0
+      }
+    }
+  ]
+}
