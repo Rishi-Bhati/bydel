@@ -715,6 +715,184 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeB.isTopicOptedOut(fixture.sharedSubscriberId, fixture.sharedCategoryId)).toBe(false);
   },
 
+  async countTopicOptOuts({ fixture, scopeA, scopeB }) {
+    await scopeA.setSubscriberOptedOutTopics(fixture.sharedSubscriberId, [fixture.sharedCategoryId], T1);
+    expect(await scopeA.countTopicOptOuts(fixture.sharedCategoryId)).toBe(1);
+    expect(await scopeB.countTopicOptOuts(fixture.sharedCategoryId)).toBe(0);
+  },
+
+  async hasSentCampaignsForCategory({ fixture, scopeA, scopeB }) {
+    await scopeA.setCampaignStatus(fixture.sharedCampaignId, "sent", T2, { sent: 1, failed: 0 });
+    expect(await scopeA.hasSentCampaignsForCategory(fixture.sharedCategoryId)).toBe(true);
+    expect(await scopeB.hasSentCampaignsForCategory(fixture.sharedCategoryId)).toBe(false);
+  },
+
+  async getCategoryComplaintStats({ fixture, scopeA, scopeB }) {
+    await env.DB.prepare(
+      `INSERT INTO messages
+         (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+          idempotency_key, status, attempts, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, ?, ?, 'outbox-default', ?, 'complained', 1, ?, ?)`,
+    )
+      .bind(
+        "msg-clash-comp-a",
+        fixture.projectA,
+        fixture.sharedCategoryId,
+        fixture.sharedSubscriberId,
+        fixture.sharedSenderId,
+        "bydel:test:a:comp:1",
+        T1,
+        T1,
+      )
+      .run();
+    expect(await scopeA.getCategoryComplaintStats(fixture.sharedCategoryId)).toEqual({ sent: 1, complained: 1 });
+    expect(await scopeB.getCategoryComplaintStats(fixture.sharedCategoryId)).toEqual({ sent: 0, complained: 0 });
+  },
+
+  async updateSender({ fixture, scopeA, scopeB }) {
+    const updated = await scopeA.updateSender(fixture.sharedSenderId, {
+      label: "Alpha Updated Sender",
+      route: "route-a",
+      resetCheck: true,
+    });
+    expect(updated?.label).toBe("Alpha Updated Sender");
+    expect(updated?.route).toBe("route-a");
+    expect(updated?.check_status).toBe("unchecked");
+    const bSender = await scopeB.getSender(fixture.sharedSenderId);
+    expect(bSender?.label).toBe("Beta Project News");
+    expect(bSender?.route).toBeNull();
+    expect(bSender?.check_status).toBe("ok");
+  },
+
+  async recordSenderCheck({ fixture, scopeA, scopeB }) {
+    await scopeA.recordSenderCheck(fixture.sharedSenderId, "rejected", "domain not verified", T2);
+    expect((await scopeA.getSender(fixture.sharedSenderId))?.check_status).toBe("rejected");
+    expect((await scopeB.getSender(fixture.sharedSenderId))?.check_status).toBe("ok");
+  },
+
+  async deleteSender({ scopeA, scopeB }) {
+    await scopeA.createSender({
+      id: "shared-del-sender",
+      label: "A",
+      fromName: "A",
+      fromAddress: "a@example.com",
+    });
+    await scopeB.createSender({
+      id: "shared-del-sender",
+      label: "B",
+      fromName: "B",
+      fromAddress: "b@example.com",
+    });
+    expect(await scopeA.deleteSender("shared-del-sender")).toBe(true);
+    expect(await scopeA.getSender("shared-del-sender")).toBeNull();
+    expect((await scopeB.getSender("shared-del-sender"))?.label).toBe("B");
+  },
+
+  async listLayouts({ scopeA, scopeB }) {
+    await scopeA.createLayout({
+      id: "layout-list-a",
+      name: "A Layout",
+      html: "{{content}}",
+      text: "{{content}}",
+    });
+    expect((await scopeA.listLayouts()).map((l) => l.id)).toContain("layout-list-a");
+    expect((await scopeB.listLayouts()).map((l) => l.id)).not.toContain("layout-list-a");
+  },
+
+  async getLayout({ scopeA, scopeB }) {
+    await scopeA.createLayout({
+      id: "shared-layout-id",
+      name: "Alpha Layout",
+      html: "<p>{{content}}</p>",
+      text: "{{content}}",
+    });
+    await scopeB.createLayout({
+      id: "shared-layout-id",
+      name: "Beta Layout",
+      html: "<div>{{content}}</div>",
+      text: "{{content}}",
+    });
+    expect((await scopeA.getLayout("shared-layout-id"))?.name).toBe("Alpha Layout");
+    expect((await scopeB.getLayout("shared-layout-id"))?.name).toBe("Beta Layout");
+  },
+
+  async updateLayout({ scopeA, scopeB }) {
+    await scopeA.createLayout({ id: "upd-layout", name: "A1", html: "{{content}}", text: "{{content}}" });
+    await scopeB.createLayout({ id: "upd-layout", name: "B1", html: "{{content}}", text: "{{content}}" });
+    await scopeA.updateLayout("upd-layout", { name: "A2", at: T2 });
+    expect((await scopeA.getLayout("upd-layout"))?.name).toBe("A2");
+    expect((await scopeB.getLayout("upd-layout"))?.name).toBe("B1");
+  },
+
+  async deleteLayout({ scopeA, scopeB }) {
+    await scopeA.createLayout({ id: "del-layout", name: "A", html: "{{content}}", text: "{{content}}" });
+    await scopeB.createLayout({ id: "del-layout", name: "B", html: "{{content}}", text: "{{content}}" });
+    expect(await scopeA.deleteLayout("del-layout")).toBe(true);
+    expect(await scopeA.getLayout("del-layout")).toBeNull();
+    expect((await scopeB.getLayout("del-layout"))?.name).toBe("B");
+  },
+
+  async updateCategory({ fixture, scopeA, scopeB }) {
+    await scopeA.updateCategory(fixture.sharedCategoryId, { label: "Alpha Updates", priority: "bulk" });
+    expect((await scopeA.getCategory(fixture.sharedCategoryId))?.label).toBe("Alpha Updates");
+    expect((await scopeB.getCategory(fixture.sharedCategoryId))?.label).toBe("Updates");
+  },
+
+  async deleteCategory({ scopeA, scopeB }) {
+    await scopeA.createCategory({ id: "shared-del-cat", type: "topic", label: "A Cat" });
+    await scopeB.createCategory({ id: "shared-del-cat", type: "topic", label: "B Cat" });
+    expect(await scopeA.deleteCategory("shared-del-cat")).toBe(true);
+    expect(await scopeA.getCategory("shared-del-cat")).toBeNull();
+    expect((await scopeB.getCategory("shared-del-cat"))?.label).toBe("B Cat");
+  },
+
+  async listTemplates({ fixture, scopeA, scopeB }) {
+    await scopeA.upsertTemplate({
+      categoryId: fixture.sharedCategoryId,
+      subject: "Alpha Template",
+      bodyMd: "Hello from Alpha",
+      at: T1,
+    });
+    expect((await scopeA.listTemplates()).map((t) => t.subject)).toContain("Alpha Template");
+    expect((await scopeB.listTemplates()).map((t) => t.subject)).not.toContain("Alpha Template");
+  },
+
+  async getTemplate({ fixture, scopeA, scopeB }) {
+    await scopeA.upsertTemplate({
+      categoryId: fixture.sharedCategoryId,
+      subject: "Alpha Subj",
+      bodyMd: "Alpha Body",
+      at: T1,
+    });
+    await scopeB.upsertTemplate({
+      categoryId: fixture.sharedCategoryId,
+      subject: "Beta Subj",
+      bodyMd: "Beta Body",
+      at: T1,
+    });
+    expect((await scopeA.getTemplate(fixture.sharedCategoryId))?.subject).toBe("Alpha Subj");
+    expect((await scopeB.getTemplate(fixture.sharedCategoryId))?.subject).toBe("Beta Subj");
+  },
+
+  async upsertTemplate({ fixture, scopeA, scopeB }) {
+    await scopeA.upsertTemplate({
+      categoryId: fixture.sharedCategoryId,
+      subject: "Only Alpha",
+      bodyMd: "Body A",
+      at: T1,
+    });
+    expect((await scopeA.getTemplate(fixture.sharedCategoryId))?.subject).toBe("Only Alpha");
+    expect(await scopeB.getTemplate(fixture.sharedCategoryId)).toBeNull();
+  },
+
+  async deleteTemplate({ fixture, scopeA, scopeB }) {
+    await scopeA.upsertTemplate({ categoryId: fixture.sharedCategoryId, subject: "A", bodyMd: "A", at: T1 });
+    await scopeB.upsertTemplate({ categoryId: fixture.sharedCategoryId, subject: "B", bodyMd: "B", at: T1 });
+    expect(await scopeA.deleteTemplate(fixture.sharedCategoryId)).toBe(true);
+    expect(await scopeA.getTemplate(fixture.sharedCategoryId)).toBeNull();
+    expect((await scopeB.getTemplate(fixture.sharedCategoryId))?.subject).toBe("B");
+  },
+
   async promotePendingToSubscribed(ctx) {
     const { id } = await seedPendingShared(ctx);
     await ctx.scopeA.promotePendingToSubscribed(id, "Promoted A", "api", T2);

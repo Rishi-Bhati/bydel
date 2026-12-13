@@ -26,8 +26,15 @@ import {
   type NewSendingMessage,
   type OutboxInsert,
 } from "../data";
-import { oneLine } from "../markdown";
-import { renderEmail } from "../template";
+import { oneLine, renderMarkdown, renderText } from "../markdown";
+import {
+  checkCampaignCategoryAllowed,
+  checkNoPromotionForCategory,
+  checkTransactionalSingleRecipient,
+  getImportantComplaintStatus,
+  renderLayout,
+  validateLayoutForCategoryType,
+} from "../email-config";
 import { linkToken } from "../tokens";
 import { loadRuntimeConnection } from "./connections";
 import { computeSendQuota } from "./limits";
@@ -95,6 +102,30 @@ function checkCategoryCapabilities(target: ResolvedDeliveryTarget): { ok: true }
   return { ok: true };
 }
 
+function checkSenderReady(
+  target: ResolvedDeliveryTarget,
+  opts: { isTestSend?: boolean } = {},
+): { ok: true } | { ok: false; code: string; message: string } {
+  // Table 11.1 row 1: a project must have a sender (no instance default sender).
+  if (!target.senderRow) {
+    return {
+      ok: false,
+      code: "sender_missing",
+      message: `No sender found for project '${target.projectId}' and category '${target.categoryId}' (section 11.1).`,
+    };
+  }
+  // Rule 11.4.5: a sender must pass its check before real sends.
+  if (!opts.isTestSend && target.senderRow.check_status !== "ok") {
+    const code = target.senderRow.check_status === "rejected" ? "sender_rejected" : "sender_not_checked";
+    return {
+      ok: false,
+      code,
+      message: `Sender '${target.senderRow.id}' has check_status '${target.senderRow.check_status}' and must pass its adapter check before real sends (rule 11.4.5).`,
+    };
+  }
+  return { ok: true };
+}
+
 export interface SendImmediateInput {
   projectId: string;
   categoryId: string;
@@ -110,6 +141,8 @@ export interface SendImmediateInput {
   idempotencyKey?: string;
   /** Optional pre-assigned message id. */
   messageId?: string;
+  /** Explicit promotional flag rejected for system/transactional categories (rule 11.4.4). */
+  promotional?: boolean;
 }
 
 export interface SendImmediateOutcome {
@@ -140,6 +173,47 @@ export async function sendImmediateMessage(
     connectionId: input.connectionId,
   });
 
+  // 0a. Rule 11.4.5 + 11.1: sender must exist and pass its adapter check before real sends.
+  const senderCheck = checkSenderReady(target, { isTestSend: input.categoryId === "test" });
+  if (!senderCheck.ok) {
+    return {
+      ok: false,
+      code: senderCheck.code,
+      error: senderCheck.message,
+      connectionId: target.connectionRow.id,
+      adapterKind: target.adapter.kind,
+    };
+  }
+
+  // 0b. Rule 11.4.9: transactional mail must target a single recipient per call.
+  if (target.categoryType === "transactional") {
+    const singleErr = checkTransactionalSingleRecipient(input.to);
+    if (singleErr) {
+      return {
+        ok: false,
+        code: singleErr.code,
+        error: singleErr.message,
+        connectionId: target.connectionRow.id,
+        adapterKind: target.adapter.kind,
+      };
+    }
+  }
+
+  // 0c. Rule 11.4.4: system and transactional mail carry only their own message, never promotion or list headers.
+  const promoErr = checkNoPromotionForCategory(target.categoryType, {
+    headers: input.headers,
+    promotional: input.promotional,
+  });
+  if (promoErr) {
+    return {
+      ok: false,
+      code: promoErr.code,
+      error: promoErr.message,
+      connectionId: target.connectionRow.id,
+      adapterKind: target.adapter.kind,
+    };
+  }
+
   // 1. Check capabilities (rule 11.4.2)
   const capCheck = checkCategoryCapabilities(target);
   if (!capCheck.ok) {
@@ -152,7 +226,7 @@ export async function sendImmediateMessage(
     };
   }
 
-  // 2. Check global suppression (rule 11.4.3)
+  // 2. Check global suppression (rule 11.4.3) — applies to ALL category types including transactional.
   if (await isSuppressed(env, to)) {
     return {
       ok: false,
@@ -164,11 +238,13 @@ export async function sendImmediateMessage(
     };
   }
 
-  // For topic / important, also honor subscriber status & topic opt-out when subscriberId is provided.
-  if (input.subscriberId && (target.categoryType === "topic" || target.categoryType === "important")) {
+  // Rule 11.4.3: for topic / important, honor subscriber status & topic opt-out (by subscriberId or email).
+  if (target.categoryType === "topic" || target.categoryType === "important") {
     const db = scope(env, input.projectId);
-    const sub = await db.subscriberById(input.subscriberId);
-    if (!sub || sub.status !== "subscribed") {
+    const sub = input.subscriberId
+      ? await db.subscriberById(input.subscriberId)
+      : await db.subscriberByEmail(to);
+    if (input.subscriberId && (!sub || sub.status !== "subscribed")) {
       return {
         ok: false,
         code: "unsubscribed",
@@ -177,7 +253,16 @@ export async function sendImmediateMessage(
         adapterKind: target.adapter.kind,
       };
     }
-    if (target.categoryType === "topic" && (await db.isTopicOptedOut(input.subscriberId, input.categoryId))) {
+    if (!input.subscriberId && sub && sub.status !== "subscribed") {
+      return {
+        ok: false,
+        code: "unsubscribed",
+        error: "Subscriber is not subscribed.",
+        connectionId: target.connectionRow.id,
+        adapterKind: target.adapter.kind,
+      };
+    }
+    if (sub && target.categoryType === "topic" && (await db.isTopicOptedOut(sub.id, input.categoryId))) {
       return {
         ok: false,
         code: "topic_opted_out",
@@ -264,7 +349,26 @@ export async function sendImmediateMessage(
   }
 
   const subject = oneLine(input.subject, 200);
-  const headers = target.adapter.capabilities.customHeaders ? filterHeaders(input.headers) : undefined;
+  let headers = target.adapter.capabilities.customHeaders ? filterHeaders(input.headers) : undefined;
+  // Rule 11.4.2: topic and important mail always carries List-Unsubscribe and List-Unsubscribe-Post.
+  if (target.categoryType === "topic" || target.categoryType === "important") {
+    const merged: Record<string, string> = { ...(headers ?? {}) };
+    const hasUnsub = Object.keys(merged).some((k) => k.toLowerCase() === "list-unsubscribe");
+    const hasPost = Object.keys(merged).some((k) => k.toLowerCase() === "list-unsubscribe-post");
+    if (!hasUnsub) {
+      if (input.subscriberId) {
+        const origin = siteOrigin(env);
+        const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, input.subscriberId, "unsubscribe", input.projectId)}`;
+        merged["List-Unsubscribe"] = `<${unsubUrl}>, <mailto:${target.unsubscribeMailto}>`;
+      } else {
+        merged["List-Unsubscribe"] = `<mailto:${target.unsubscribeMailto}>`;
+      }
+    }
+    if (!hasPost) {
+      merged["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
+    }
+    headers = merged;
+  }
   const outgoing: OutgoingMessage = {
     to,
     from: target.from,
@@ -432,24 +536,44 @@ export async function sendCampaignBatch(
   if (!campaign) throw new Error("campaign_not_found");
   if (campaign.status !== "queued" && campaign.status !== "sending") throw new Error("not_sendable");
 
-  const target = await resolveDeliveryTarget(env, projectId, campaign.category_id);
+  const target = await resolveDeliveryTarget(env, projectId, campaign.category_id, {
+    campaignLayoutId: campaign.layout_id,
+  });
+
+  const makeRefused = (refusedCode: string): CampaignBatchOutcome => ({
+    campaignId,
+    projectId,
+    connectionId: target.connectionRow.id,
+    attempted: 0,
+    sent: 0,
+    failed: 0,
+    skipped: 0,
+    remaining: Math.max(0, campaign.total - campaign.sent_count - campaign.failed_count),
+    status: campaign.status,
+    cappedByDailyLimit: false,
+    refusedCode,
+  });
+
+  // Rule 11.4.9 & 11.4.4: transactional and system categories can never be sent as campaigns.
+  const campCatErr = checkCampaignCategoryAllowed(target.categoryType);
+  if (campCatErr) return makeRefused(campCatErr.code);
+
+  // Rule 11.4.5 + 11.1: sender must exist and pass its check before real sends.
+  const senderCheck = checkSenderReady(target);
+  if (!senderCheck.ok) return makeRefused(senderCheck.code);
+
+  // Rule 11.4.1: layout used by topic or important category must contain {{unsubscribe_url}} and {{footer_address}}.
+  const layoutProblems = validateLayoutForCategoryType(target.layout, target.categoryType);
+  if (layoutProblems.length) return makeRefused(layoutProblems[0]!.code);
 
   // Rule 11.4.2: refuse topic/important on connections without customHeaders.
   const capCheck = checkCategoryCapabilities(target);
-  if (!capCheck.ok) {
-    return {
-      campaignId,
-      projectId,
-      connectionId: target.connectionRow.id,
-      attempted: 0,
-      sent: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: Math.max(0, campaign.total - campaign.sent_count - campaign.failed_count),
-      status: campaign.status,
-      cappedByDailyLimit: false,
-      refusedCode: capCheck.code,
-    };
+  if (!capCheck.ok) return makeRefused(capCheck.code);
+
+  // Rule 11.4.8: pause important campaigns if complaint rate exceeds instance threshold until operator resumes.
+  if (target.categoryType === "important") {
+    const complaintStatus = await getImportantComplaintStatus(env, projectId, campaign.category_id);
+    if (complaintStatus.paused) return makeRefused("important_complaint_paused");
   }
 
   const runtimeConn = await loadRuntimeConnection(env, target.connectionRow, { fetch: opts.fetch });
@@ -555,15 +679,31 @@ export async function sendCampaignBatch(
 
     const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, row.subscriber_id, "manage", projectId)}`;
     const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, row.subscriber_id, "unsubscribe", projectId)}`;
-    const rendered = renderEmail({
-      subject: campaign.subject,
-      preview: campaign.preview,
-      markdown: campaign.body_md,
-      name: row.name,
+    const subjectLine = oneLine(campaign.subject, 200);
+    const previewLine = oneLine(campaign.preview, 250);
+    const escName = row.name && row.name.trim()
+      ? row.name.trim().replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+      : "";
+    const greetingHtml = escName ? `<p style="margin:0 0 16px;">Hi ${escName},</p>` : "";
+    const greetingText = row.name && row.name.trim() ? `Hi ${row.name.trim()},\n\n` : "";
+    const renderedLayout = renderLayout(target.layout, {
+      contentHtml: `${greetingHtml}${renderMarkdown(campaign.body_md)}`,
+      contentText: `${greetingText}${renderText(campaign.body_md)}`,
+      subject: subjectLine,
+      preheader: previewLine,
       manageUrl,
       unsubscribeUrl: unsubUrl,
+      topicUnsubscribeUrl: manageUrl,
       footerAddress: target.footerAddress,
+      brand: target.projectConfig.brand,
+      subscriber: { email, name: row.name },
+      category: {
+        id: target.categoryId,
+        label: target.categoryLabel,
+        description: target.categoryDescription,
+      },
     });
+    const rendered = { subject: subjectLine, html: renderedLayout.html, text: renderedLayout.text };
 
     const msgId = uuid();
     const idempotencyKey = buildIdempotencyKey(instanceId, projectId, campaign.category_id, msgId);

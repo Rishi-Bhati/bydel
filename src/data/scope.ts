@@ -11,12 +11,14 @@ import type {
   CampaignRow,
   CategoryRow,
   ConsentMethod,
+  LayoutRow,
   OutboxRow,
   PageTextRow,
   PublicRequestLogRow,
   SenderRow,
   SubscriberRow,
   SubscriberStatus,
+  TemplateRow,
 } from "./types";
 
 export interface SubscriberFilterInput {
@@ -1104,7 +1106,7 @@ export function scope(env: Env, projectId: string) {
       await run("DELETE FROM mail_outbox WHERE project_id = ?", projectId);
     },
 
-    // --- Senders, layouts, categories -------------------------------------
+    // --- Senders, layouts, categories, templates --------------------------
 
     listSenders(): Promise<SenderRow[]> {
       return all<SenderRow>("SELECT * FROM senders WHERE project_id = ? ORDER BY id ASC", projectId);
@@ -1128,6 +1130,50 @@ export function scope(env: Env, projectId: string) {
       return row?.hit === 1;
     },
 
+    async countTopicOptOuts(categoryId: string): Promise<number> {
+      const row = await one<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM subscriber_topics WHERE project_id = ? AND category_id = ?",
+        projectId,
+        categoryId,
+      );
+      return row?.n ?? 0;
+    },
+
+    async hasSentCampaignsForCategory(categoryId: string): Promise<boolean> {
+      const row = await one<{ hit: number }>(
+        `SELECT 1 AS hit FROM campaigns
+         WHERE project_id = ? AND category_id = ? AND (status IN ('queued','sending','sent') OR sent_count > 0)
+         LIMIT 1`,
+        projectId,
+        categoryId,
+      );
+      return row?.hit === 1;
+    },
+
+    async getCategoryComplaintStats(
+      categoryId: string,
+      sinceIso?: string | null,
+    ): Promise<{ sent: number; complained: number }> {
+      const sql = sinceIso
+        ? `SELECT
+             SUM(CASE WHEN status IN ('handed','sent','delivered','bounced','complained','outbox') THEN 1 ELSE 0 END) AS sent,
+             SUM(CASE WHEN status = 'complained' THEN 1 ELSE 0 END) AS complained
+           FROM messages
+           WHERE project_id = ? AND category_id = ? AND created_at >= ?`
+        : `SELECT
+             SUM(CASE WHEN status IN ('handed','sent','delivered','bounced','complained','outbox') THEN 1 ELSE 0 END) AS sent,
+             SUM(CASE WHEN status = 'complained' THEN 1 ELSE 0 END) AS complained
+           FROM messages
+           WHERE project_id = ? AND category_id = ?`;
+      const row = sinceIso
+        ? await one<{ sent: number | null; complained: number | null }>(sql, projectId, categoryId, sinceIso)
+        : await one<{ sent: number | null; complained: number | null }>(sql, projectId, categoryId);
+      return {
+        sent: row?.sent ?? 0,
+        complained: row?.complained ?? 0,
+      };
+    },
+
     async createSender(input: {
       id: string;
       label: string;
@@ -1135,11 +1181,15 @@ export function scope(env: Env, projectId: string) {
       fromAddress: string;
       replyTo?: string | null;
       connectionId?: string | null;
+      route?: string | null;
       checkStatus?: "unchecked" | "ok" | "rejected";
+      checkDetail?: string | null;
+      checkedAt?: string | null;
     }): Promise<void> {
       await run(
-        `INSERT INTO senders (project_id, id, label, from_name, from_address, reply_to, connection_id, check_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO senders
+           (project_id, id, label, from_name, from_address, reply_to, connection_id, route, check_status, check_detail, checked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         projectId,
         input.id,
         input.label,
@@ -1147,8 +1197,89 @@ export function scope(env: Env, projectId: string) {
         input.fromAddress,
         input.replyTo ?? null,
         input.connectionId ?? null,
+        input.route ?? null,
         input.checkStatus ?? "ok",
+        input.checkDetail ?? null,
+        input.checkedAt ?? null,
       );
+    },
+
+    async updateSender(
+      id: string,
+      patch: {
+        label?: string;
+        fromName?: string;
+        fromAddress?: string;
+        replyTo?: string | null;
+        connectionId?: string | null;
+        route?: string | null;
+        resetCheck?: boolean;
+      },
+    ): Promise<SenderRow | null> {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+      if (patch.label !== undefined) {
+        sets.push("label = ?");
+        args.push(patch.label);
+      }
+      if (patch.fromName !== undefined) {
+        sets.push("from_name = ?");
+        args.push(patch.fromName);
+      }
+      if (patch.fromAddress !== undefined) {
+        sets.push("from_address = ?");
+        args.push(patch.fromAddress);
+      }
+      if (patch.replyTo !== undefined) {
+        sets.push("reply_to = ?");
+        args.push(patch.replyTo);
+      }
+      if (patch.connectionId !== undefined) {
+        sets.push("connection_id = ?");
+        args.push(patch.connectionId);
+      }
+      if (patch.route !== undefined) {
+        sets.push("route = ?");
+        args.push(patch.route);
+      }
+      if (patch.resetCheck) {
+        sets.push("check_status = 'unchecked'", "check_detail = NULL", "checked_at = NULL");
+      }
+      if (!sets.length) return one<SenderRow>("SELECT * FROM senders WHERE project_id = ? AND id = ?", projectId, id);
+      args.push(projectId, id);
+      await run(`UPDATE senders SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+      return one<SenderRow>("SELECT * FROM senders WHERE project_id = ? AND id = ?", projectId, id);
+    },
+
+    async recordSenderCheck(
+      id: string,
+      status: "unchecked" | "ok" | "rejected",
+      detail: string | null,
+      checkedAt: string,
+    ): Promise<SenderRow | null> {
+      await run(
+        `UPDATE senders SET check_status = ?, check_detail = ?, checked_at = ?
+         WHERE project_id = ? AND id = ?`,
+        status,
+        detail,
+        checkedAt,
+        projectId,
+        id,
+      );
+      return one<SenderRow>("SELECT * FROM senders WHERE project_id = ? AND id = ?", projectId, id);
+    },
+
+    async deleteSender(id: string): Promise<boolean> {
+      const res = await run("DELETE FROM senders WHERE project_id = ? AND id = ?", projectId, id);
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    listLayouts(): Promise<LayoutRow[]> {
+      return all<LayoutRow>("SELECT * FROM layouts WHERE project_id = ? ORDER BY id ASC", projectId);
+    },
+
+    getLayout(id: string): Promise<LayoutRow | null> {
+      return one<LayoutRow>("SELECT * FROM layouts WHERE project_id = ? AND id = ?", projectId, id);
     },
 
     async createLayout(input: { id: string; name: string; html: string; text: string; at?: string }): Promise<void> {
@@ -1162,6 +1293,36 @@ export function scope(env: Env, projectId: string) {
         input.text,
         input.at ?? now(),
       );
+    },
+
+    async updateLayout(
+      id: string,
+      patch: { name?: string; html?: string; text?: string; at?: string },
+    ): Promise<LayoutRow | null> {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        args.push(patch.name);
+      }
+      if (patch.html !== undefined) {
+        sets.push("html = ?");
+        args.push(patch.html);
+      }
+      if (patch.text !== undefined) {
+        sets.push("text = ?");
+        args.push(patch.text);
+      }
+      if (!sets.length) return one<LayoutRow>("SELECT * FROM layouts WHERE project_id = ? AND id = ?", projectId, id);
+      sets.push("updated_at = ?");
+      args.push(patch.at ?? now(), projectId, id);
+      await run(`UPDATE layouts SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+      return one<LayoutRow>("SELECT * FROM layouts WHERE project_id = ? AND id = ?", projectId, id);
+    },
+
+    async deleteLayout(id: string): Promise<boolean> {
+      const res = await run("DELETE FROM layouts WHERE project_id = ? AND id = ?", projectId, id);
+      return (res.meta.changes ?? 0) > 0;
     },
 
     listCategories(): Promise<CategoryRow[]> {
@@ -1201,6 +1362,127 @@ export function scope(env: Env, projectId: string) {
         input.priority ?? "normal",
         input.builtin ? 1 : 0,
       );
+    },
+
+    async updateCategory(
+      id: string,
+      patch: {
+        type?: CategoryRow["type"];
+        label?: string;
+        description?: string;
+        enabled?: boolean;
+        senderId?: string | null;
+        replyTo?: string | null;
+        layoutId?: string | null;
+        defaultAudience?: string | null;
+        dailyShare?: number | null;
+        priority?: CategoryRow["priority"];
+      },
+    ): Promise<CategoryRow | null> {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+      if (patch.type !== undefined) {
+        sets.push("type = ?");
+        args.push(patch.type);
+      }
+      if (patch.label !== undefined) {
+        sets.push("label = ?");
+        args.push(patch.label);
+      }
+      if (patch.description !== undefined) {
+        sets.push("description = ?");
+        args.push(patch.description);
+      }
+      if (patch.enabled !== undefined) {
+        sets.push("enabled = ?");
+        args.push(patch.enabled ? 1 : 0);
+      }
+      if (patch.senderId !== undefined) {
+        sets.push("sender_id = ?");
+        args.push(patch.senderId);
+      }
+      if (patch.replyTo !== undefined) {
+        sets.push("reply_to = ?");
+        args.push(patch.replyTo);
+      }
+      if (patch.layoutId !== undefined) {
+        sets.push("layout_id = ?");
+        args.push(patch.layoutId);
+      }
+      if (patch.defaultAudience !== undefined) {
+        sets.push("default_audience = ?");
+        args.push(patch.defaultAudience);
+      }
+      if (patch.dailyShare !== undefined) {
+        sets.push("daily_share = ?");
+        args.push(patch.dailyShare);
+      }
+      if (patch.priority !== undefined) {
+        sets.push("priority = ?");
+        args.push(patch.priority);
+      }
+      if (!sets.length) {
+        return one<CategoryRow>("SELECT * FROM categories WHERE project_id = ? AND id = ?", projectId, id);
+      }
+      args.push(projectId, id);
+      await run(`UPDATE categories SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+      return one<CategoryRow>("SELECT * FROM categories WHERE project_id = ? AND id = ?", projectId, id);
+    },
+
+    async deleteCategory(id: string): Promise<boolean> {
+      const res = await run("DELETE FROM categories WHERE project_id = ? AND id = ?", projectId, id);
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    listTemplates(): Promise<TemplateRow[]> {
+      return all<TemplateRow>("SELECT * FROM templates WHERE project_id = ? ORDER BY category_id ASC", projectId);
+    },
+
+    getTemplate(categoryId: string): Promise<TemplateRow | null> {
+      return one<TemplateRow>(
+        "SELECT * FROM templates WHERE project_id = ? AND category_id = ?",
+        projectId,
+        categoryId,
+      );
+    },
+
+    async upsertTemplate(input: {
+      categoryId: string;
+      subject: string;
+      preheader?: string;
+      bodyMd: string;
+      at?: string;
+    }): Promise<TemplateRow> {
+      const at = input.at ?? now();
+      await run(
+        `INSERT INTO templates (project_id, category_id, subject, preheader, body_md, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, category_id) DO UPDATE SET
+           subject = excluded.subject,
+           preheader = excluded.preheader,
+           body_md = excluded.body_md,
+           updated_at = excluded.updated_at`,
+        projectId,
+        input.categoryId,
+        input.subject,
+        input.preheader ?? "",
+        input.bodyMd,
+        at,
+      );
+      return (await one<TemplateRow>(
+        "SELECT * FROM templates WHERE project_id = ? AND category_id = ?",
+        projectId,
+        input.categoryId,
+      ))!;
+    },
+
+    async deleteTemplate(categoryId: string): Promise<boolean> {
+      const res = await run(
+        "DELETE FROM templates WHERE project_id = ? AND category_id = ?",
+        projectId,
+        categoryId,
+      );
+      return (res.meta.changes ?? 0) > 0;
     },
   };
 }

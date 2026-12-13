@@ -6,7 +6,7 @@
  */
 import type { Env } from "../env";
 import { now } from "../env";
-import type { InstanceRow, ProjectRow, ProjectStatus } from "./types";
+import type { ConfigHistoryRow, InstanceRow, ProjectRow, ProjectStatus } from "./types";
 
 export const DEFAULT_PROJECT_ID = "default";
 
@@ -193,6 +193,74 @@ export async function getInstanceDefaults(env: Env): Promise<Record<string, stri
     value: string;
   }>();
   return Object.fromEntries(((results ?? []) as { key: string; value: string }[]).map((r) => [r.key, r.value]));
+}
+
+export async function getInstanceDefault(env: Env, key: string): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT value FROM instance_defaults WHERE key = ?")
+    .bind(key)
+    .first<{ value: string }>();
+  return row?.value ?? null;
+}
+
+export async function deleteInstanceDefault(env: Env, key: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM instance_defaults WHERE key = ?").bind(key).run();
+}
+
+export async function recordConfigHistory(
+  env: Env,
+  input: {
+    projectId: string | null;
+    entity: string;
+    entityId: string;
+    before: unknown | null;
+    after: unknown | null;
+    changedAt?: string;
+  },
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO config_history (project_id, entity, entity_id, before_json, after_json, changed_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      input.projectId,
+      input.entity,
+      input.entityId,
+      input.before === null ? null : JSON.stringify(input.before),
+      input.after === null ? null : JSON.stringify(input.after),
+      input.changedAt ?? now(),
+    )
+    .run();
+}
+
+export async function listConfigHistory(
+  env: Env,
+  opts: { projectId?: string | null; entity?: string; limit?: number } = {},
+): Promise<ConfigHistoryRow[]> {
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (opts.projectId !== undefined) {
+    if (opts.projectId === null) {
+      where.push("project_id IS NULL");
+    } else {
+      where.push("project_id = ?");
+      args.push(opts.projectId);
+    }
+  }
+  if (opts.entity) {
+    where.push("entity = ?");
+    args.push(opts.entity);
+  }
+  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+  args.push(limit);
+  const { results } = await env.DB.prepare(
+    `SELECT id, project_id, entity, entity_id, before_json, after_json, changed_at
+     FROM config_history ${clause}
+     ORDER BY id DESC LIMIT ?`,
+  )
+    .bind(...args)
+    .all<ConfigHistoryRow>();
+  return (results ?? []) as ConfigHistoryRow[];
 }
 
 /** Read legacy non-admin settings (kept in sync with default project while H2/H9 are pending). */
