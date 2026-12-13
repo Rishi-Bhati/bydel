@@ -73,7 +73,7 @@ export function esc(value: unknown): string {
 }
 
 /** Browsers cannot set this on cross-origin forms, so it blocks CSRF without CORS. */
-export const ADMIN_HEADER = "x-herald-admin";
+export const ADMIN_HEADER = "x-bydel-admin";
 
 export function methodNotAllowed(allow: string[]): Response {
   return json(

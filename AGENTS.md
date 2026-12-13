@@ -1,4 +1,4 @@
-# Herald: notes for agents
+# Bydel: notes for agents
 
 Start with `docs/HANDOFF.md` (the state file), then `docs/PLAN.md` (the design and task list). Keep
 `docs/HANDOFF.md` current whenever a task starts, finishes or a decision is made.
@@ -13,6 +13,6 @@ Start with `docs/HANDOFF.md` (the state file), then `docs/PLAN.md` (the design a
   temporary and each names the task that removes it; remove entries as tasks land, never add one without a task.
 - Every new public or admin endpoint gets a clash test (two projects, same email, same ids) once the clash
   suite exists (task H13).
-- `wrangler.jsonc`, `.dev.vars`, `.env` and `.herald-data/` are per deployment and gitignored. Change
+- `wrangler.jsonc`, `.dev.vars`, `.env` and `.bydel-data/` are per deployment and gitignored. Change
   `wrangler.example.jsonc` only for things every deployment needs.
 - UI changes to the admin need screenshots approved by a maintainer before they merge.

@@ -44,7 +44,7 @@ function shell(opts: {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e0e2e6;border-radius:6px;">
 <tr><td style="padding:26px 30px 8px;">
 <table role="presentation" width="100%"><tr>
-<td style="font-family:'Helvetica Neue',Arial,sans-serif;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#0c0d0e;">Herald</td>
+<td style="font-family:'Helvetica Neue',Arial,sans-serif;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#0c0d0e;">Bydel</td>
 <td align="right" style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#8a8f96;">network routing</td>
 </tr></table>
 </td></tr>
@@ -134,7 +134,7 @@ export function renderSystemEmail(opts: {
     preview: "",
     body,
     footerAddress: opts.footerAddress,
-    reason: opts.reason ?? "You asked Herald to send this email.",
+    reason: opts.reason ?? "You asked Bydel to send this email.",
     links: null,
   });
 
@@ -145,7 +145,7 @@ export function renderSystemEmail(opts: {
     opts.actionUrl ?? "",
     opts.footnote ?? "",
     "",
-    opts.reason ?? "You asked Herald to send this email.",
+    opts.reason ?? "You asked Bydel to send this email.",
     opts.footerAddress,
   ]
     .filter(Boolean)

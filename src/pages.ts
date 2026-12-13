@@ -121,7 +121,7 @@ export function layout(opts: LayoutOptions): string {
 </head>
 <body>
   <main class="page">
-    <header class="brand"><a href="${esc(opts.origin)}">Herald</a><span>newsletter</span></header>
+    <header class="brand"><a href="${esc(opts.origin)}">Bydel</a><span>newsletter</span></header>
     <section class="panel">${opts.body}</section>
     <footer class="foot"><a href="${esc(opts.origin)}">example.com</a> · email preferences</footer>
   </main>
@@ -154,9 +154,9 @@ export function simplePage(opts: SimplePageOptions): string {
 export function confirmPage(opts: { origin: string; token: string }): string {
   return layout({
     title: "Confirm your subscription",
-    description: "Confirm your Herald newsletter subscription.",
+    description: "Confirm your Bydel newsletter subscription.",
     origin: opts.origin,
-    body: `<h1>Confirm your Herald subscription</h1>
+    body: `<h1>Confirm your Bydel subscription</h1>
 <p>One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.</p>
 <p class="muted">This link works for 7 days.</p>
 <form method="post" action="/subscribe/confirm">
@@ -178,13 +178,13 @@ export function confirmResultPage(opts: {
   return layout({
     title: success ? "You are subscribed" : "Already subscribed",
     description: success
-      ? "Your Herald newsletter subscription is confirmed."
-      : "This Herald subscription is already active.",
+      ? "Your Bydel newsletter subscription is confirmed."
+      : "This Bydel subscription is already active.",
     origin: opts.origin,
     body: `<h1>${success ? "You are subscribed" : "Already confirmed"}</h1>
 <p>${
       success
-        ? "Your email is confirmed. Herald release notes will land here when there is something worth sending."
+        ? "Your email is confirmed. Bydel release notes will land here when there is something worth sending."
         : "This subscription is already active. Nothing else is needed."
     }</p>${action}`,
   });
@@ -230,9 +230,9 @@ export function resendPage(opts: {
 export function unsubscribePage(opts: { origin: string; token: string }): string {
   return layout({
     title: "Unsubscribe",
-    description: "Unsubscribe from Herald newsletter email.",
+    description: "Unsubscribe from Bydel newsletter email.",
     origin: opts.origin,
-    body: `<h1>Unsubscribe from Herald email?</h1>
+    body: `<h1>Unsubscribe from Bydel email?</h1>
 <p>This stops release notes and newsletter email for this address. You can subscribe again later.</p>
 <form method="post" action="/subscribe/unsubscribe">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
@@ -246,7 +246,7 @@ export function unsubscribedPage(opts: { origin: string }): string {
     origin: opts.origin,
     title: "Unsubscribed",
     heading: "You are unsubscribed",
-    body: "Herald newsletter email for this address has stopped. You can subscribe again at any time.",
+    body: "Bydel newsletter email for this address has stopped. You can subscribe again at any time.",
   });
 }
 
@@ -260,10 +260,10 @@ export function managePage(opts: {
   const betaChecked = opts.channel === "beta" ? " checked" : "";
   return layout({
     title: "Email preferences",
-    description: "Change your Herald newsletter name or channel.",
+    description: "Change your Bydel newsletter name or channel.",
     origin: opts.origin,
     body: `<h1>Email preferences</h1>
-<p>Choose what Herald sends you. Your signup build and version are kept for records and are not changed here.</p>
+<p>Choose what Bydel sends you. Your signup build and version are kept for records and are not changed here.</p>
 <form method="post" action="/subscribe/manage">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
   <div class="field">
@@ -294,7 +294,7 @@ export function manageSavedPage(opts: { origin: string; token: string; name: str
   const again = `/subscribe/manage?t=${encodeURIComponent(opts.token)}`;
   return layout({
     title: "Preferences saved",
-    description: "Your Herald newsletter preferences are saved.",
+    description: "Your Bydel newsletter preferences are saved.",
     origin: opts.origin,
     body: `<h1>Preferences saved</h1>
 <p>You will receive <strong>${wants}</strong>.</p>

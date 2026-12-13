@@ -1,10 +1,10 @@
-# Herald
+# Bydel
 
 Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.
 
 > **Status: pre-alpha, not ready to deploy.** The code here is a working single-project newsletter engine that
-> is being turned into Herald. The plan is in [`docs/PLAN.md`](docs/PLAN.md) and the current state is in
-> [`docs/HANDOFF.md`](docs/HANDOFF.md). "Herald" is a working name.
+> is being turned into Bydel. The plan is in [`docs/PLAN.md`](docs/PLAN.md) and the current state is in
+> [`docs/HANDOFF.md`](docs/HANDOFF.md).
 
 ## What it will do
 
@@ -25,7 +25,7 @@ Needs Node.js 20 or later.
 ```sh
 npm install
 npm run setup:config          # creates wrangler.jsonc (gitignored) from wrangler.example.jsonc
-npm run migrate:local         # local D1 in .herald-data/ (set HERALD_DATA_DIR to put it elsewhere)
+npm run migrate:local         # local D1 in .bydel-data/ (set BYDEL_DATA_DIR to put it elsewhere)
 npm run dev                   # http://127.0.0.1:8787, admin at /admin
 npm run check                 # typecheck + repo rules
 ```
@@ -49,11 +49,11 @@ file (one per line) so they can never be committed by accident.
 
 ## License
 
-Herald is free software under the **GNU Affero General Public License v3.0** (AGPL-3.0-only). See
+Bydel is free software under the **GNU Affero General Public License v3.0** (AGPL-3.0-only). See
 [LICENSE](LICENSE).
 
 - You can use, self-host, change and share it, for free, including for commercial work.
-- If you change Herald and let other people use your changed version, including only over the network as a
+- If you change Bydel and let other people use your changed version, including only over the network as a
   hosted service, you must offer them the source code of your version under the same license.
 - Client libraries that apps and websites embed (`clients/`, added later) are MIT licensed, so any app or
   website can use them whatever its own license is.

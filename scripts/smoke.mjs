@@ -32,7 +32,7 @@ async function call(path, init = {}) {
     headers: {
       cookie,
       ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(init.method && init.method !== "GET" ? { "x-herald-admin": "1" } : {}),
+      ...(init.method && init.method !== "GET" ? { "x-bydel-admin": "1" } : {}),
       ...(init.headers ?? {}),
     },
   });

@@ -8,7 +8,7 @@ wrangler.jsonc
 .env
 .env.*
 .wrangler/
-.herald-data/
+.bydel-data/
 
 # Optional local list of names that must never appear in this repo (see scripts/check-repo-rules.mjs).
 .operator-denylist

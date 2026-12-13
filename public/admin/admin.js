@@ -222,7 +222,7 @@ async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
   const headers = new Headers(opts.headers || {});
   if (method !== "GET") {
-    headers.set("X-Herald-Admin", "1");
+    headers.set("X-Bydel-Admin", "1");
     headers.set("Content-Type", "application/json");
   }
   const res = await fetch(`${API_BASE}${path}`, {
@@ -302,7 +302,7 @@ function renderLogin() {
   );
 
   appEl.replaceChildren(
-    el("main", { class: "login-wrap" }, el("section", { class: "login-box" }, el("div", { class: "login-head" }, el("div", { class: "wordmark" }, "Herald"), el("h1", {}, "Newsletter logbook"), el("p", { class: "prose-note" }, "Operator access for subscriber records, campaigns, and mail transport.")), form)),
+    el("main", { class: "login-wrap" }, el("section", { class: "login-box" }, el("div", { class: "login-head" }, el("div", { class: "wordmark" }, "Bydel"), el("h1", {}, "Newsletter logbook"), el("p", { class: "prose-note" }, "Operator access for subscriber records, campaigns, and mail transport.")), form)),
   );
   pwInput.focus();
 }
@@ -920,7 +920,7 @@ function buildRail() {
   ];
   return el("aside", { id: "rail-el", class: "rail", "aria-label": "Sections" },
     el("div", { class: "rail-head" },
-      el("a", { class: "wordmark", href: "#overview" }, "Herald"),
+      el("a", { class: "wordmark", href: "#overview" }, "Bydel"),
       el("div", { class: "rail-status" }, el("span", { class: `status-dot${transport === "outbox" ? " is-amber" : ""}` }), el("span", {}, `signed in · ${transport}`)),
     ),
     el("nav", { class: "rail-nav" }, navDefs.map(([id, label, count]) =>

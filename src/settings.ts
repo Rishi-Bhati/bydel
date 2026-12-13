@@ -24,7 +24,7 @@ export async function mailConfig(env: Env): Promise<MailConfig> {
   );
 
   return {
-    fromName: (values.get("from_name") ?? "Herald").trim() || "Herald",
+    fromName: (values.get("from_name") ?? "Bydel").trim() || "Bydel",
     fromAddress: (values.get("from_address") ?? "news@example.com").trim() || "news@example.com",
     replyTo: (values.get("reply_to") ?? "hello@example.com").trim() || "hello@example.com",
     footerAddress:

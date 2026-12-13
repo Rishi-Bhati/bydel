@@ -254,20 +254,20 @@ async function deliverConfirmation(env: Env, to: string, token: string): Promise
   const origin = siteOrigin(env);
   const config = await mailConfig(env);
   const rendered = renderSystemEmail({
-    heading: "Confirm your Herald subscription",
+    heading: "Confirm your Bydel subscription",
     body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
     actionLabel: "Confirm subscription",
     actionUrl: `${origin}/subscribe/confirm?t=${encodeURIComponent(token)}`,
     footnote: "This link works for 7 days.",
     footerAddress: config.footerAddress,
-    reason: "You asked to confirm this address for Herald news.",
+    reason: "You asked to confirm this address for Bydel news.",
   });
   try {
     const result = await sendMessage(
       env,
       {
         to,
-        subject: "Confirm your Herald subscription",
+        subject: "Confirm your Bydel subscription",
         html: rendered.html,
         text: rendered.text,
       },
@@ -285,19 +285,19 @@ async function deliverAlreadySubscribed(env: Env, subscriber: SubscriberRow): Pr
   const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, subscriber.id, "manage")}`;
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
-    body: "This address is already on the Herald list. You can change what you get at any time.",
+    body: "This address is already on the Bydel list. You can change what you get at any time.",
     actionLabel: "Manage preferences",
     actionUrl: manageUrl,
     footnote: "You can unsubscribe from the preferences page at any time.",
     footerAddress: config.footerAddress,
-    reason: "This address is on the Herald newsletter list.",
+    reason: "This address is on the Bydel newsletter list.",
   });
   try {
     await sendMessage(
       env,
       {
         to: subscriber.email,
-        subject: "You're already subscribed to Herald",
+        subject: "You're already subscribed to Bydel",
         html: rendered.html,
         text: rendered.text,
       },
@@ -653,7 +653,7 @@ async function unsubscribeGet(env: Env, url: URL): Promise<Response> {
         origin,
         title: "Unsubscribe link not valid",
         heading: "That link is not valid",
-        body: "Open the unsubscribe link from a recent Herald email and try again.",
+        body: "Open the unsubscribe link from a recent Bydel email and try again.",
       }),
       400,
     );
@@ -672,7 +672,7 @@ async function unsubscribePost(request: Request, env: Env, url: URL): Promise<Re
         origin,
         title: "Unsubscribe link not valid",
         heading: "That link is not valid",
-        body: "Open the unsubscribe link from a recent Herald email and try again.",
+        body: "Open the unsubscribe link from a recent Bydel email and try again.",
       }),
       400,
     );
@@ -691,7 +691,7 @@ async function manageGet(env: Env, url: URL): Promise<Response> {
         origin,
         title: "Preferences link not valid",
         heading: "That link is not valid",
-        body: "Open the preferences link from a recent Herald email and try again.",
+        body: "Open the preferences link from a recent Bydel email and try again.",
       }),
       400,
     );
@@ -712,7 +712,7 @@ async function managePost(request: Request, env: Env, url: URL): Promise<Respons
         origin,
         title: "Preferences link not valid",
         heading: "That link is not valid",
-        body: "Open the preferences link from a recent Herald email and try again.",
+        body: "Open the preferences link from a recent Bydel email and try again.",
       }),
       400,
     );

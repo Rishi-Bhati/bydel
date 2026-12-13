@@ -418,7 +418,7 @@ async function subscriberCsv(env: Env, url: URL): Promise<Response> {
   return new Response(`${lines.join("\n")}\n`, {
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="herald-subscribers-${new Date()
+      "content-disposition": `attachment; filename="bydel-subscribers-${new Date()
         .toISOString()
         .slice(0, 10)}.csv"`,
       "cache-control": "no-store",

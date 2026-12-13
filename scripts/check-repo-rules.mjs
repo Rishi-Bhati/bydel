@@ -1,4 +1,4 @@
-// Repo rules that keep Herald safe to publish and its projects apart.
+// Repo rules that keep Bydel safe to publish and its projects apart.
 //
 // 1. Only src/data/ may use the D1 binding (env.DB). Everything else goes through the scoped data layer.
 // 2. No operator data in the repo: no Cloudflare account ids, real D1 database ids, concrete workers.dev

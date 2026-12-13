@@ -1,4 +1,4 @@
--- Herald: initial single-project schema (replaced by the multi-project schema in H1).
+-- Bydel: initial single-project schema (replaced by the multi-project schema in H1).
 -- Timestamps are ISO-8601 UTC strings. Emails are stored lowercased.
 
 CREATE TABLE subscribers (
@@ -118,7 +118,7 @@ CREATE TABLE settings (
   value TEXT NOT NULL
 );
 INSERT INTO settings (key, value) VALUES
-  ('from_name', 'Herald'),
+  ('from_name', 'Bydel'),
   ('from_address', 'news@example.com'),
   ('reply_to', 'hello@example.com'),
   ('footer_address', 'Example Ltd, City, Country'),

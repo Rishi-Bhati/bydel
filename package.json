@@ -1,5 +1,5 @@
 {
-  "name": "herald",
+  "name": "bydel",
   "version": "0.0.0",
   "private": true,
   "description": "Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.",
@@ -7,15 +7,15 @@
   "type": "module",
   "scripts": {
     "setup:config": "node scripts/make-config.mjs",
-    "dev": "wrangler dev --persist-to \"${HERALD_DATA_DIR:-.herald-data}/wrangler\"",
+    "dev": "wrangler dev --persist-to \"${BYDEL_DATA_DIR:-.bydel-data}/wrangler\"",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
     "build:check": "wrangler deploy --dry-run --outdir dist",
     "typecheck": "tsc --noEmit",
     "check:rules": "node scripts/check-repo-rules.mjs",
     "check": "npm run typecheck && npm run check:rules",
-    "migrate:local": "wrangler d1 migrations apply DB --local --persist-to \"${HERALD_DATA_DIR:-.herald-data}/wrangler\"",
+    "migrate:local": "wrangler d1 migrations apply DB --local --persist-to \"${BYDEL_DATA_DIR:-.bydel-data}/wrangler\"",
     "migrate:remote": "wrangler d1 migrations apply DB --remote",
-    "export:remote": "mkdir -p \"${HERALD_DATA_DIR:-.herald-data}/backups\" && wrangler d1 export DB --remote --output \"${HERALD_DATA_DIR:-.herald-data}/backups/herald-$(date +%F).sql\"",
+    "export:remote": "mkdir -p \"${BYDEL_DATA_DIR:-.bydel-data}/backups\" && wrangler d1 export DB --remote --output \"${BYDEL_DATA_DIR:-.bydel-data}/backups/bydel-$(date +%F).sql\"",
     "hash-password": "node scripts/hash-password.mjs"
   },
   "engines": {
