@@ -4,17 +4,22 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>Bydel — Admin</title>
+  <meta name="color-scheme" content="dark light" />
+  <title>Bydel admin</title>
   <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
+  <link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+  <script src="/admin/theme.js"></script>
   <link rel="stylesheet" href="/admin/admin.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div id="app"></div>
   <div id="drawer-root"></div>
-  <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
   <noscript>
     <div class="noscript-box">
-      <p>Bydel Admin requires JavaScript.</p>
+      <p>Bydel admin needs JavaScript.</p>
     </div>
   </noscript>
   <script type="module" src="/admin/admin.js"></script>
