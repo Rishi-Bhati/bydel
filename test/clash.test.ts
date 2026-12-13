@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
 import { scope, type ProjectScope } from "../src/data";
 import { linkToken, newConfirmToken, nonceHash } from "../src/tokens";
+import { resetTurnstileTransport, setTurnstileTransport, TURNSTILE_TEST_KEYS } from "../src/turnstile";
 import {
   adminClashCase,
   clashCase,
@@ -1008,6 +1009,45 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     await scopeB.recordPublicRequest({ endpoint: "events", result: "ok", at: T1 });
     expect((await scopeA.listPublicRequests()).map((r) => r.endpoint)).toEqual(["subscribe"]);
     expect((await scopeB.listPublicRequests()).map((r) => r.endpoint)).toEqual(["events"]);
+  },
+
+  async listHosts({ scopeA, scopeB }) {
+    expect(await scopeA.listHosts()).toEqual(["alpha.example.com"]);
+    expect(await scopeB.listHosts()).toEqual(["beta.example.com"]);
+  },
+
+  async getTurnstileSecretEnc({ scopeA, scopeB }) {
+    await scopeA.setTurnstileSecretEnc("v1:alpha-secret", T1);
+    expect(await scopeA.getTurnstileSecretEnc()).toBe("v1:alpha-secret");
+    expect(await scopeB.getTurnstileSecretEnc()).toBeNull();
+  },
+
+  async setTurnstileSecretEnc({ scopeA, scopeB }) {
+    await scopeA.setTurnstileSecretEnc("v1:alpha-secret", T1);
+    await scopeB.setTurnstileSecretEnc("v1:beta-secret", T1);
+    await scopeA.setTurnstileSecretEnc(null, T2);
+    expect(await scopeA.getTurnstileSecretEnc()).toBeNull();
+    expect(await scopeB.getTurnstileSecretEnc()).toBe("v1:beta-secret");
+  },
+
+  async hasUsedTurnstileToken({ scopeA, scopeB }) {
+    await scopeA.recordUsedTurnstileToken("hash-shared-token", 1700000100);
+    expect(await scopeA.hasUsedTurnstileToken("hash-shared-token", 1700000000)).toBe(true);
+    expect(await scopeB.hasUsedTurnstileToken("hash-shared-token", 1700000000)).toBe(false);
+  },
+
+  async recordUsedTurnstileToken({ scopeA, scopeB }) {
+    expect(await scopeA.recordUsedTurnstileToken("hash-shared-token", 1700000100)).toBe(true);
+    expect(await scopeA.recordUsedTurnstileToken("hash-shared-token", 1700000101)).toBe(false);
+    expect(await scopeB.recordUsedTurnstileToken("hash-shared-token", 1700000100)).toBe(true);
+  },
+
+  async cleanupUsedTurnstileTokens({ scopeA, scopeB }) {
+    await scopeA.recordUsedTurnstileToken("hash-old", 1700000000);
+    await scopeB.recordUsedTurnstileToken("hash-old", 1700000000);
+    await scopeA.cleanupUsedTurnstileTokens(1700000100);
+    expect(await scopeA.hasUsedTurnstileToken("hash-old", 0)).toBe(false);
+    expect(await scopeB.hasUsedTurnstileToken("hash-old", 0)).toBe(true);
   },
 
   async getAttackState({ scopeA, scopeB }) {
@@ -2226,4 +2266,83 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
       expect(res.hostBodyB).not.toContain("https://alpha.example.com");
     },
   );
+
+  it("S2: admin Turnstile settings and public verification isolate project A and project B for the same email and token", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    try {
+      // Configure Turnstile mode="always" with secretPass on project A only; leave project B off.
+      const putA = await ctx.adminFetch(
+        `/api/newsletter/admin/security/turnstile?project=${ctx.fixture.projectA}`,
+        jsonPut({
+          mode: "always",
+          site_key: TURNSTILE_TEST_KEYS.siteKeyPass,
+          secret_key: TURNSTILE_TEST_KEYS.secretPass,
+          allowed_hostnames: ["alpha.example.com"],
+        }),
+      );
+      expect(putA.status).toBe(200);
+      const putABody = (await putA.json()) as {
+        ok: boolean;
+        turnstile: { mode: string; has_secret: boolean; allowed_hostnames: string[] };
+      };
+      expect(putABody.turnstile.mode).toBe("always");
+      expect(putABody.turnstile.has_secret).toBe(true);
+      expect(putABody.turnstile.allowed_hostnames).toEqual(["alpha.example.com"]);
+
+      // Project B's Turnstile settings remain independent ("off", no secret).
+      const getB = await ctx.adminFetch(
+        `/api/newsletter/admin/security/turnstile?project=${ctx.fixture.projectB}`,
+      );
+      expect(getB.status).toBe(200);
+      const getBBody = (await getB.json()) as {
+        ok: boolean;
+        turnstile: { mode: string; has_secret: boolean; site_key: string | null };
+      };
+      expect(getBBody.turnstile.mode).toBe("off");
+      expect(getBBody.turnstile.has_secret).toBe(false);
+      expect(getBBody.turnstile.site_key).toBeNull();
+
+      // Same email without token: project A rejects with 403 challenge_required, project B accepts 200.
+      const clashEmail = "turnstile-clash@example.com";
+      const subA = await ctx.fetchA(
+        "/v1/subscribe",
+        jsonPost({ email: clashEmail }, { "cf-connecting-ip": "198.51.100.40" }),
+      );
+      expect(subA.status).toBe(403);
+      expect(((await subA.json()) as { error: string }).error).toBe("challenge_required");
+
+      const subB = await ctx.fetchB(
+        "/v1/subscribe",
+        jsonPost({ email: clashEmail }, { "cf-connecting-ip": "198.51.100.40" }),
+      );
+      expect(subB.status).toBe(200);
+
+      // Token minted for beta.example.com is rejected on project A (hostname mismatch),
+      // while token minted for alpha.example.com succeeds on project A and cannot be replayed.
+      setTurnstileTransport(async (req) => ({
+        success: req.secret === TURNSTILE_TEST_KEYS.secretPass,
+        hostname: req.response === "tok-alpha" ? "alpha.example.com" : "beta.example.com",
+      }));
+
+      const wrongHostA = await ctx.fetchA(
+        "/v1/subscribe",
+        jsonPost({ email: clashEmail, turnstile_token: "tok-beta" }, { "cf-connecting-ip": "198.51.100.41" }),
+      );
+      expect(wrongHostA.status).toBe(403);
+
+      const goodA = await ctx.fetchA(
+        "/v1/subscribe",
+        jsonPost({ email: clashEmail, turnstile_token: "tok-alpha" }, { "cf-connecting-ip": "198.51.100.42" }),
+      );
+      expect(goodA.status).toBe(200);
+
+      const replayA = await ctx.fetchA(
+        "/v1/subscribe",
+        jsonPost({ email: "turnstile-replay@example.com", turnstile_token: "tok-alpha" }, { "cf-connecting-ip": "198.51.100.43" }),
+      );
+      expect(replayA.status).toBe(403);
+    } finally {
+      resetTurnstileTransport();
+    }
+  });
 });

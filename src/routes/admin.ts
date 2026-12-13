@@ -14,6 +14,7 @@ import {
   type SubscriberStatus,
 } from "../data";
 import { getProjectAttackModeStatus, setManualAttackMode } from "../attack-mode";
+import { getMaskedTurnstileSettings, updateProjectTurnstileSettings } from "../turnstile";
 import {
   deleteDisposableDomain,
   getDisposableDomains,
@@ -155,7 +156,11 @@ export async function handleAdmin(
     }
   }
 
-  // --- security (S3: attack mode + disposable-domain list) --------------
+  // --- security (S2: Turnstile; S3: attack mode + disposable-domain list) -
+  if (rest === "/security/turnstile") {
+    if (method === "GET") return getTurnstileRoute(env, url, db.projectId);
+    if (method === "PUT") return setTurnstileRoute(request, env, url, db.projectId);
+  }
   if (rest === "/security/attack-mode") {
     if (method === "GET") return getAttackModeRoute(env, url, db.projectId);
     if (method === "PUT") return setAttackModeRoute(request, env, url, db.projectId);
@@ -798,4 +803,33 @@ async function addDisposableDomainsRoute(request: Request, env: Env): Promise<Re
 async function deleteDisposableDomainRoute(env: Env, rawDomain: string): Promise<Response> {
   const removed = await deleteDisposableDomain(env, rawDomain);
   return removed ? ok({ domain: rawDomain.trim().toLowerCase(), deleted: true }) : fail("not_found", 404);
+}
+
+async function getTurnstileRoute(env: Env, url: URL, fallbackProjectId: string): Promise<Response> {
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
+  if (!project) return fail("unknown_project", 404);
+  const turnstile = await getMaskedTurnstileSettings(env, project);
+  return json({ ok: true, turnstile });
+}
+
+async function setTurnstileRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
+  if (!project) return fail("unknown_project", 404);
+
+  const res = await updateProjectTurnstileSettings(env, project, {
+    mode: body.mode,
+    site_key: body.site_key,
+    secret_key: body.secret_key,
+    allowed_hostnames: body.allowed_hostnames,
+    min_submit_ms: body.min_submit_ms,
+  });
+  if (!res.ok) return fail("validation_failed", 400, { problems: res.errors });
+  return json({ ok: true, turnstile: res.settings });
 }

@@ -1,4 +1,4 @@
-import type { BrandConfig, ChannelConfig } from "./config";
+import type { BrandConfig, ChannelConfig, TurnstileMode } from "./config";
 import type { CategoryRow, PageTextRow } from "./data";
 import { esc } from "./http";
 
@@ -101,6 +101,7 @@ export interface LayoutOptions {
   body: string;
   origin: string;
   brand?: PageBrand;
+  extraHead?: string;
 }
 
 // Design "Precision" (docs/design/20-visual-design.md, 20.12): the admin's tokens, restrained for subscribers.
@@ -177,6 +178,7 @@ p { margin: 0 0 14px; color: var(--ink-2); }
 p:last-child { margin-bottom: 0; }
 strong { color: var(--ink); font-weight: 600; }
 .muted { color: var(--muted); font-size: 14px; }
+.hp { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
 .field { margin: 24px 0 0; }
 .label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 500; color: var(--ink); }
 .input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--control); border-radius: 5px; background: var(--surface); color: var(--ink); font: inherit; font-size: 15px; }
@@ -238,7 +240,7 @@ export function layout(opts: LayoutOptions & { quiet?: boolean }): string {
   <title>${esc(opts.title)}</title>
   <meta name="description" content="${esc(opts.description)}" />
   <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
-  <style>${CSS}</style>
+  <style>${CSS}</style>${opts.extraHead ? `\n  ${opts.extraHead}` : ""}
 </head>
 <body>
   <main class="page">
@@ -298,6 +300,11 @@ export function subscribePage(opts: {
     source: string;
   };
   errorMessage?: string;
+  turnstile?: {
+    mode: TurnstileMode;
+    siteKey: string | null;
+  };
+  startedAt?: number;
 }): string {
   const t = opts.ctx.texts.subscribe;
   if (!opts.publicSignup) {
@@ -353,17 +360,31 @@ export function subscribePage(opts: {
     ? `<input type="hidden" name="install_id" value="${esc(opts.prefill.installId)}" />`
     : "";
   const sourceVal = opts.prefill.source || "hosted_page";
+  const startedAtVal = String(opts.startedAt ?? Date.now());
+  const showTurnstile =
+    Boolean(opts.turnstile?.siteKey) &&
+    opts.turnstile?.mode !== undefined &&
+    opts.turnstile.mode !== "off";
+  const turnstileHead = showTurnstile
+    ? `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
+    : undefined;
+  const turnstileBlock = showTurnstile
+    ? `<div class="field"><div class="cf-turnstile" data-sitekey="${esc(opts.turnstile!.siteKey!)}"></div></div>`
+    : "";
 
   return layout({
     title: t.title ?? `Subscribe to ${opts.ctx.brand.wordmark}`,
     description: t.body ?? "Subscribe for release notes and updates.",
     origin: opts.ctx.origin,
     brand: opts.ctx.brand,
+    ...(turnstileHead ? { extraHead: turnstileHead } : {}),
     body: `<h1>${esc(t.heading ?? `Subscribe to ${opts.ctx.brand.wordmark}`)}</h1>
 <p>${esc(t.body ?? "Get release notes and occasional news.")}</p>
 ${errorBlock}
 <form method="post" action="${esc(opts.ctx.basePath)}/v1/subscribe">
   <input type="hidden" name="source" value="${esc(sourceVal)}" />
+  <input type="hidden" name="started_at" value="${esc(startedAtVal)}" />
+  <input class="hp" type="text" name="hp" tabindex="-1" aria-hidden="true" autocomplete="off" />
   ${hiddenInstall}
   <div class="field">
     <label class="label" for="email">Email</label>
@@ -375,6 +396,7 @@ ${errorBlock}
   </div>
   ${channelBlock}
   ${topicBlock}
+  ${turnstileBlock}
   <div class="actions"><button class="button" type="submit">${esc(t.button ?? "Subscribe")}</button></div>
 </form>`,
   });

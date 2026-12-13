@@ -51,6 +51,8 @@ export async function seedClashProjects(): Promise<ClashFixture> {
       env.DB.prepare("DELETE FROM public_request_log WHERE project_id = ?").bind(id),
       env.DB.prepare("DELETE FROM project_attack_state WHERE project_id = ?").bind(id),
       env.DB.prepare("DELETE FROM signup_rate_windows WHERE project_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM project_turnstile WHERE project_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM turnstile_used_tokens WHERE project_id = ?").bind(id),
       env.DB.prepare("DELETE FROM page_texts WHERE project_id = ?").bind(id),
       env.DB.prepare("DELETE FROM subscribers WHERE project_id = ?").bind(id),
       env.DB.prepare("DELETE FROM templates WHERE project_id = ?").bind(id),

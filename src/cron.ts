@@ -1,11 +1,13 @@
 import type { Env } from "./env";
 import {
+  cleanupAllTurnstileUsedTokens,
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
   scope,
   type PendingCampaignItem,
   type Priority,
 } from "./data";
+import { TOKEN_REUSE_TTL_SEC } from "./turnstile";
 import {
   pollPendingStatuses,
   recoverStaleSending,
@@ -123,8 +125,10 @@ export async function runCron(
   // 4. Poll status() for adapters with statusLookup and no webhooks (7.7)
   const poll = await pollPendingStatuses(env, { fetch: opts.fetch });
 
-  // 4. Re-evaluate active automatic attack-mode projects and prune old signup rate windows (17.3, S3)
+  // 5. Re-evaluate active automatic attack-mode projects and prune old windows & used Turnstile tokens (17.3, S2/S3)
   const attackSweep = await sweepAttackMode(env);
+  const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
+  await cleanupAllTurnstileUsedTokens(env, nowSec - TOKEN_REUSE_TTL_SEC);
 
   return {
     recoveredUnknown: recovered.length,

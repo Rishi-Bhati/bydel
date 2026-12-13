@@ -48,6 +48,8 @@ export type TurnstileMode = "off" | "suspicious" | "always";
 export interface TurnstileConfig {
   mode: TurnstileMode;
   site_key: string | null;
+  allowed_hostnames?: string[];
+  min_submit_ms?: number;
 }
 
 export interface RateLimitConfig {
@@ -548,6 +550,12 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     if (!isPlainObject(input.turnstile)) {
       errors.push({ path: "turnstile", message: "turnstile must be an object" });
     } else {
+      if (input.turnstile.secret_key !== undefined) {
+        errors.push({
+          path: "turnstile.secret_key",
+          message: "secret_key must not be stored in public project config",
+        });
+      }
       const modeRaw = input.turnstile.mode ?? "off";
       if (modeRaw !== "off" && modeRaw !== "suspicious" && modeRaw !== "always") {
         errors.push({ path: "turnstile.mode", message: "must be off, suspicious, or always" });
@@ -556,10 +564,41 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       if (keyRaw !== undefined && keyRaw !== null && (typeof keyRaw !== "string" || keyRaw.length > 200)) {
         errors.push({ path: "turnstile.site_key", message: "must be a string or null" });
       }
+      let allowedHostnames: string[] | undefined;
+      if (input.turnstile.allowed_hostnames !== undefined) {
+        if (!Array.isArray(input.turnstile.allowed_hostnames)) {
+          errors.push({ path: "turnstile.allowed_hostnames", message: "must be an array of hostnames" });
+        } else {
+          const hostRe = /^(?:localhost|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/;
+          const seen = new Set<string>();
+          const hosts: string[] = [];
+          input.turnstile.allowed_hostnames.forEach((item, idx) => {
+            const norm = typeof item === "string" ? item.trim().toLowerCase().replace(/\.+$/, "") : "";
+            if (!norm || norm.length > 253 || !hostRe.test(norm)) {
+              errors.push({ path: `turnstile.allowed_hostnames[${idx}]`, message: "must be a valid hostname" });
+            } else if (!seen.has(norm)) {
+              seen.add(norm);
+              hosts.push(norm);
+            }
+          });
+          if (hosts.length) allowedHostnames = hosts;
+        }
+      }
+      let minSubmitMs: number | undefined;
+      if (input.turnstile.min_submit_ms !== undefined) {
+        const ms = input.turnstile.min_submit_ms;
+        if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 60_000) {
+          errors.push({ path: "turnstile.min_submit_ms", message: "must be an integer between 0 and 60000" });
+        } else {
+          minSubmitMs = ms;
+        }
+      }
       if (modeRaw === "off" || modeRaw === "suspicious" || modeRaw === "always") {
         turnstile = {
           mode: modeRaw,
           site_key: typeof keyRaw === "string" && keyRaw.trim() ? keyRaw.trim() : null,
+          ...(allowedHostnames ? { allowed_hostnames: allowedHostnames } : {}),
+          ...(minSubmitMs !== undefined ? { min_submit_ms: minSubmitMs } : {}),
         };
       }
     }

@@ -18,6 +18,8 @@ export interface RateLimitResult {
   allowed: boolean;
   retryAfter: number;
   tier?: RateLimitTier;
+  ipProjectCount?: number;
+  ipProjectLimit?: number;
 }
 
 /**
@@ -76,7 +78,7 @@ async function checkBucket(
   limit: number,
   windowSeconds: number,
   nowMs = Date.now(),
-): Promise<{ allowed: boolean; retryAfter: number }> {
+): Promise<{ allowed: boolean; retryAfter: number; count: number }> {
   const nowSec = Math.floor(nowMs / 1000);
   const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
   const retryAfter = Math.max(1, windowStart + windowSeconds - nowSec);
@@ -88,7 +90,7 @@ async function checkBucket(
     await cleanupRateLimits(env, windowStart - 86_400);
   }
 
-  return { allowed: count <= limit, retryAfter };
+  return { allowed: count <= limit, retryAfter, count };
 }
 
 /**
@@ -236,9 +238,22 @@ export async function checkSubscribeRateLimit(
     windowSeconds,
     nowMs,
   );
-  if (!overallCheck.allowed) return { ...overallCheck, tier: "project_overall" };
+  if (!overallCheck.allowed) {
+    return {
+      allowed: false,
+      retryAfter: overallCheck.retryAfter,
+      tier: "project_overall",
+      ipProjectCount: ipProjectCheck.count,
+      ipProjectLimit,
+    };
+  }
 
-  return { allowed: true, retryAfter: ipProjectCheck.retryAfter };
+  return {
+    allowed: true,
+    retryAfter: ipProjectCheck.retryAfter,
+    ipProjectCount: ipProjectCheck.count,
+    ipProjectLimit,
+  };
 }
 
 /**
