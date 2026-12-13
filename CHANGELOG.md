@@ -12,6 +12,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Every new instance starts with the admin password `bydel`; the first sign-in must set a new one before
   anything else works. `npm run reset-password:remote` goes back to the default.
 - Change password button in the admin.
+- Delivery adapters for Resend (batch sends, idempotency, Svix-signed webhooks) and Postmark (message
+  streams, batch sends, webhooks with basic auth), each with sender checks and status lookups.
 
 ### Removed
 
