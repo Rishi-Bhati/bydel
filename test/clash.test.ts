@@ -678,6 +678,42 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeA.listCategories()).map((c) => c.id)).toContain("alerts-only-a");
     expect((await scopeB.listCategories()).map((c) => c.id)).not.toContain("alerts-only-a");
   },
+
+  async getSender({ fixture, scopeA, scopeB }) {
+    await scopeA.createSender({
+      id: "sender-only-a",
+      label: "A Only Sender",
+      fromName: "Alpha Only",
+      fromAddress: "only-a@example.com",
+    });
+    expect((await scopeA.getSender("sender-only-a"))?.label).toBe("A Only Sender");
+    expect(await scopeB.getSender("sender-only-a")).toBeNull();
+    // Same id in both projects resolves to each project's own row.
+    expect((await scopeA.getSender(fixture.sharedSenderId))?.label).toBe("Alpha News");
+    expect((await scopeB.getSender(fixture.sharedSenderId))?.label).toBe("Beta Project News");
+  },
+
+  async getCategory({ fixture, scopeA, scopeB }) {
+    await scopeA.createCategory({
+      id: "cat-only-a",
+      type: "topic",
+      label: "A Only Category",
+    });
+    expect((await scopeA.getCategory("cat-only-a"))?.label).toBe("A Only Category");
+    expect(await scopeB.getCategory("cat-only-a")).toBeNull();
+    expect((await scopeA.getCategory(fixture.sharedCategoryId))?.label).toBe("Updates");
+    expect((await scopeB.getCategory(fixture.sharedCategoryId))?.label).toBe("Updates");
+  },
+
+  async isTopicOptedOut({ fixture, scopeA, scopeB }) {
+    await env.DB.prepare(
+      "INSERT INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at) VALUES (?, ?, ?, ?)",
+    )
+      .bind(fixture.projectA, fixture.sharedSubscriberId, fixture.sharedCategoryId, T1)
+      .run();
+    expect(await scopeA.isTopicOptedOut(fixture.sharedSubscriberId, fixture.sharedCategoryId)).toBe(true);
+    expect(await scopeB.isTopicOptedOut(fixture.sharedSubscriberId, fixture.sharedCategoryId)).toBe(false);
+  },
 };
 
 describe("H13 clash suite: scope() data layer", () => {
