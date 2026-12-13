@@ -52,6 +52,7 @@ import {
   parseLinkToken,
   randomNonce,
 } from "../tokens";
+import { EMBED_V1_JS } from "../../embed/v1-bundle";
 
 const DAY_MS = 86_400_000;
 const CONFIRM_TTL_MS = 7 * DAY_MS;
@@ -89,15 +90,18 @@ export async function handlePublic(
   const method = request.method.toUpperCase();
   const db = scope(env, resolved.project.id);
 
-  // --- Embed script placeholder (C0 / C2) ---------------------------------
+  // --- Embed script (C2) --------------------------------------------------
   if (path === "/embed/v1.js") {
     if (method !== "GET" && method !== "HEAD") return methodNotAllowed(["GET", "HEAD"]);
-    const body = `/* Bydel embed script v1 placeholder (project: ${resolved.project.id}) */\n`;
+    const projectUrl = `${url.origin}${resolved.basePath}`;
+    const safeUrlLiteral = JSON.stringify(projectUrl).slice(1, -1);
+    const body = EMBED_V1_JS.replace("__BYDEL_PROJECT_URL__", safeUrlLiteral);
     return new Response(method === "HEAD" ? null : body, {
       status: 200,
       headers: {
         "content-type": "application/javascript; charset=utf-8",
         "cache-control": "public, max-age=300",
+        "access-control-allow-origin": "*",
         ...SECURITY_HEADERS,
       },
     });
