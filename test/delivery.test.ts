@@ -149,7 +149,7 @@ describe("H3 delivery core", () => {
 
   it("registers adapters in 7.4 order and provides a pure outbox adapter", () => {
     const kinds = listAdapters().map((a) => a.kind);
-    expect(kinds).toEqual(["outbox", "resend", "postmark", "ses", "smtp", "sendgrid", "mailgun"]);
+    expect(kinds).toEqual(["outbox", "unsent", "resend", "postmark", "ses", "smtp", "sendgrid", "mailgun"]);
 
     const outbox = getAdapter("outbox")!;
     expect(outbox.capabilities.replyTo).toBe(true);

@@ -13,7 +13,7 @@ Every Bydel client library (TypeScript, Rust, Kotlin, and future languages) impl
 | `clients/fixtures/*.json` | 50 shared conformance test cases across 7 suites covering the full contract. |
 | `clients/fake-server/server.mjs` | Dependency-free Node HTTP fake Bydel server with `/__control/*` scripting endpoints. |
 | `clients/fake-server/run-fixture.mjs` | Smoke script and reference harness documenting how libraries drive the fake server. |
-| `clients/<language>/` | Language implementations (`ts/`, `rust/`, `kotlin/`, added in tasks C3–C5). |
+| `clients/<language>/` | Language implementations (`typescript/`, `rust/`, `kotlin/`, added in tasks C3–C5). |
 
 ## Running the Contract Checks
 

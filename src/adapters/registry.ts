@@ -1,7 +1,7 @@
 // Delivery adapter registry (design 7.4 order).
 import type { Adapter } from "./types";
 import { outboxAdapter } from "./outbox";
-// import { unsentAdapter } from "./unsent"; // Built in parallel; uncomment when merged.
+import { unsentAdapter } from "./unsent";
 import { resendAdapter } from "./resend";
 import { postmarkAdapter } from "./postmark";
 import { sesAdapter } from "./ses";
@@ -11,7 +11,7 @@ import { mailgunAdapter } from "./mailgun";
 
 export const ADAPTERS: readonly Adapter[] = [
   outboxAdapter,
-  // unsentAdapter, // Built in parallel; uncomment when merged.
+  unsentAdapter,
   resendAdapter,
   postmarkAdapter,
   sesAdapter,
