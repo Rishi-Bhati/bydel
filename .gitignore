@@ -17,3 +17,9 @@ wrangler.jsonc
 
 # Docs (handoff, roadmap, design, decisions, local notes) stay on the maintainer's machine. Never pushed.
 docs/
+
+# Kotlin client build outputs
+clients/kotlin/.gradle/
+clients/kotlin/build/
+clients/kotlin/core/build/
+clients/kotlin/android/build/
