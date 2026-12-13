@@ -1,0 +1,14 @@
+{
+  "_comment": "Files allowed to break a repo rule for now. Each entry must name the task that removes it. Remove entries as tasks land; never add new ones without a task id.",
+  "envDbOutsideDataLayer": {
+    "src/campaigns.ts": "H1",
+    "src/cron.ts": "H1",
+    "src/index.ts": "H1",
+    "src/mail.ts": "H1",
+    "src/ratelimit.ts": "H1",
+    "src/routes/admin.ts": "H1",
+    "src/routes/public.ts": "H1",
+    "src/routes/webhook.ts": "H1",
+    "src/settings.ts": "H1"
+  }
+}

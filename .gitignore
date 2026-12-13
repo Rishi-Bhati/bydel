@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.log
+
+# Per-deployment files. Each operator generates their own; never commit them.
+wrangler.jsonc
+.dev.vars
+.env
+.env.*
+.wrangler/
+.herald-data/
+
+# Optional local list of names that must never appear in this repo (see scripts/check-repo-rules.mjs).
+.operator-denylist

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Repo rules
+        run: npm run check:rules
+        env:
+          # Optional repository secret with names that must never appear in the repo.
+          # Forks do not have it, and the rule is skipped there.
+          OPERATOR_DENYLIST: ${{ secrets.OPERATOR_DENYLIST }}
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build check (bundle without deploying)
+        run: |
+          cp wrangler.example.jsonc wrangler.jsonc
+          npm run build:check

@@ -1,0 +1,29 @@
+{
+  "name": "herald",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Self-hosted, multi-project newsletter engine for Cloudflare Workers and D1.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "setup:config": "node scripts/make-config.mjs",
+    "dev": "wrangler dev --persist-to \"${HERALD_DATA_DIR:-.herald-data}/wrangler\"",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "build:check": "wrangler deploy --dry-run --outdir dist",
+    "typecheck": "tsc --noEmit",
+    "check:rules": "node scripts/check-repo-rules.mjs",
+    "check": "npm run typecheck && npm run check:rules",
+    "migrate:local": "wrangler d1 migrations apply DB --local --persist-to \"${HERALD_DATA_DIR:-.herald-data}/wrangler\"",
+    "migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "export:remote": "mkdir -p \"${HERALD_DATA_DIR:-.herald-data}/backups\" && wrangler d1 export DB --remote --output \"${HERALD_DATA_DIR:-.herald-data}/backups/herald-$(date +%F).sql\"",
+    "hash-password": "node scripts/hash-password.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261205.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.171.1"
+  }
+}
