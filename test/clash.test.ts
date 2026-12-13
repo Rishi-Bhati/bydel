@@ -1338,6 +1338,314 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(resB.rows.map((r) => r.email)).toContain("supp-only-b@example.com");
     expect(resB.rows.map((r) => r.email)).not.toContain("supp-only-a@example.com");
   },
+
+  async countSingleOptInSubscribers({ scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: "88000000-0000-4000-8000-000000000001",
+      email: "soi-clash@example.com",
+      name: null,
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "app",
+      source: "app",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      confirmedAt: T1,
+      consentMethod: "single_opt_in",
+      consentSource: "app",
+      consentAt: T1,
+      at: T1,
+    });
+    expect(await scopeA.countSingleOptInSubscribers()).toBe(1);
+    expect(await scopeB.countSingleOptInSubscribers()).toBe(0);
+  },
+
+  async listSingleOptInSubscribers({ scopeA, scopeB }) {
+    await scopeA.createSubscriber({
+      id: "88000000-0000-4000-8000-000000000002",
+      email: "soi-list@example.com",
+      name: null,
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "app",
+      source: "app",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      confirmedAt: T1,
+      consentMethod: "single_opt_in",
+      consentSource: "app",
+      consentAt: T1,
+      at: T1,
+    });
+    expect((await scopeA.listSingleOptInSubscribers()).map((s) => s.email)).toEqual(["soi-list@example.com"]);
+    expect(await scopeB.listSingleOptInSubscribers()).toHaveLength(0);
+  },
+
+  async listReconfirmCampaigns({ scopeA, scopeB }) {
+    await scopeA.createReconfirmCampaign({
+      id: "rc-shared-1",
+      subject: "A",
+      bodyMd: "body A",
+      deadlineDays: 14,
+      deadlineAt: T2,
+      autoUnsubscribe: false,
+      status: "sent",
+      total: 1,
+      at: T1,
+    });
+    expect((await scopeA.listReconfirmCampaigns()).map((c) => c.id)).toContain("rc-shared-1");
+    expect((await scopeB.listReconfirmCampaigns()).map((c) => c.id)).not.toContain("rc-shared-1");
+  },
+
+  async getReconfirmCampaign({ scopeA, scopeB }) {
+    await scopeA.createReconfirmCampaign({
+      id: "rc-shared-2",
+      subject: "A",
+      bodyMd: "body A",
+      deadlineDays: 14,
+      deadlineAt: T2,
+      autoUnsubscribe: false,
+      status: "sent",
+      total: 1,
+      at: T1,
+    });
+    expect((await scopeA.getReconfirmCampaign("rc-shared-2"))?.subject).toBe("A");
+    expect(await scopeB.getReconfirmCampaign("rc-shared-2")).toBeNull();
+  },
+
+  async listReconfirmRecipients({ fixture, scopeA, scopeB }) {
+    await scopeA.createReconfirmCampaign({
+      id: "rc-shared-3",
+      subject: "A",
+      bodyMd: "body",
+      deadlineDays: 14,
+      deadlineAt: T2,
+      autoUnsubscribe: false,
+      status: "sent",
+      total: 1,
+      at: T1,
+    });
+    await scopeA.addReconfirmRecipients("rc-shared-3", [
+      { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "h1" },
+    ]);
+    expect((await scopeA.listReconfirmRecipients("rc-shared-3")).total).toBe(1);
+    expect((await scopeB.listReconfirmRecipients("rc-shared-3")).total).toBe(0);
+  },
+
+  async getReconfirmRecipient({ fixture, scopeA, scopeB }) {
+    await scopeA.createReconfirmCampaign({
+      id: "rc-shared-4",
+      subject: "A",
+      bodyMd: "body",
+      deadlineDays: 14,
+      deadlineAt: T2,
+      autoUnsubscribe: false,
+      status: "sent",
+      total: 1,
+      at: T1,
+    });
+    await scopeA.addReconfirmRecipients("rc-shared-4", [
+      { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "h2" },
+    ]);
+    expect((await scopeA.getReconfirmRecipient("rc-shared-4", fixture.sharedSubscriberId))?.email).toBe(fixture.sharedEmail);
+    expect(await scopeB.getReconfirmRecipient("rc-shared-4", fixture.sharedSubscriberId)).toBeNull();
+  },
+
+  async createReconfirmCampaign({ scopeA, scopeB }) {
+    await scopeA.createReconfirmCampaign({
+      id: "rc-same-id",
+      subject: "Subject A",
+      bodyMd: "body A",
+      deadlineDays: 14,
+      deadlineAt: T2,
+      autoUnsubscribe: false,
+      status: "sent",
+      total: 1,
+      at: T1,
+    });
+    await scopeB.createReconfirmCampaign({
+      id: "rc-same-id",
+      subject: "Subject B",
+      bodyMd: "body B",
+      deadlineDays: 14,
+      deadlineAt: T2,
+      autoUnsubscribe: false,
+      status: "sent",
+      total: 2,
+      at: T1,
+    });
+    expect((await scopeA.getReconfirmCampaign("rc-same-id"))?.subject).toBe("Subject A");
+    expect((await scopeB.getReconfirmCampaign("rc-same-id"))?.subject).toBe("Subject B");
+  },
+
+  async addReconfirmRecipients({ fixture, scopeA, scopeB }) {
+    for (const s of [scopeA, scopeB]) {
+      await s.createReconfirmCampaign({
+        id: "rc-add",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sent",
+        total: 1,
+        at: T1,
+      });
+    }
+    await scopeA.addReconfirmRecipients("rc-add", [
+      { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "ha" },
+    ]);
+    expect((await scopeA.listReconfirmRecipients("rc-add")).total).toBe(1);
+    expect((await scopeB.listReconfirmRecipients("rc-add")).total).toBe(0);
+  },
+
+  async markReconfirmRecipientSent({ fixture, scopeA, scopeB }) {
+    for (const s of [scopeA, scopeB]) {
+      await s.createReconfirmCampaign({
+        id: "rc-sent",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sending",
+        total: 1,
+        at: T1,
+      });
+      await s.addReconfirmRecipients("rc-sent", [
+        { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "hs" },
+      ]);
+    }
+    await scopeA.markReconfirmRecipientSent("rc-sent", fixture.sharedSubscriberId, T2);
+    expect((await scopeA.getReconfirmRecipient("rc-sent", fixture.sharedSubscriberId))?.status).toBe("sent");
+    expect((await scopeB.getReconfirmRecipient("rc-sent", fixture.sharedSubscriberId))?.status).toBe("pending");
+  },
+
+  async markReconfirmRecipientFailed({ fixture, scopeA, scopeB }) {
+    for (const s of [scopeA, scopeB]) {
+      await s.createReconfirmCampaign({
+        id: "rc-fail",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sending",
+        total: 1,
+        at: T1,
+      });
+      await s.addReconfirmRecipients("rc-fail", [
+        { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "hf" },
+      ]);
+    }
+    await scopeA.markReconfirmRecipientFailed("rc-fail", fixture.sharedSubscriberId);
+    expect((await scopeA.getReconfirmRecipient("rc-fail", fixture.sharedSubscriberId))?.status).toBe("failed");
+    expect((await scopeB.getReconfirmRecipient("rc-fail", fixture.sharedSubscriberId))?.status).toBe("pending");
+  },
+
+  async updateReconfirmCampaignState({ scopeA, scopeB }) {
+    for (const s of [scopeA, scopeB]) {
+      await s.createReconfirmCampaign({
+        id: "rc-state",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sending",
+        total: 1,
+        at: T1,
+      });
+    }
+    await scopeA.updateReconfirmCampaignState("rc-state", { status: "sent", sentCount: 1, at: T2 });
+    expect((await scopeA.getReconfirmCampaign("rc-state"))?.status).toBe("sent");
+    expect((await scopeB.getReconfirmCampaign("rc-state"))?.status).toBe("sending");
+  },
+
+  async confirmReconfirmRecipient({ fixture, scopeA, scopeB }) {
+    for (const s of [scopeA, scopeB]) {
+      await s.createReconfirmCampaign({
+        id: "rc-conf",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sent",
+        total: 1,
+        at: T1,
+      });
+      await s.addReconfirmRecipients("rc-conf", [
+        { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "hc" },
+      ]);
+    }
+    expect(await scopeA.confirmReconfirmRecipient("rc-conf", fixture.sharedSubscriberId, T2)).toBe("confirmed");
+    expect((await scopeA.getReconfirmRecipient("rc-conf", fixture.sharedSubscriberId))?.status).toBe("confirmed");
+    expect((await scopeB.getReconfirmRecipient("rc-conf", fixture.sharedSubscriberId))?.status).toBe("pending");
+  },
+
+  async finalizeReconfirmCampaign({ scopeA, scopeB }) {
+    const subId = "88000000-0000-4000-8000-000000000009";
+    for (const s of [scopeA, scopeB]) {
+      await s.createSubscriber({
+        id: subId,
+        email: "fin-shared@example.com",
+        name: null,
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "app",
+        source: "app",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        confirmedAt: T1,
+        consentMethod: "single_opt_in",
+        consentSource: "app",
+        consentAt: T1,
+        at: T1,
+      });
+      await s.createReconfirmCampaign({
+        id: "rc-fin",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sent",
+        total: 1,
+        at: T1,
+      });
+      await s.addReconfirmRecipients("rc-fin", [
+        { subscriberId: subId, email: "fin-shared@example.com", tokenHash: "hfin" },
+      ]);
+    }
+    const res = await scopeA.finalizeReconfirmCampaign("rc-fin", T2);
+    expect(res.unsubscribed).toBe(1);
+    expect((await scopeA.subscriberById(subId))?.status).toBe("unsubscribed");
+    expect((await scopeB.subscriberById(subId))?.status).toBe("subscribed");
+    expect((await scopeB.getReconfirmCampaign("rc-fin"))?.status).toBe("sent");
+  },
+
+  async cancelReconfirmCampaign({ scopeA, scopeB }) {
+    for (const s of [scopeA, scopeB]) {
+      await s.createReconfirmCampaign({
+        id: "rc-cancel",
+        subject: "S",
+        bodyMd: "b",
+        deadlineDays: 14,
+        deadlineAt: T2,
+        autoUnsubscribe: false,
+        status: "sent",
+        total: 1,
+        at: T1,
+      });
+    }
+    expect(await scopeA.cancelReconfirmCampaign("rc-cancel", T2)).toBe(true);
+    expect((await scopeA.getReconfirmCampaign("rc-cancel"))?.status).toBe("cancelled");
+    expect((await scopeB.getReconfirmCampaign("rc-cancel"))?.status).toBe("sent");
+  },
 };
 
 describe("H13 clash suite: scope() data layer", () => {
@@ -3166,6 +3474,154 @@ describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectI
       expect(res.text).not.toContain("Secret Beta Heading");
       expect(res.text).not.toContain("secrets_enc");
       expect(res.text).not.toContain("webhook_secret_enc");
+    },
+    { withAdmin: true },
+  );
+
+  // --- S6: Confirmation setting & re-confirm campaign clash cases --------
+
+  clashCase(
+    "S6: per-project confirmation settings and automatic protections isolate project A from project B",
+    async (ctx) => {
+      // Turn confirmation off on A only (project B stays on instance default 'on')
+      await ctx.scopeA.updateCategory("welcome", { enabled: false });
+      await ctx.scopeB.updateCategory("welcome", { enabled: false });
+
+      const patchA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}`,
+        jsonPatch({
+          config: {
+            confirmation: {
+              default: "off",
+              website: "inherit",
+              hosted_page: "inherit",
+              app: "inherit",
+              api: "inherit",
+              attack_fallback: true,
+            },
+          },
+        }),
+      );
+      const detailA = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}`)
+      ).json()) as {
+        project: {
+          config: { turnstile: { mode: string } };
+          effective_confirmation: Record<string, { value: string; source: string }>;
+        };
+      };
+      const welcomeA = await ctx.scopeA.getCategory("welcome");
+      return { patchStatus: patchA.status, detailA, welcomeAEnabled: welcomeA?.enabled };
+    },
+    async (ctx) => {
+      const detailB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}`)
+      ).json()) as {
+        project: {
+          config: { turnstile: { mode: string } };
+          effective_confirmation: Record<string, { value: string; source: string }>;
+        };
+      };
+      const welcomeB = await ctx.scopeB.getCategory("welcome");
+      return { detailB, welcomeBEnabled: welcomeB?.enabled };
+    },
+    (resA, resB) => {
+      expect(resA.patchStatus).toBe(200);
+      expect(resA.detailA.project.effective_confirmation.website).toEqual({ value: "off", source: "project" });
+      expect(resA.detailA.project.config.turnstile.mode).toBe("always");
+      expect(resA.welcomeAEnabled).toBe(1);
+      // Project B is completely unaffected!
+      expect(resB.detailB.project.effective_confirmation.website).toEqual({ value: "on", source: "instance" });
+      expect(resB.detailB.project.config.turnstile?.mode ?? "off").toBe("off");
+      expect(resB.welcomeBEnabled ?? 0).toBe(0);
+    },
+    { withAdmin: true },
+  );
+
+  clashCase(
+    "S6: re-confirm campaigns, tokens, and finalization isolate project A and project B for the same email and subscriber ID",
+    async (ctx) => {
+      const at = T1;
+      // Seed the SAME email and SAME subscriber ID as single_opt_in in both A and B
+      const clashSubId = "66666666-6666-4666-8666-666666666666";
+      const clashEmail = "reconfirm-clash@example.com";
+      for (const sc of [ctx.scopeA, ctx.scopeB]) {
+        await sc.createSubscriber({
+          id: clashSubId,
+          email: clashEmail,
+          name: "Clash",
+          status: "subscribed",
+          channel: "stable",
+          signupBuildChannel: "website",
+          source: "website",
+          signupVersion: null,
+          confirmHash: null,
+          confirmExpiresAt: null,
+          confirmedAt: at,
+          consentMethod: "single_opt_in",
+          consentSource: "website",
+          consentAt: at,
+          at,
+        });
+      }
+
+      // Create re-confirm campaign in A
+      const createA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/reconfirm`,
+        jsonPost({ deadline_days: 7 }),
+      );
+      const bodyA = (await createA.json()) as { ok: boolean; campaign: { id: string } };
+      const outboxA = await ctx.scopeA.listOutbox(10);
+      const mailA = outboxA.find((m) => m.to_address === clashEmail);
+      const match = /\/subscribe\/reconfirm\?t=([^\s]+)/.exec(mailA?.text ?? "");
+      const tokenA = match?.[1] ?? "";
+
+      // Project B cannot read, finalize, or cancel A's campaign, and rejects A's reconfirm token!
+      const crossGet = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/reconfirm/${bodyA.campaign.id}`);
+      const crossFin = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectB}/reconfirm/${bodyA.campaign.id}/finalize`,
+        jsonPost({ force: true }),
+      );
+      const crossTokenRes = await ctx.fetchB("/subscribe/reconfirm", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ t: tokenA }).toString(),
+      });
+
+      // Finalize A's campaign -> unsubscribes clashEmail in A only!
+      const finA = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}/reconfirm/${bodyA.campaign.id}/finalize`,
+        jsonPost({ force: true }),
+      );
+      const subAAfter = await ctx.scopeA.subscriberByEmail(clashEmail);
+      return {
+        createStatus: createA.status,
+        crossGetStatus: crossGet.status,
+        crossFinStatus: crossFin.status,
+        crossTokenStatus: crossTokenRes.status,
+        finStatus: finA.status,
+        subAStatus: subAAfter?.status,
+      };
+    },
+    async (ctx) => {
+      const listB = (await (
+        await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/reconfirm`)
+      ).json()) as { eligible_single_opt_in_count: number; rows: unknown[] };
+      const subBAfter = await ctx.scopeB.subscriberByEmail("reconfirm-clash@example.com");
+      return { listB, subBStatus: subBAfter?.status, subBMethod: subBAfter?.consent_method };
+    },
+    (resA, resB) => {
+      expect(resA.createStatus).toBe(201);
+      expect(resA.crossGetStatus).toBe(404);
+      expect(resA.crossFinStatus).toBe(404);
+      expect(resA.crossTokenStatus).toBe(400);
+      expect(resA.finStatus).toBe(200);
+      expect(resA.subAStatus).toBe("unsubscribed");
+      // Project B's subscriber with the exact same email & ID is untouched!
+      expect(resB.listB.rows).toHaveLength(0);
+      expect(resB.listB.eligible_single_opt_in_count).toBe(1);
+      expect(resB.subBStatus).toBe("subscribed");
+      expect(resB.subBMethod).toBe("single_opt_in");
     },
     { withAdmin: true },
   );

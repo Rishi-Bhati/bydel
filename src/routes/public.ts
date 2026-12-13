@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { now, siteOrigin, uuid } from "../env";
-import type { ConfirmationChoice, ProjectConfig } from "../config";
+import type { ProjectConfig } from "../config";
+import { computeConsentTextVersion, resolveConfirmationForSource } from "../confirmation";
 import {
   buildChannelFromVersion,
   DEFAULT_PROJECT_ID,
@@ -24,6 +25,8 @@ import {
   confirmResultPage,
   managePage,
   manageSavedPage,
+  reconfirmPage,
+  reconfirmResultPage,
   resendPage,
   resolvePageTexts,
   simplePage,
@@ -59,6 +62,7 @@ import {
   nonceHash,
   parseConfirmToken,
   parseLinkToken,
+  parseReconfirmToken,
   randomNonce,
 } from "../tokens";
 import { EMBED_V1_JS } from "../../embed/v1-bundle";
@@ -187,6 +191,13 @@ export async function handlePublic(
   if (path === "/subscribe/confirm") {
     if (method === "GET") return confirmGet(env, db, url, resolved);
     if (method === "POST") return confirmPost(request, env, db, url, resolved);
+    return methodNotAllowed(["GET", "POST"]);
+  }
+
+  if (path === "/reconfirm" || path === "/subscribe/reconfirm") {
+    const actionPath = `${resolved.basePath}${path}`;
+    if (method === "GET") return reconfirmGet(env, db, url, resolved, actionPath);
+    if (method === "POST") return reconfirmPost(request, env, db, url, resolved);
     return methodNotAllowed(["GET", "POST"]);
   }
 
@@ -326,23 +337,6 @@ async function loadPageContext(
   const rows = await db.listPageTexts();
   const texts = resolvePageTexts(rows, brand.wordmark);
   return { origin, basePath: resolved.basePath, brand, texts };
-}
-
-function resolveConfirmationForSource(
-  config: ProjectConfig,
-  instanceConfirmation: string | undefined,
-  source: ConsentSource,
-): boolean {
-  const pick = (choice: ConfirmationChoice | undefined): boolean | null => {
-    if (choice === "on") return true;
-    if (choice === "off") return false;
-    return null;
-  };
-  const fromSource = pick(config.confirmation[source]);
-  if (fromSource !== null) return fromSource;
-  const fromProject = pick(config.confirmation.default);
-  if (fromProject !== null) return fromProject;
-  return (instanceConfirmation ?? "on") !== "off";
 }
 
 function formatChannelsForApi(config: ProjectConfig) {
@@ -520,6 +514,7 @@ async function getConfigV1(
 
   const texts = resolvePageTexts(pageTextRows, resolved.config.brand.wordmark);
   const instConfirm = instanceDefaults.confirmation;
+  const attackFallbackActive = attackStatus.active && resolved.config.confirmation.attack_fallback;
   const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
   const payload = {
     ok: true,
@@ -541,9 +536,9 @@ async function getConfigV1(
     platforms: resolved.config.platforms,
     prompt_policy: formatPromptPolicyForApi(resolved.config),
     confirmation: {
-      app: resolveConfirmationForSource(resolved.config, instConfirm, "app"),
-      website: resolveConfirmationForSource(resolved.config, instConfirm, "website"),
-      hosted_page: resolveConfirmationForSource(resolved.config, instConfirm, "hosted_page"),
+      app: attackFallbackActive || resolveConfirmationForSource(resolved.config, instConfirm, "app"),
+      website: attackFallbackActive || resolveConfirmationForSource(resolved.config, instConfirm, "website"),
+      hosted_page: attackFallbackActive || resolveConfirmationForSource(resolved.config, instConfirm, "hosted_page"),
     },
     turnstile: {
       mode: effectiveTurnstileMode,
@@ -699,7 +694,7 @@ async function deliverWelcomeIfEnabled(
   const welcomeCat = await db.getCategory("welcome");
   if (!welcomeCat || welcomeCat.enabled !== 1) return;
 
-  const origin = url.origin || siteOrigin(env);
+  const origin = trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const unsubUrl = `${origin}${resolved.basePath}/subscribe/unsubscribe?t=${await linkToken(
@@ -1121,7 +1116,9 @@ async function subscribeV1(
   }
 
   const at = now();
-  const existing = await db.subscriberByEmail(email);
+  const [existing, pageTextRows] = await Promise.all([db.subscriberByEmail(email), db.listPageTexts()]);
+  const resolvedTexts = resolvePageTexts(pageTextRows, resolved.config.brand.wordmark);
+  const consentTextVersion = await computeConsentTextVersion(resolvedTexts, resolved.config.brand);
   let next: "check_email" | "done" = confirmRequired ? "check_email" : "done";
   let subscriberId: string;
 
@@ -1133,14 +1130,14 @@ async function subscribeV1(
         await refreshPending(env, url, db, resolved, existing, at);
       } else if (existing.status === "subscribed") {
         await refreshSubscribed(env, url, db, resolved, existing, at);
-      } else if (existing.status === "unsubscribed") {
-        await restartSubscription(env, url, db, resolved, existing, at);
+      } else if (existing.status === "unsubscribed" || existing.status === "complained") {
+        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion);
       }
-      // bounced / complained: silent accept, no mail
+      // bounced: silent accept, no mail
     } else {
       // Single opt-in (11.5)
       if (existing.status === "pending") {
-        await db.promotePendingToSubscribed(existing.id, name, consentSource, at);
+        await db.promotePendingToSubscribed(existing.id, name, consentSource, at, consentTextVersion);
         if (optedOutTopics !== null) {
           await db.setSubscriberOptedOutTopics(existing.id, optedOutTopics, at);
         }
@@ -1152,11 +1149,11 @@ async function subscribeV1(
         }
         next = "done";
       } else if (existing.status === "subscribed") {
-        await db.refreshSubscribedSubscriber(existing.id, null, at);
+        // Section 11.5: confirmation off + already subscribed -> nothing changes, no email
         next = "done";
       } else if (existing.status === "unsubscribed" || existing.status === "complained") {
         // Rule 11.4.7: previously unsubscribed/complained MUST re-confirm via email
-        await restartSubscription(env, url, db, resolved, existing, at);
+        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion);
         next = "check_email";
       } else {
         // bounced: silent accept, no mail
@@ -1182,6 +1179,7 @@ async function subscribeV1(
         consentMethod: "double_opt_in",
         consentSource,
         consentAt: null,
+        consentTextVersion,
         at,
       });
       const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
@@ -1205,6 +1203,7 @@ async function subscribeV1(
         consentMethod: "single_opt_in",
         consentSource,
         consentAt: at,
+        consentTextVersion,
         at,
       });
       await deliverWelcomeIfEnabled(env, url, resolved, email, subscriberId, name);
@@ -1264,12 +1263,17 @@ async function restartSubscription(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
   at: string,
+  consentSource?: string,
+  consentTextVersion?: string | null,
 ): Promise<void> {
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return;
 
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
-  await db.restartSubscriber(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
+  await db.restartSubscriber(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at, {
+    consentSource,
+    consentTextVersion,
+  });
   await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 
@@ -1649,6 +1653,145 @@ async function confirmPost(
     resolved.project.id,
   )}`;
   return pageResponse(confirmResultPage({ ctx, kind: "success", manageHref: manageUrl }));
+}
+
+async function lookupReconfirm(
+  env: Env,
+  db: ProjectScope,
+  token: string,
+): Promise<{
+  campaignId: string;
+  subscriberId: string;
+  status: string;
+  campaignStatus: string;
+  expired: boolean;
+} | null> {
+  const parsed = await parseReconfirmToken(env, db.projectId, token);
+  if (!parsed) return null;
+  const [campaign, recipient] = await Promise.all([
+    db.getReconfirmCampaign(parsed.campaignId),
+    db.getReconfirmRecipient(parsed.campaignId, parsed.subscriberId),
+  ]);
+  if (!campaign || !recipient) return null;
+  const hash = await nonceHash(parsed.nonce);
+  if (!timingSafeEqual(hash, recipient.token_hash)) return null;
+  const deadlineMs = Date.parse(campaign.deadline_at);
+  const expired = Number.isFinite(deadlineMs) && deadlineMs <= Date.now();
+  return {
+    campaignId: parsed.campaignId,
+    subscriberId: parsed.subscriberId,
+    status: recipient.status,
+    campaignStatus: campaign.status,
+    expired,
+  };
+}
+
+async function reconfirmGet(
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+  resolved: ResolvedProject,
+  actionPath: string,
+): Promise<Response> {
+  const ctx = await loadPageContext(env, url, db, resolved);
+  const token = formValue(null, url, "t");
+  const lookup = await lookupReconfirm(env, db, token);
+  if (!lookup) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Re-confirmation link not valid",
+        heading: "That link is not valid",
+        body: "This re-confirmation link is invalid or has expired.",
+      }),
+      400,
+    );
+  }
+  if (lookup.status === "confirmed") {
+    const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
+      env,
+      lookup.subscriberId,
+      "manage",
+      resolved.project.id,
+    )}`;
+    return pageResponse(reconfirmResultPage({ ctx, kind: "already", manageHref: manageUrl }));
+  }
+  if (lookup.campaignStatus === "cancelled" || lookup.campaignStatus === "completed" || lookup.expired) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Re-confirmation link expired",
+        heading: "That link has expired",
+        body: "This re-confirmation window has closed. You can subscribe again at any time.",
+        actionLabel: "Subscribe again",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      400,
+    );
+  }
+  return pageResponse(reconfirmPage({ ctx, token, actionPath }));
+}
+
+async function reconfirmPost(
+  request: Request,
+  env: Env,
+  db: ProjectScope,
+  url: URL,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  const ctx = await loadPageContext(env, url, db, resolved);
+  const parsed = await parsePublicBody(request);
+  const body = parsed?.body ?? null;
+  const token = formValue(body, url, "t");
+  const lookup = await lookupReconfirm(env, db, token);
+  if (!lookup) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Re-confirmation link not valid",
+        heading: "That link is not valid",
+        body: "This re-confirmation link is invalid or has expired.",
+      }),
+      400,
+    );
+  }
+  if (lookup.status === "confirmed") {
+    const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
+      env,
+      lookup.subscriberId,
+      "manage",
+      resolved.project.id,
+    )}`;
+    return pageResponse(reconfirmResultPage({ ctx, kind: "already", manageHref: manageUrl }));
+  }
+  if (lookup.campaignStatus === "cancelled" || lookup.campaignStatus === "completed" || lookup.expired) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Re-confirmation link expired",
+        heading: "That link has expired",
+        body: "This re-confirmation window has closed. You can subscribe again at any time.",
+        actionLabel: "Subscribe again",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      400,
+    );
+  }
+
+  const outcome = await db.confirmReconfirmRecipient(lookup.campaignId, lookup.subscriberId, now());
+  const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
+    env,
+    lookup.subscriberId,
+    "manage",
+    resolved.project.id,
+  )}`;
+  return pageResponse(
+    reconfirmResultPage({ ctx, kind: outcome === "already" ? "already" : "success", manageHref: manageUrl }),
+  );
 }
 
 async function subscriberForLink(

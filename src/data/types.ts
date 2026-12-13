@@ -201,6 +201,39 @@ export interface CampaignRow {
   updated_at: string;
 }
 
+export type ReconfirmCampaignStatus = "draft" | "sending" | "sent" | "completed" | "cancelled";
+export type ReconfirmRecipientStatus = "pending" | "sent" | "confirmed" | "unsubscribed" | "failed";
+
+export interface ReconfirmCampaignRow {
+  project_id: string;
+  id: string;
+  subject: string;
+  body_md: string;
+  deadline_days: number;
+  deadline_at: string;
+  auto_unsubscribe: number;
+  status: ReconfirmCampaignStatus;
+  total: number;
+  sent_count: number;
+  confirmed_count: number;
+  unsubscribed_count: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface ReconfirmRecipientRow {
+  project_id: string;
+  campaign_id: string;
+  subscriber_id: string;
+  email: string;
+  token_hash: string;
+  status: ReconfirmRecipientStatus;
+  sent_at: string | null;
+  confirmed_at: string | null;
+  unsubscribed_at: string | null;
+}
+
 export interface OutboxRow {
   id: string;
   project_id: string;
