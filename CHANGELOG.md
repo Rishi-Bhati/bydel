@@ -34,6 +34,9 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
 - TypeScript (`clients/typescript/`), Rust (`clients/rust/`), and Kotlin/Android (`clients/kotlin/`)
   client libraries.
+- Multi-project Admin API (`/api/admin/*`, legacy path kept as an alias): projects and hosts, connections,
+  senders/categories/layouts/templates, suppressions, config history with revert, and secret-free
+  config export/import.
 - Transactional send API (`POST /{p}/v1/send`) with per-project API keys limited to transactional categories,
   and `{{vars.*}}` template variables for transactional email.
 - Public signup abuse protection (S1): per-address confirmation throttling (1 per project / 3 per instance
