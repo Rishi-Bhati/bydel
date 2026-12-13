@@ -17,6 +17,20 @@ function esc(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// Email shell, design "Precision" restrained for mail clients (docs/design/20-visual-design.md, 20.12):
+// tables and inline styles only, no web fonts, a light layout, magenta only for links and the wordmark dot.
+const FONT = "'Helvetica Neue',Helvetica,Arial,sans-serif";
+const MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+const C = {
+  page: "#f3f3f1",
+  card: "#ffffff",
+  line: "#e7e6e2",
+  ink: "#141518",
+  text: "#2b2d31",
+  muted: "#64686f",
+  signal: "#c2187a",
+};
+
 function shell(opts: {
   preview: string;
   body: string;
@@ -28,39 +42,39 @@ function shell(opts: {
   const reason = esc(
     opts.reason ?? "You are getting this because you subscribed at example.com.",
   );
+  const link = (href: string, label: string) =>
+    `<a href="${esc(href)}" style="color:${C.signal};text-decoration:underline">${label}</a>`;
   const links = opts.links
-    ? `
-<a href="${esc(opts.links.manageUrl)}" style="color:#3a5aff;text-decoration:none">Change what you get</a> &nbsp;·&nbsp;
-<a href="${esc(opts.links.unsubscribeUrl)}" style="color:#3a5aff;text-decoration:none">Unsubscribe</a>`
+    ? `<br />${link(opts.links.manageUrl, "Change what you get")} &nbsp;&middot;&nbsp; ${link(opts.links.unsubscribeUrl, "Unsubscribe")}`
     : "";
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="color-scheme" content="light" /><title></title></head>
-<body style="margin:0;padding:0;background:#eef0f3;">
+<meta name="color-scheme" content="light" /><meta name="supported-color-schemes" content="light" /><title></title></head>
+<body style="margin:0;padding:0;background:${C.page};">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${esc(opts.preview)}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef0f3;padding:28px 12px;">
-<tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e0e2e6;border-radius:6px;">
-<tr><td style="padding:26px 30px 8px;">
-<table role="presentation" width="100%"><tr>
-<td style="font-family:'Helvetica Neue',Arial,sans-serif;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#0c0d0e;">Bydel</td>
-<td align="right" style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#8a8f96;">network routing</td>
-</tr></table>
-</td></tr>
-${opts.banner ? `<tr><td style="padding:6px 30px 0;">${opts.banner}</td></tr>` : ""}
-<tr><td style="padding:8px 30px 4px;font-family:'Helvetica Neue',Arial,sans-serif;">${opts.body}</td></tr>
-<tr><td style="padding:22px 30px 26px;">
-<hr style="border:0;border-top:1px solid #e7e8eb;margin:0 0 16px" />
-<p style="margin:0 0 8px;font-family:'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:1.6;color:#8a8f96;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${C.page}" style="background:${C.page};">
+<tr><td align="center" style="padding:32px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${C.card}" style="max-width:600px;background:${C.card};border:1px solid ${C.line};border-radius:8px;">
+<tr><td style="padding:26px 32px 18px;border-bottom:1px solid ${C.line};font-family:${FONT};font-size:20px;line-height:1;font-weight:600;letter-spacing:-0.02em;color:${C.ink};">bydel<span style="color:${C.signal};">&#8226;</span></td></tr>
+${opts.banner ? `<tr><td style="padding:20px 32px 0;">${opts.banner}</td></tr>` : ""}
+<tr><td style="padding:24px 32px 8px;font-family:${FONT};color:${C.text};">${opts.body}</td></tr>
+<tr><td style="padding:20px 32px 28px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid ${C.line};padding-top:16px;font-family:${FONT};font-size:12.5px;line-height:1.7;color:${C.muted};">
 ${reason}${links}
-</p>
-<p style="margin:0;font-family:'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:1.6;color:#8a8f96;">${esc(
-    opts.footerAddress,
-  )}</p>
+<br /><span style="color:${C.muted};">${esc(opts.footerAddress)}</span>
+</td></tr></table>
 </td></tr>
 </table>
 </td></tr></table></body></html>`;
+}
+
+/** A button that survives Outlook: a filled table cell around the link. */
+function button(label: string, href: string): string {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 20px;"><tr>
+<td bgcolor="${C.ink}" style="background:${C.ink};border-radius:5px;">
+<a href="${esc(href)}" style="display:inline-block;padding:13px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:1.2;color:#ffffff;text-decoration:none;border-radius:5px;">${esc(label)}</a>
+</td></tr></table>`;
 }
 
 export function renderEmail(input: EmailInput): { subject: string; html: string; text: string } {
@@ -68,11 +82,11 @@ export function renderEmail(input: EmailInput): { subject: string; html: string;
   const preview = oneLine(input.preview ?? "", 250);
   const greeting =
     input.name && input.name.trim()
-      ? `<p style="margin:0 0 16px;font-size:16px;line-height:1.6;color:#24262b">Hi ${esc(input.name)},</p>`
+      ? `<p style="margin:0 0 16px;font-size:16px;line-height:1.6;color:${C.text}">Hi ${esc(input.name)},</p>`
       : "";
 
   const banner = input.test
-    ? `<p style="margin:0 0 8px;font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:0.06em;color:#a35a00;background:#fff5e6;border:1px solid #ffd9a3;padding:8px 10px;border-radius:4px;">TEST SEND</p>`
+    ? `<p style="margin:0;font-family:${MONO};font-size:11px;letter-spacing:0.1em;color:#7a4f06;background:#fbf3e2;border:1px solid #ecd3a4;padding:8px 12px;border-radius:5px;">TEST SEND &middot; not sent to subscribers</p>`
     : "";
 
   const manage = input.manageUrl ?? "https://example.com/subscribe/manage";
@@ -113,21 +127,14 @@ export function renderSystemEmail(opts: {
   /** Why this message was sent; system mail has no preference links. */
   reason?: string;
 }): { html: string; text: string } {
-  const action =
-    opts.actionLabel && opts.actionUrl
-      ? `<p style="margin:24px 0"><a href="${esc(
-          opts.actionUrl,
-        )}" style="display:inline-block;background:#3a5aff;color:#ffffff;text-decoration:none;font-family:'Helvetica Neue',Arial,sans-serif;font-size:15px;font-weight:600;padding:12px 20px;border-radius:4px">${esc(
-          opts.actionLabel,
-        )}</a></p>`
-      : "";
+  const action = opts.actionLabel && opts.actionUrl ? button(opts.actionLabel, opts.actionUrl) : "";
 
   const body =
-    `<h2 style="margin:4px 0 14px;font-size:22px;line-height:1.3;color:#0c0d0e;">${esc(opts.heading)}</h2>` +
-    `<p style="margin:0 0 12px;font-size:16px;line-height:1.62;color:#24262b">${esc(opts.body)}</p>` +
+    `<h1 style="margin:0 0 14px;font-family:${FONT};font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.01em;color:${C.ink};">${esc(opts.heading)}</h1>` +
+    `<p style="margin:0 0 12px;font-size:16px;line-height:1.62;color:${C.text}">${esc(opts.body)}</p>` +
     action +
     (opts.footnote
-      ? `<p style="margin:0;font-size:13px;line-height:1.6;color:#8a8f96">${esc(opts.footnote)}</p>`
+      ? `<p style="margin:0;font-size:13px;line-height:1.6;color:${C.muted}">${esc(opts.footnote)}</p>`
       : "");
 
   const html = shell({

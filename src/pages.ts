@@ -8,125 +8,157 @@ export interface LayoutOptions {
   origin: string;
 }
 
+// Design "Precision" (docs/design/20-visual-design.md, 20.12): the admin's tokens, restrained for subscribers.
+// Follows the visitor's colour scheme. Fonts are the shared self-hosted files in /fonts/.
 const CSS = `
+@font-face { font-family: "Funnel Display"; src: url("/fonts/funnel-display.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+@font-face { font-family: "Schibsted Grotesk"; src: url("/fonts/schibsted-grotesk.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
 :root {
-  color-scheme: dark;
-  --bg: #0c0d0e;
-  --panel: #121315;
-  --line: #1f2123;
-  --text: #e9eaeb;
-  --muted: #868b91;
-  --accent: #3a5aff;
-  --accent-hover: #2f4de0;
+  color-scheme: light;
+  --bg: #fafaf9;
+  --surface: #ffffff;
+  --line: #e7e6e2;
+  --line-2: #d6d5d0;
+  --control: #8a8d93;
+  --ink: #141518;
+  --ink-2: #45484e;
+  --muted: #64686f;
+  --on-ink: #ffffff;
+  --signal: #c2187a;
+  --signal-wash: rgb(194 24 122 / 0.1);
+  --signal-glow: rgb(194 24 122 / 0.35);
+  --ok: #1c7a4f;
+  --fail: #b3232f;
+  --font-display: "Funnel Display", "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-text: "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c0e;
+    --surface: #121317;
+    --line: #1f2125;
+    --line-2: #2c2f34;
+    --control: #62676f;
+    --ink: #ecedee;
+    --ink-2: #b6bac0;
+    --muted: #8d9299;
+    --on-ink: #0b0c0e;
+    --signal: #ff4fb0;
+    --signal-wash: rgb(255 79 176 / 0.12);
+    --signal-glow: rgb(255 79 176 / 0.55);
+    --ok: #5ccf9c;
+    --fail: #ff8f8f;
+  }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); }
 body {
   min-height: 100vh;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-text);
   font-size: 16px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
 }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-.page { width: 100%; max-width: 560px; margin: 0 auto; padding: 56px 20px 72px; }
-.brand {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 0 2px 18px;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.brand span { color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; }
-.panel {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 30px;
-}
-h1 { margin: 0 0 14px; font-size: 25px; line-height: 1.25; letter-spacing: -0.02em; }
-p { margin: 0 0 14px; color: var(--text); }
+a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--signal); text-underline-offset: 3px; }
+a:hover { color: var(--signal); }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 3px; }
+.page { position: relative; width: 100%; max-width: 560px; min-height: 100vh; margin: 0 auto; padding: 64px 24px 72px 56px; }
+/* The signal spine: a hairline down the left with a live node beside the heading */
+.page::before { content: ""; position: absolute; top: 0; bottom: 0; left: 28px; border-left: 1px solid var(--line); }
+.brand { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 28px; }
+.wordmark { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); text-decoration: none; font-family: var(--font-display); font-size: 22px; font-weight: 500; letter-spacing: -0.02em; line-height: 1; }
+.wordmark:hover { color: var(--ink); }
+.wordmark svg { width: 28px; height: 13px; color: var(--signal); overflow: visible; }
+.caption { font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.panel { position: relative; background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; padding: 30px; }
+.panel::before { content: ""; position: absolute; left: -32px; top: 44px; width: 7px; height: 7px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 3px var(--signal-wash), 0 0 10px var(--signal-glow); }
+.panel.is-quiet::before { background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--line-2); }
+h1 { margin: 0 0 14px; font-family: var(--font-display); font-size: 30px; font-weight: 400; line-height: 1.15; letter-spacing: -0.02em; }
+p { margin: 0 0 14px; color: var(--ink-2); }
 p:last-child { margin-bottom: 0; }
+strong { color: var(--ink); font-weight: 600; }
 .muted { color: var(--muted); font-size: 14px; }
-.field { margin: 22px 0 0; }
-.label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; }
-.input {
-  width: 100%;
-  padding: 11px 12px;
-  border: 1px solid #2a2d30;
-  border-radius: 4px;
-  background: #0c0d0e;
-  color: var(--text);
-  font: inherit;
+.field { margin: 24px 0 0; }
+.label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 500; color: var(--ink); }
+.input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--control); border-radius: 5px; background: var(--surface); color: var(--ink); font: inherit; font-size: 15px; }
+.input:hover { border-color: var(--ink-2); }
+.input:focus-visible { outline: none; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-wash); }
+fieldset { margin: 24px 0 0; padding: 0; border: 0; }
+legend { margin-bottom: 10px; padding: 0; font-size: 14px; font-weight: 500; }
+.choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin: 0 0 8px; border: 1px solid var(--line-2); border-radius: 6px; cursor: pointer; }
+.choice:hover { border-color: var(--control); }
+.choice:has(input:checked) { border-color: var(--signal); box-shadow: inset 2px 0 0 var(--signal); }
+.choice input { margin: 5px 0 0; accent-color: var(--signal); width: 16px; height: 16px; flex-shrink: 0; }
+.choice span { display: block; color: var(--ink); font-size: 15px; }
+.choice small { display: block; margin-top: 2px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 26px; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; appearance: none; border: 1px solid var(--ink); border-radius: 5px; background: var(--ink); color: var(--on-ink); padding: 0 20px; font: inherit; font-size: 15px; font-weight: 500; line-height: 1.2; text-decoration: none; cursor: pointer; }
+.button:hover { opacity: 0.88; color: var(--on-ink); }
+.button.quiet { border-color: var(--control); background: transparent; color: var(--ink-2); }
+.button.quiet:hover { border-color: var(--ink-2); color: var(--ink); opacity: 1; }
+.text-action { display: inline-block; margin-top: 22px; font-size: 15px; }
+.foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-top: 24px; color: var(--muted); font-family: var(--font-mono); font-size: 11.5px; }
+.foot a { color: var(--muted); text-decoration-color: var(--line-2); }
+.foot a:hover { color: var(--ink); }
+code, kbd { font-family: var(--font-mono); }
+@media (max-width: 480px) {
+  .page { padding: 32px 16px 48px 40px; }
+  .page::before { left: 20px; }
+  .panel { padding: 24px 20px; }
+  .panel::before { left: -23px; top: 37px; }
+  h1 { font-size: 26px; }
+  .actions .button { flex: 1 1 auto; }
 }
-.input:focus { border-color: var(--accent); outline: 2px solid rgba(58, 90, 255, 0.35); outline-offset: 1px; }
-fieldset { margin: 22px 0 0; padding: 0; border: 0; }
-legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 600; }
-.choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; cursor: pointer; }
-.choice input { margin: 4px 0 0; accent-color: var(--accent); }
-.choice span { display: block; }
-.choice small { display: block; color: var(--muted); font-size: 13px; line-height: 1.5; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 24px; }
-.button {
-  display: inline-block;
-  appearance: none;
-  border: 0;
-  border-radius: 4px;
-  background: var(--accent);
-  color: #ffffff;
-  padding: 11px 18px;
-  font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.2;
-  text-decoration: none;
-  cursor: pointer;
-}
-.button:hover { background: var(--accent-hover); text-decoration: none; }
-.button.quiet {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-weight: 500;
-}
-.button.quiet:hover { border-color: #3a4044; color: var(--text); background: transparent; }
-.text-action { display: inline-block; margin-top: 22px; font-size: 14px; }
-.foot { margin-top: 22px; color: var(--muted); font-size: 12px; text-align: center; }
-.foot a { color: var(--muted); }
-code, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-@media (max-width: 420px) {
-  .page { padding: 32px 16px 48px; }
-  .panel { padding: 22px 18px; }
-  h1 { font-size: 23px; }
-  .button { width: 100%; text-align: center; }
-  .button.quiet { width: auto; }
-}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 `;
 
-export function layout(opts: LayoutOptions): string {
+const BLIP =
+  '<svg viewBox="0 0 30 14" aria-hidden="true"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25.5" cy="8" r="1.9" fill="currentColor"/></svg>';
+
+function hostOf(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
+export function layout(opts: LayoutOptions & { quiet?: boolean }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="light dark" />
   <title>${esc(opts.title)}</title>
   <meta name="description" content="${esc(opts.description)}" />
+  <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
   <style>${CSS}</style>
 </head>
 <body>
   <main class="page">
-    <header class="brand"><a href="${esc(opts.origin)}">Bydel</a><span>newsletter</span></header>
-    <section class="panel">${opts.body}</section>
-    <footer class="foot"><a href="${esc(opts.origin)}">example.com</a> · email preferences</footer>
+    <header class="brand"><a class="wordmark" href="${esc(opts.origin)}" aria-label="Bydel">bydel${BLIP}</a><span class="caption">Email preferences</span></header>
+    <section class="panel${opts.quiet ? " is-quiet" : ""}">${opts.body}</section>
+    <footer class="foot"><a href="${esc(opts.origin)}">${esc(hostOf(opts.origin))}</a><span>Sent with Bydel</span></footer>
   </main>
 </body>
 </html>`;
+}
+
+/** The Worker's fallback page for paths nothing else serves. */
+export function notFoundPage(origin: string): string {
+  return layout({
+    title: "Not found",
+    description: "Nothing lives at this address.",
+    origin,
+    quiet: true,
+    body: `<p class="caption" style="margin-bottom:10px">404</p><h1>Nothing here</h1><p>There is no page at this address. Check the link, or go back to the start.</p><a class="text-action" href="${esc(origin)}">Go to ${esc(hostOf(origin))}</a>`,
+  });
 }
 
 export interface SimplePageOptions {
@@ -217,6 +249,7 @@ export function resendPage(opts: {
       ? "This confirmation link has expired. Request a new one."
       : "This confirmation link is not valid. Request a new one.",
     origin: opts.origin,
+    quiet: true,
     body: `<h1>${expired ? "This link has expired" : "That link is not valid"}</h1>
 <p>${
       expired
