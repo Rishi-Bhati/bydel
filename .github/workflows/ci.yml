@@ -26,6 +26,8 @@ jobs:
           OPERATOR_DENYLIST: ${{ secrets.OPERATOR_DENYLIST }}
       - name: Typecheck
         run: npm run typecheck
+      - name: Tests
+        run: npm test
       - name: Build check (bundle without deploying)
         run: |
           cp wrangler.example.jsonc wrangler.jsonc
