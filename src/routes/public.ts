@@ -17,7 +17,7 @@ import {
 } from "../data";
 import type { ResolvedProject } from "../resolve";
 import { fail, html, methodNotAllowed, ok, readJson, str, type Json } from "../http";
-import { sendMessage } from "../mail";
+import { sendImmediateMessage } from "../delivery";
 import {
   confirmPage,
   confirmResultPage,
@@ -176,6 +176,7 @@ async function deliverConfirmation(
   resolved: ResolvedProject,
   to: string,
   token: string,
+  subscriberId?: string,
 ): Promise<boolean> {
   const origin = siteOrigin(env);
   const config = await mailConfig(env);
@@ -189,18 +190,16 @@ async function deliverConfirmation(
     reason: "You asked to confirm this address for Bydel news.",
   });
   try {
-    const result = await sendMessage(
-      env,
-      {
-        to,
-        subject: "Confirm your Bydel subscription",
-        html: rendered.html,
-        text: rendered.text,
-      },
-      "confirm",
-      resolved.project.id,
-    );
-    return result.failed.length === 0;
+    const result = await sendImmediateMessage(env, {
+      projectId: resolved.project.id,
+      categoryId: "confirm",
+      to,
+      subject: "Confirm your Bydel subscription",
+      html: rendered.html,
+      text: rendered.text,
+      subscriberId: subscriberId ?? null,
+    });
+    return result.ok;
   } catch {
     return false;
   }
@@ -224,17 +223,15 @@ async function deliverAlreadySubscribed(
     reason: "This address is on the Bydel newsletter list.",
   });
   try {
-    await sendMessage(
-      env,
-      {
-        to: subscriber.email,
-        subject: "You're already subscribed to Bydel",
-        html: rendered.html,
-        text: rendered.text,
-      },
-      "already_subscribed",
-      resolved.project.id,
-    );
+    await sendImmediateMessage(env, {
+      projectId: resolved.project.id,
+      categoryId: "already_subscribed",
+      to: subscriber.email,
+      subject: "You're already subscribed to Bydel",
+      html: rendered.html,
+      text: rendered.text,
+      subscriberId: subscriber.id,
+    });
   } catch {
     // The public response must not reveal whether this address exists or whether mail was sent.
   }
@@ -312,7 +309,7 @@ async function subscribe(
   if (installId) {
     await db.linkInstall(installId, id, platform, version || null, observed, at);
   }
-  await deliverConfirmation(env, resolved, email, confirmation.token);
+  await deliverConfirmation(env, resolved, email, confirmation.token, id);
   return ok();
 }
 
@@ -334,7 +331,7 @@ async function refreshPending(
 
   const confirmation = await issueConfirmation(subscriber.id);
   await db.updatePendingConfirmation(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
-  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token);
+  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 
 async function refreshSubscribed(
@@ -361,7 +358,7 @@ async function restartSubscription(
 ): Promise<void> {
   const confirmation = await issueConfirmation(subscriber.id);
   await db.restartSubscriber(subscriber.id, name, confirmation.hash, confirmation.expiresAt, at);
-  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token);
+  await deliverConfirmation(env, resolved, subscriber.email, confirmation.token, subscriber.id);
 }
 
 async function recordEvent(request: Request, env: Env, db: ProjectScope): Promise<Response> {
@@ -484,7 +481,7 @@ async function confirmPost(
       now(),
       true,
     );
-    await deliverConfirmation(env, resolved, lookup.subscriber.email, confirmation.token);
+    await deliverConfirmation(env, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
     return pageResponse(resendPage({ origin, token, state: "sent" }));
   }
 

@@ -37,6 +37,7 @@ Local secrets go in `.dev.vars` (gitignored):
 ```sh
 SESSION_SECRET=...            # openssl rand -hex 32
 MANAGE_SECRET=...             # openssl rand -hex 32
+SECRETS_KEY=...               # openssl rand -hex 32 (AES-256-GCM key for connection secrets; falls back to SESSION_SECRET with a warning)
 MAIL_MODE=outbox
 SITE_ORIGIN=http://127.0.0.1:8787
 ```

@@ -6,6 +6,8 @@ export interface Env {
   /** All secrets are Worker secrets. See README.md for how they are generated. */
   SESSION_SECRET: string;
   MANAGE_SECRET: string;
+  /** Optional 32-byte secret used to encrypt delivery connection secrets at rest (AES-256-GCM). */
+  SECRETS_KEY?: string;
 
   /** Resend is used when MAIL_MODE is "resend" and a key is present. */
   MAIL_MODE?: "resend" | "outbox";

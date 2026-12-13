@@ -18,6 +18,11 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Secrets (set with `wrangler secret put <NAME>` or in `.dev.vars` locally):
+  // - SESSION_SECRET: signs admin session cookies (openssl rand -hex 32)
+  // - MANAGE_SECRET:  signs subscriber manage/unsubscribe links (openssl rand -hex 32)
+  // - SECRETS_KEY:    encrypts delivery connection secrets at rest with AES-256-GCM
+  //                   (openssl rand -hex 32; falls back to deriving from SESSION_SECRET with a warning)
   // Optional: if Unsent runs on the same Cloudflare account, bind it so Bydel can send through it.
   // "services": [{ "binding": "UNSENT", "service": "<your Unsent Worker name>" }],
   "triggers": { "crons": ["*/5 * * * *"] },
