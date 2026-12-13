@@ -10,16 +10,25 @@ import { ALLOWED_LAYOUT_PLACEHOLDERS, findUnknownPlaceholders } from "./layouts"
 import { checkNonConfigurableOverrides, type SafetyProblem } from "./safety";
 
 const PLACEHOLDER_RE = /\{\{([^}]*)\}\}/g;
+const VAR_PLACEHOLDER_RE = /^vars\.[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/;
 
 export const ALLOWED_TEMPLATE_PLACEHOLDERS = new Set(
   [...ALLOWED_LAYOUT_PLACEHOLDERS].filter((k) => k !== "content" && k !== "test_banner"),
 );
 
+function findUnknownTemplatePlaceholders(input: string, allowVars: boolean): string[] {
+  const unknown = findUnknownPlaceholders(input, ALLOWED_TEMPLATE_PLACEHOLDERS);
+  if (!allowVars) return unknown;
+  return unknown.filter((name) => !VAR_PLACEHOLDER_RE.test(name));
+}
+
 export function validateTemplateContent(
   subject: string,
   preheader: string,
   bodyMd: string,
+  opts: { allowVars?: boolean } = {},
 ): SafetyProblem[] {
+  const allowVars = Boolean(opts.allowVars);
   const problems: SafetyProblem[] = [];
 
   if (!subject.trim()) {
@@ -48,21 +57,21 @@ export function validateTemplateContent(
     });
   }
 
-  for (const unknown of findUnknownPlaceholders(subject, ALLOWED_TEMPLATE_PLACEHOLDERS)) {
+  for (const unknown of findUnknownTemplatePlaceholders(subject, allowVars)) {
     problems.push({
       code: "unknown_placeholder",
       field: "subject",
       message: `Unknown placeholder '{{${unknown}}}' in template subject.`,
     });
   }
-  for (const unknown of findUnknownPlaceholders(preheader, ALLOWED_TEMPLATE_PLACEHOLDERS)) {
+  for (const unknown of findUnknownTemplatePlaceholders(preheader, allowVars)) {
     problems.push({
       code: "unknown_placeholder",
       field: "preheader",
       message: `Unknown placeholder '{{${unknown}}}' in template preheader.`,
     });
   }
-  for (const unknown of findUnknownPlaceholders(bodyMd, ALLOWED_TEMPLATE_PLACEHOLDERS)) {
+  for (const unknown of findUnknownTemplatePlaceholders(bodyMd, allowVars)) {
     problems.push({
       code: "unknown_placeholder",
       field: "body_md",
@@ -97,6 +106,8 @@ export interface TemplateRenderVars {
     label?: string;
     description?: string;
   };
+  /** Custom variables for transactional templates (`{{vars.<key>}}`). */
+  vars?: Record<string, string>;
 }
 
 function interpolateTemplateText(raw: string, map: Record<string, string>): string {
@@ -109,8 +120,10 @@ function interpolateTemplateText(raw: string, map: Record<string, string>): stri
 export function renderTemplate(
   template: Pick<TemplateRow, "subject" | "preheader" | "body_md">,
   vars: TemplateRenderVars,
+  opts: { allowVars?: boolean } = {},
 ): { subject: string; preheader: string; bodyMd: string } {
-  const problems = validateTemplateContent(template.subject, template.preheader, template.body_md);
+  const allowVars = Boolean(opts.allowVars || vars.vars);
+  const problems = validateTemplateContent(template.subject, template.preheader, template.body_md, { allowVars });
   const unknown = problems.find((p) => p.code === "unknown_placeholder");
   if (unknown) {
     throw new Error(`unknown_placeholder:${unknown.message}`);
@@ -135,6 +148,12 @@ export function renderTemplate(
     "category.label": vars.category?.label ?? "",
     "category.description": vars.category?.description ?? "",
   };
+
+  if (vars.vars) {
+    for (const [k, v] of Object.entries(vars.vars)) {
+      map[`vars.${k}`] = v;
+    }
+  }
 
   return {
     subject: oneLine(interpolateTemplateText(template.subject, map), LIMITS.subject),
@@ -172,7 +191,9 @@ export async function upsertValidatedTemplate(
   const subject = oneLine(input.subject, LIMITS.subject);
   const preheader = oneLine(input.preheader ?? "", LIMITS.preview);
   const bodyMd = input.bodyMd;
-  const problems = validateTemplateContent(subject, preheader, bodyMd);
+  const problems = validateTemplateContent(subject, preheader, bodyMd, {
+    allowVars: category.type === "transactional",
+  });
   if (problems.length) return { ok: false, problems };
 
   const before = await db.getTemplate(input.categoryId);

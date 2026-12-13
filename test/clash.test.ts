@@ -940,6 +940,185 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeB.getTemplate(fixture.sharedCategoryId))?.subject).toBe("B");
   },
 
+  async listApiKeys({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777777";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Key",
+      keyPrefix: "bydel_sk_alpha00",
+      keyHash: "hash-list-alpha-1",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeB.createApiKey({
+      id: sharedKeyId,
+      label: "Beta Key",
+      keyPrefix: "bydel_sk_beta000",
+      keyHash: "hash-list-beta-1",
+      categories: ["receipts"],
+      at: T1,
+    });
+    const aKeys = await scopeA.listApiKeys();
+    const bKeys = await scopeB.listApiKeys();
+    expect(aKeys).toHaveLength(1);
+    expect(aKeys[0]?.label).toBe("Alpha Key");
+    expect(bKeys).toHaveLength(1);
+    expect(bKeys[0]?.label).toBe("Beta Key");
+  },
+
+  async getApiKey({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777778";
+    const onlyAId = "77777777-7777-4777-8777-777777777779";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Shared",
+      keyPrefix: "bydel_sk_alpha01",
+      keyHash: "hash-get-alpha-1",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeA.createApiKey({
+      id: onlyAId,
+      label: "Alpha Only",
+      keyPrefix: "bydel_sk_alpha02",
+      keyHash: "hash-get-alpha-2",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeB.createApiKey({
+      id: sharedKeyId,
+      label: "Beta Shared",
+      keyPrefix: "bydel_sk_beta001",
+      keyHash: "hash-get-beta-1",
+      categories: ["receipts"],
+      at: T1,
+    });
+    expect((await scopeA.getApiKey(sharedKeyId))?.label).toBe("Alpha Shared");
+    expect((await scopeB.getApiKey(sharedKeyId))?.label).toBe("Beta Shared");
+    expect(await scopeB.getApiKey(onlyAId)).toBeNull();
+  },
+
+  async findApiKeyByHash({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777780";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Hash",
+      keyPrefix: "bydel_sk_alpha03",
+      keyHash: "hash-find-alpha-only",
+      categories: ["receipts"],
+      at: T1,
+    });
+    expect((await scopeA.findApiKeyByHash("hash-find-alpha-only"))?.label).toBe("Alpha Hash");
+    expect(await scopeB.findApiKeyByHash("hash-find-alpha-only")).toBeNull();
+  },
+
+  async createApiKey({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777781";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Created Alpha",
+      keyPrefix: "bydel_sk_alpha04",
+      keyHash: "hash-create-alpha",
+      categories: ["receipts"],
+      at: T1,
+    });
+    expect(await scopeA.listApiKeys()).toHaveLength(1);
+    expect(await scopeB.listApiKeys()).toHaveLength(0);
+  },
+
+  async updateApiKey({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777782";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Before",
+      keyPrefix: "bydel_sk_alpha05",
+      keyHash: "hash-upd-alpha",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeB.createApiKey({
+      id: sharedKeyId,
+      label: "Beta Before",
+      keyPrefix: "bydel_sk_beta005",
+      keyHash: "hash-upd-beta",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeA.updateApiKey(sharedKeyId, { label: "Alpha After", categories: ["alerts"] });
+    expect((await scopeA.getApiKey(sharedKeyId))?.label).toBe("Alpha After");
+    expect((await scopeB.getApiKey(sharedKeyId))?.label).toBe("Beta Before");
+    expect((await scopeB.getApiKey(sharedKeyId))?.categories).toBe('["receipts"]');
+  },
+
+  async touchApiKeyLastUsed({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777783";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Touch",
+      keyPrefix: "bydel_sk_alpha06",
+      keyHash: "hash-touch-alpha",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeB.createApiKey({
+      id: sharedKeyId,
+      label: "Beta Touch",
+      keyPrefix: "bydel_sk_beta006",
+      keyHash: "hash-touch-beta",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeA.touchApiKeyLastUsed(sharedKeyId, T2);
+    expect((await scopeA.getApiKey(sharedKeyId))?.last_used_at).toBe(T2);
+    expect((await scopeB.getApiKey(sharedKeyId))?.last_used_at).toBeNull();
+  },
+
+  async revokeApiKey({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777784";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Revoke",
+      keyPrefix: "bydel_sk_alpha07",
+      keyHash: "hash-revoke-alpha",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeB.createApiKey({
+      id: sharedKeyId,
+      label: "Beta Revoke",
+      keyPrefix: "bydel_sk_beta007",
+      keyHash: "hash-revoke-beta",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeA.revokeApiKey(sharedKeyId, T2);
+    expect((await scopeA.getApiKey(sharedKeyId))?.revoked_at).toBe(T2);
+    expect((await scopeB.getApiKey(sharedKeyId))?.revoked_at).toBeNull();
+  },
+
+  async deleteApiKey({ scopeA, scopeB }) {
+    const sharedKeyId = "77777777-7777-4777-8777-777777777785";
+    await scopeA.createApiKey({
+      id: sharedKeyId,
+      label: "Alpha Delete",
+      keyPrefix: "bydel_sk_alpha08",
+      keyHash: "hash-delete-alpha",
+      categories: ["receipts"],
+      at: T1,
+    });
+    await scopeB.createApiKey({
+      id: sharedKeyId,
+      label: "Beta Delete",
+      keyPrefix: "bydel_sk_beta008",
+      keyHash: "hash-delete-beta",
+      categories: ["receipts"],
+      at: T1,
+    });
+    expect(await scopeA.deleteApiKey(sharedKeyId)).toBe(true);
+    expect(await scopeA.getApiKey(sharedKeyId)).toBeNull();
+    expect((await scopeB.getApiKey(sharedKeyId))?.label).toBe("Beta Delete");
+  },
+
   async promotePendingToSubscribed(ctx) {
     const { id } = await seedPendingShared(ctx);
     await ctx.scopeA.promotePendingToSubscribed(id, "Promoted A", "api", T2);
@@ -2226,4 +2405,146 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
       expect(res.hostBodyB).not.toContain("https://alpha.example.com");
     },
   );
+
+  it("H15: POST /{p}/v1/send and admin /api-keys isolate keys, categories, templates, and idempotency across projects", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+
+    // Create identical transactional category 'receipts' + distinct templates in A and B,
+    // plus an A-only transactional category 'alpha_only'.
+    await ctx.scopeA.createCategory({
+      id: "receipts",
+      type: "transactional",
+      label: "Alpha Receipts",
+      priority: "immediate",
+    });
+    await ctx.scopeA.createCategory({
+      id: "alpha_only",
+      type: "transactional",
+      label: "Alpha Only",
+      priority: "immediate",
+    });
+    await ctx.scopeA.upsertTemplate({
+      categoryId: "receipts",
+      subject: "Alpha receipt {{vars.order_id}}",
+      bodyMd: "Alpha total: {{vars.total}}",
+      at: T1,
+    });
+
+    await ctx.scopeB.createCategory({
+      id: "receipts",
+      type: "transactional",
+      label: "Beta Receipts",
+      priority: "immediate",
+    });
+    await ctx.scopeB.upsertTemplate({
+      categoryId: "receipts",
+      subject: "Beta receipt {{vars.order_id}}",
+      bodyMd: "Beta total: {{vars.total}}",
+      at: T1,
+    });
+
+    // Project B cannot create a key listing A's 'alpha_only' category.
+    const crossCatKeyRes = await ctx.adminFetch(
+      `/api/newsletter/admin/api-keys?project=${ctx.fixture.projectB}`,
+      jsonPost({ label: "Bad Cross Cat", categories: ["alpha_only"] }),
+    );
+    expect(crossCatKeyRes.status).toBe(400);
+    expect(((await crossCatKeyRes.json()) as { error: string }).error).toBe("category_not_found");
+
+    // Create keys for A and B via admin API.
+    const createARes = await ctx.adminFetch(
+      `/api/newsletter/admin/api-keys?project=${ctx.fixture.projectA}`,
+      jsonPost({ label: "Alpha Billing", categories: ["receipts", "alpha_only"] }),
+    );
+    expect(createARes.status).toBe(201);
+    const createdA = (await createARes.json()) as { ok: boolean; api_key: { id: string }; key: string };
+
+    const createBRes = await ctx.adminFetch(
+      `/api/newsletter/admin/api-keys?project=${ctx.fixture.projectB}`,
+      jsonPost({ label: "Beta Billing", categories: ["receipts"] }),
+    );
+    expect(createBRes.status).toBe(201);
+    const createdB = (await createBRes.json()) as { ok: boolean; api_key: { id: string }; key: string };
+
+    // Admin list/get/revoke/delete on B never sees or mutates A's key.
+    const listB = (await (
+      await ctx.adminFetch(`/api/newsletter/admin/api-keys?project=${ctx.fixture.projectB}`)
+    ).json()) as { rows: { id: string; label: string }[] };
+    expect(listB.rows.map((r) => r.id)).toEqual([createdB.api_key.id]);
+    expect(
+      (await ctx.adminFetch(`/api/newsletter/admin/api-keys/${createdA.api_key.id}?project=${ctx.fixture.projectB}`))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await ctx.adminFetch(
+          `/api/newsletter/admin/api-keys/${createdA.api_key.id}/revoke?project=${ctx.fixture.projectB}`,
+          jsonPost({}),
+        )
+      ).status,
+    ).toBe(404);
+
+    // Key from A is rejected on B (both path and custom host routing).
+    const crossSendPath = await ctx.fetchB(
+      "/v1/send",
+      jsonPost(
+        { category: "receipts", to: ctx.fixture.sharedEmail, vars: { order_id: "1" } },
+        { authorization: `Bearer ${createdA.key}` },
+      ),
+    );
+    expect(crossSendPath.status).toBe(401);
+
+    const crossSendHost = await ctx.fetchHostB(
+      "/v1/send",
+      jsonPost(
+        { category: "receipts", to: ctx.fixture.sharedEmail, vars: { order_id: "1" } },
+        { authorization: `Bearer ${createdA.key}` },
+      ),
+    );
+    expect(crossSendHost.status).toBe(401);
+
+    // Same category ('receipts'), same recipient, and SAME idempotency_key on A and B both send independently!
+    const sendA = await ctx.fetchA(
+      "/v1/send",
+      jsonPost(
+        {
+          category: "receipts",
+          to: ctx.fixture.sharedEmail,
+          vars: { order_id: "ORD-99", total: "$10" },
+          idempotency_key: "shared-idem-key-1",
+        },
+        { authorization: `Bearer ${createdA.key}` },
+      ),
+    );
+    expect(sendA.status).toBe(200);
+    const bodyA = (await sendA.json()) as { ok: boolean; message_id: string; idempotent: boolean };
+    expect(bodyA.ok).toBe(true);
+    expect(bodyA.idempotent).toBe(false);
+
+    const sendB = await ctx.fetchB(
+      "/v1/send",
+      jsonPost(
+        {
+          category: "receipts",
+          to: ctx.fixture.sharedEmail,
+          vars: { order_id: "ORD-99", total: "$20" },
+          idempotency_key: "shared-idem-key-1",
+        },
+        { authorization: `Bearer ${createdB.key}` },
+      ),
+    );
+    expect(sendB.status).toBe(200);
+    const bodyB = (await sendB.json()) as { ok: boolean; message_id: string; idempotent: boolean };
+    expect(bodyB.ok).toBe(true);
+    expect(bodyB.idempotent).toBe(false);
+    expect(bodyB.message_id).not.toBe(bodyA.message_id);
+
+    // Outboxes are strictly isolated and rendered with each project's own template & brand.
+    const outboxA = await ctx.scopeA.listOutbox(10);
+    const outboxB = await ctx.scopeB.listOutbox(10);
+    expect(outboxA).toHaveLength(1);
+    expect(outboxB).toHaveLength(1);
+    expect(outboxA[0]?.subject).toBe("Alpha receipt ORD-99");
+    expect(outboxB[0]?.subject).toBe("Beta receipt ORD-99");
+  });
 });

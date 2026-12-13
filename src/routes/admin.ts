@@ -49,6 +49,14 @@ import {
   updateValidatedConnection,
 } from "../delivery";
 import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
+import {
+  createProjectApiKey,
+  deleteProjectApiKey,
+  getProjectApiKey,
+  listProjectApiKeys,
+  revokeProjectApiKey,
+  updateProjectApiKey,
+} from "../send-api";
 
 const SUB_STATUSES: SubscriberStatus[] = [
   "pending",
@@ -171,6 +179,21 @@ export async function handleAdmin(
   const disposableMatch = /^\/security\/disposable-domains\/([^/]+)$/.exec(rest);
   if (disposableMatch && method === "DELETE") {
     return deleteDisposableDomainRoute(env, decodeURIComponent(disposableMatch[1]!));
+  }
+
+  // --- project send API keys (H15, design/12-send-api.md) ---------------
+  if (rest === "/api-keys") {
+    if (method === "GET") return listApiKeysRoute(env, url, db.projectId);
+    if (method === "POST") return createApiKeyRoute(request, env, url, db.projectId);
+  }
+  const apiKeyMatch = /^\/api-keys\/([a-f0-9-]{36})(\/revoke)?$/.exec(rest);
+  if (apiKeyMatch) {
+    const keyId = apiKeyMatch[1]!;
+    const action = apiKeyMatch[2] ?? "";
+    if (action === "" && method === "GET") return getApiKeyRoute(env, url, db.projectId, keyId);
+    if (action === "" && method === "PATCH") return updateApiKeyRoute(request, env, url, db.projectId, keyId);
+    if (action === "" && method === "DELETE") return deleteApiKeyRoute(env, url, db.projectId, keyId);
+    if (action === "/revoke" && method === "POST") return revokeApiKeyRoute(request, env, url, db.projectId, keyId);
   }
 
   return fail("not_found", 404);
@@ -798,4 +821,97 @@ async function addDisposableDomainsRoute(request: Request, env: Env): Promise<Re
 async function deleteDisposableDomainRoute(env: Env, rawDomain: string): Promise<Response> {
   const removed = await deleteDisposableDomain(env, rawDomain);
   return removed ? ok({ domain: rawDomain.trim().toLowerCase(), deleted: true }) : fail("not_found", 404);
+}
+
+// --- project send API keys (H15) -----------------------------------------
+
+async function listApiKeysRoute(env: Env, url: URL, fallbackProjectId: string): Promise<Response> {
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
+  if (!project) return fail("unknown_project", 404);
+  const rows = await listProjectApiKeys(env, project.id);
+  return json({ ok: true, rows });
+}
+
+async function getApiKeyRoute(
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  keyId: string,
+): Promise<Response> {
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
+  if (!project) return fail("unknown_project", 404);
+  const apiKey = await getProjectApiKey(env, project.id, keyId);
+  return apiKey ? json({ ok: true, api_key: apiKey }) : fail("not_found", 404);
+}
+
+async function createApiKeyRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
+  if (!project) return fail("unknown_project", 404);
+
+  const res = await createProjectApiKey(env, project.id, {
+    label: body.label,
+    categories: body.categories,
+  });
+  if (!res.ok) {
+    return fail(res.problems[0]?.code ?? "validation_failed", 400, { problems: res.problems });
+  }
+  return json({ ok: true, api_key: res.apiKey, key: res.key }, 201);
+}
+
+async function updateApiKeyRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  keyId: string,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
+  if (!project) return fail("unknown_project", 404);
+
+  const res = await updateProjectApiKey(env, project.id, keyId, {
+    ...(body.label !== undefined ? { label: body.label } : {}),
+    ...(body.categories !== undefined ? { categories: body.categories } : {}),
+  });
+  if (!res.ok) {
+    const status = res.notFound ? 404 : res.revoked ? 409 : 400;
+    return fail(res.problems[0]?.code ?? "validation_failed", status, { problems: res.problems });
+  }
+  return json({ ok: true, api_key: res.apiKey });
+}
+
+async function revokeApiKeyRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  keyId: string,
+): Promise<Response> {
+  const body = (await readJson(request)) ?? {};
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
+  if (!project) return fail("unknown_project", 404);
+
+  const res = await revokeProjectApiKey(env, project.id, keyId);
+  if (!res.ok) return fail("not_found", 404);
+  return json({ ok: true, api_key: res.apiKey });
+}
+
+async function deleteApiKeyRoute(
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  keyId: string,
+): Promise<Response> {
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
+  if (!project) return fail("unknown_project", 404);
+  const deleted = await deleteProjectApiKey(env, project.id, keyId);
+  return deleted ? ok({ id: keyId, deleted: true }) : fail("not_found", 404);
 }

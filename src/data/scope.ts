@@ -14,6 +14,7 @@ import type {
   LayoutRow,
   OutboxRow,
   PageTextRow,
+  ProjectApiKeyRow,
   ProjectAttackStateRow,
   PublicRequestLogRow,
   SenderRow,
@@ -1613,6 +1614,128 @@ export function scope(env: Env, projectId: string) {
         "DELETE FROM templates WHERE project_id = ? AND category_id = ?",
         projectId,
         categoryId,
+      );
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    // --- Project Send API Keys (design/12-send-api.md, H15) ---------------
+
+    listApiKeys(): Promise<ProjectApiKeyRow[]> {
+      return all<ProjectApiKeyRow>(
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+         FROM project_api_keys
+         WHERE project_id = ?
+         ORDER BY created_at DESC, id ASC`,
+        projectId,
+      );
+    },
+
+    getApiKey(id: string): Promise<ProjectApiKeyRow | null> {
+      return one<ProjectApiKeyRow>(
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+         FROM project_api_keys
+         WHERE project_id = ? AND id = ?`,
+        projectId,
+        id,
+      );
+    },
+
+    findApiKeyByHash(keyHash: string): Promise<ProjectApiKeyRow | null> {
+      return one<ProjectApiKeyRow>(
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+         FROM project_api_keys
+         WHERE project_id = ? AND key_hash = ?`,
+        projectId,
+        keyHash,
+      );
+    },
+
+    async createApiKey(input: {
+      id: string;
+      label: string;
+      keyPrefix: string;
+      keyHash: string;
+      categories: string[];
+      at?: string;
+    }): Promise<void> {
+      await run(
+        `INSERT INTO project_api_keys
+           (project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        projectId,
+        input.id,
+        input.label,
+        input.keyPrefix,
+        input.keyHash,
+        JSON.stringify(input.categories),
+        input.at ?? now(),
+      );
+    },
+
+    async updateApiKey(
+      id: string,
+      patch: { label?: string; categories?: string[] },
+    ): Promise<ProjectApiKeyRow | null> {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+      if (patch.label !== undefined) {
+        sets.push("label = ?");
+        args.push(patch.label);
+      }
+      if (patch.categories !== undefined) {
+        sets.push("categories = ?");
+        args.push(JSON.stringify(patch.categories));
+      }
+      if (!sets.length) {
+        return one<ProjectApiKeyRow>(
+          `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+           FROM project_api_keys
+           WHERE project_id = ? AND id = ?`,
+          projectId,
+          id,
+        );
+      }
+      args.push(projectId, id);
+      await run(`UPDATE project_api_keys SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+      return one<ProjectApiKeyRow>(
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+         FROM project_api_keys
+         WHERE project_id = ? AND id = ?`,
+        projectId,
+        id,
+      );
+    },
+
+    async touchApiKeyLastUsed(id: string, at = now()): Promise<void> {
+      await run(
+        "UPDATE project_api_keys SET last_used_at = ? WHERE project_id = ? AND id = ?",
+        at,
+        projectId,
+        id,
+      );
+    },
+
+    async revokeApiKey(id: string, at = now()): Promise<ProjectApiKeyRow | null> {
+      await run(
+        "UPDATE project_api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE project_id = ? AND id = ?",
+        at,
+        projectId,
+        id,
+      );
+      return one<ProjectApiKeyRow>(
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+         FROM project_api_keys
+         WHERE project_id = ? AND id = ?`,
+        projectId,
+        id,
+      );
+    },
+
+    async deleteApiKey(id: string): Promise<boolean> {
+      const res = await run(
+        "DELETE FROM project_api_keys WHERE project_id = ? AND id = ?",
+        projectId,
+        id,
       );
       return (res.meta.changes ?? 0) > 0;
     },
