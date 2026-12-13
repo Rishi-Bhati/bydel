@@ -165,7 +165,7 @@ const STYLES = `
 }
 .input:hover { border-color: var(--_ink2); }
 .input[aria-invalid="true"] { border-color: var(--_fail); }
-.input:focus-visible, .btn:focus-visible, a:focus-visible, input:focus-visible {
+.input:focus-visible, .btn:focus-visible, a:focus-visible, input:focus-visible, .alert:focus-visible {
   outline: 2px solid var(--_accent);
   outline-offset: 2px;
 }
@@ -198,7 +198,7 @@ const STYLES = `
   color: var(--_fail);
   font-size: 13.5px;
 }
-.alert:empty { display: none; }
+.alert:empty { margin: 0; padding: 0; border: 0; background: transparent; }
 .alert a, .status a { color: inherit; font-weight: 600; text-decoration: underline; }
 .status {
   padding: 4px 0;
@@ -247,6 +247,7 @@ const STYLES = `
 const mounted = new WeakSet<Element>();
 const configCache = new Map<string, Promise<EmbedConfig>>();
 let turnstilePromise: Promise<void> | null = null;
+let statusSeq = 0;
 
 function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
@@ -270,14 +271,20 @@ const SCRIPT_PROJECT_URL = detectScriptProjectUrl();
 
 function projectUrlFor(el: Element): string {
   const attr = el.getAttribute("data-project-url") || el.getAttribute("data-bydel-url");
-  if (attr) return trimSlash(attr.trim());
+  if (attr) {
+    const safe = safeHttpUrl(attr.trim());
+    if (safe) return trimSlash(safe);
+  }
   if (el.tagName === "FORM") {
     const action = el.getAttribute("action");
     if (action) {
       try {
         const abs = new URL(action, location.href).toString();
         const m = /^(.*?)\/v1\/subscribe\/?$/.exec(abs);
-        if (m?.[1]) return trimSlash(m[1]);
+        if (m?.[1]) {
+          const safe = safeHttpUrl(m[1]);
+          if (safe) return trimSlash(safe);
+        }
       } catch {
         // ignore invalid action
       }
@@ -761,6 +768,7 @@ function ensureStatusEl(form: HTMLFormElement): HTMLElement {
     status = el("div", { "data-bydel-status": "", tabindex: "-1" });
     form.appendChild(status);
   }
+  if (!status.id) status.id = `bydel-status-${++statusSeq}`;
   if (!status.hasAttribute("tabindex")) status.setAttribute("tabindex", "-1");
   return status;
 }
@@ -777,6 +785,7 @@ function bindOwnForm(form: HTMLFormElement): void {
     : baseUrl
       ? `${baseUrl}/v1/subscribe`
       : "";
+  if (subscribeUrl) form.noValidate = true;
 
   const urlParam = new URLSearchParams(location.search).get("bydel");
   if (urlParam) {
@@ -796,7 +805,12 @@ function bindOwnForm(form: HTMLFormElement): void {
 
     const status = ensureStatusEl(form);
     const emailInput = form.querySelector<HTMLInputElement>('input[name="email"]');
-    if (emailInput) emailInput.removeAttribute("aria-invalid");
+    if (emailInput) {
+      emailInput.removeAttribute("aria-invalid");
+      if (emailInput.getAttribute("aria-describedby") === status.id) {
+        emailInput.removeAttribute("aria-describedby");
+      }
+    }
 
     const fd = new FormData(form);
     const email = String(fd.get("email") || "").trim();
@@ -807,6 +821,9 @@ function bindOwnForm(form: HTMLFormElement): void {
       showMessage(status, errorText("invalid_email"));
       if (emailInput) {
         emailInput.setAttribute("aria-invalid", "true");
+        if (!emailInput.hasAttribute("aria-describedby")) {
+          emailInput.setAttribute("aria-describedby", status.id);
+        }
         emailInput.focus();
       } else {
         status.focus();
@@ -855,6 +872,9 @@ function bindOwnForm(form: HTMLFormElement): void {
         showMessage(status, errorText(res.error, res.retry_after), res.challenge_url, res.error !== "invalid_email");
         if (res.error === "invalid_email" && emailInput) {
           emailInput.setAttribute("aria-invalid", "true");
+          if (!emailInput.hasAttribute("aria-describedby")) {
+            emailInput.setAttribute("aria-describedby", status.id);
+          }
           emailInput.focus();
         }
       }
