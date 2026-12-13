@@ -32,7 +32,9 @@ import {
   unsubscribedPage,
   type PageContext,
 } from "../pages";
-import { checkPublicRateLimit } from "../ratelimit";
+import { checkPublicRateLimit, checkSubscribeRateLimit, DEFAULT_RATE_LIMIT_TIERS } from "../ratelimit";
+import { getProjectAttackModeStatus, recordSignupAndEvaluateAttackMode } from "../attack-mode";
+import { isBlockedDisposableEmail } from "../disposable";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import {
@@ -468,21 +470,33 @@ async function getConfigV1(
   resolved: ResolvedProject,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  const rl = await checkPublicRateLimit(env, request, db.projectId, "config", 120, 600);
+  const rl = await checkPublicRateLimit(
+    env,
+    request,
+    db.projectId,
+    "config",
+    DEFAULT_RATE_LIMIT_TIERS.config.perIpProject,
+    DEFAULT_RATE_LIMIT_TIERS.windowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit,
+    DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.config.perProjectOverall,
+  );
   if (!rl.allowed) {
     await db.recordPublicRequest({ endpoint: "config", result: "rate_limited" });
     return rateLimitedResponse(rl.retryAfter, corsHeaders);
   }
 
-  const [categories, pageTextRows, instanceDefaults, signupOpen] = await Promise.all([
+  const [categories, pageTextRows, instanceDefaults, signupOpen, attackStatus] = await Promise.all([
     db.listCategories(),
     db.listPageTexts(),
     getInstanceDefaults(env),
     isSignupOpen(env, resolved),
+    getProjectAttackModeStatus(env, db.projectId, resolved.config),
   ]);
 
   const texts = resolvePageTexts(pageTextRows, resolved.config.brand.wordmark);
   const instConfirm = instanceDefaults.confirmation;
+  const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
   const payload = {
     ok: true,
     api_version: 1,
@@ -508,9 +522,10 @@ async function getConfigV1(
       hosted_page: resolveConfirmationForSource(resolved.config, instConfirm, "hosted_page"),
     },
     turnstile: {
-      mode: resolved.config.turnstile?.mode ?? "off",
+      mode: effectiveTurnstileMode,
       site_key: resolved.config.turnstile?.site_key ?? null,
     },
+    attack_mode: attackStatus.active,
     texts: texts.prompt,
     hosted_subscribe_url: `${url.origin}${resolved.basePath}/subscribe`,
   };
@@ -707,6 +722,7 @@ async function subscribeV1(
   db: ProjectScope,
   resolved: ResolvedProject,
   corsHeaders: Record<string, string>,
+  rateLimitErrorCode: "rate_limited" | "too_many_requests" = "rate_limited",
 ): Promise<Response> {
   const parsed = await parsePublicBody(request);
   const noJsForm = parsed ? isNoJsFormRequest(request, parsed.isForm) : false;
@@ -742,8 +758,11 @@ async function subscribeV1(
 
     const messageMap: Record<string, string> = {
       invalid_email: "Please enter a valid email address.",
+      disposable_email: "Please use a permanent email address rather than a disposable one.",
       signup_closed: "New subscriptions are currently closed.",
       rate_limited: "Too many requests. Please try again in a few minutes.",
+      too_many_requests: "Too many requests. Please try again in a few minutes.",
+      challenge_required: "Please complete the verification check to finish subscribing.",
       invalid_channel: "That channel is not available for this project.",
       invalid_topics: "One or more selected topics are not available.",
     };
@@ -774,10 +793,14 @@ async function subscribeV1(
     return json({ ok: false, error: code, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
-  const rl = await checkPublicRateLimit(env, request, db.projectId, "subscribe", 10, 600);
+  const turnstileToken = str(parsed?.body?.turnstile_token, 2048);
+  const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
+    hasTurnstileToken: Boolean(turnstileToken),
+    config: resolved.config,
+  });
   if (!rl.allowed) {
     return failSubscribe(
-      "rate_limited",
+      rateLimitErrorCode,
       429,
       { retry_after: rl.retryAfter },
       { "retry-after": String(rl.retryAfter) },
@@ -854,7 +877,13 @@ async function subscribeV1(
 
   const name = normalizeName(body.name);
   const instanceDefaults = await getInstanceDefaults(env);
-  const confirmRequired = resolveConfirmationForSource(
+
+  // Disposable-domain check (17.3, S3)
+  if (await isBlockedDisposableEmail(env, email, resolved.config, instanceDefaults)) {
+    return failSubscribe("disposable_email", 400, {}, {}, platform, version);
+  }
+
+  const baseConfirmRequired = resolveConfirmationForSource(
     resolved.config,
     instanceDefaults.confirmation,
     consentSource,
@@ -862,15 +891,20 @@ async function subscribeV1(
 
   // Honeypot: fake success without DB write or mail
   if (typeof body.hp === "string" && body.hp.trim().length > 0) {
-    const fakeNext: "check_email" | "done" = confirmRequired ? "check_email" : "done";
+    const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: fakeNext });
     if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
     return json({ ok: true, next: fakeNext }, 200, corsHeaders);
   }
 
-  // Turnstile enforcement when project mode is "always" and no token supplied
-  const turnstileToken = str(body.turnstile_token, 2048);
-  if (resolved.config.turnstile?.mode === "always" && !turnstileToken) {
+  // Automatic & manual attack mode (17.3, 17.4, S3)
+  const attackStatus = await recordSignupAndEvaluateAttackMode(env, db.projectId, resolved.config);
+  const confirmRequired =
+    baseConfirmRequired || (attackStatus.active && resolved.config.confirmation.attack_fallback);
+
+  // Turnstile enforcement when project mode is "always" or attack mode is active, and no token supplied
+  const turnstileRequired = resolved.config.turnstile?.mode === "always" || attackStatus.active;
+  if (turnstileRequired && !turnstileToken) {
     const params = new URLSearchParams({ email, from: consentSource });
     if (installId) params.set("install_id", installId);
     if (typeof body.channel === "string" && body.channel.trim()) params.set("channel", channel);
@@ -1054,7 +1088,17 @@ async function recordEventV1(
   resolved: ResolvedProject,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  const rl = await checkPublicRateLimit(env, request, db.projectId, "events", 120, 600);
+  const rl = await checkPublicRateLimit(
+    env,
+    request,
+    db.projectId,
+    "events",
+    DEFAULT_RATE_LIMIT_TIERS.events.perIpProject,
+    DEFAULT_RATE_LIMIT_TIERS.windowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit,
+    DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.events.perProjectOverall,
+  );
   if (!rl.allowed) {
     await db.recordPublicRequest({ endpoint: "events", result: "rate_limited" });
     return rateLimitedResponse(rl.retryAfter, corsHeaders);
@@ -1115,7 +1159,17 @@ async function statusV1(
   resolved: ResolvedProject,
   corsHeaders: Record<string, string>,
 ): Promise<Response> {
-  const rl = await checkPublicRateLimit(env, request, db.projectId, "status", 120, 600);
+  const rl = await checkPublicRateLimit(
+    env,
+    request,
+    db.projectId,
+    "status",
+    DEFAULT_RATE_LIMIT_TIERS.status.perIpProject,
+    DEFAULT_RATE_LIMIT_TIERS.windowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit,
+    DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.status.perProjectOverall,
+  );
   if (!rl.allowed) {
     await db.recordPublicRequest({ endpoint: "status", result: "rate_limited" });
     return rateLimitedResponse(rl.retryAfter, corsHeaders);
@@ -1190,9 +1244,7 @@ async function subscribeLegacy(
   db: ProjectScope,
   resolved: ResolvedProject,
 ): Promise<Response> {
-  const rl = await checkPublicRateLimit(env, request, db.projectId, "subscribe", 10, 600);
-  if (!rl.allowed) return rateLimitedResponse(rl.retryAfter, {}, "too_many_requests");
-  return subscribeV1(request, env, url, db, resolved, {});
+  return subscribeV1(request, env, url, db, resolved, {}, "too_many_requests");
 }
 
 async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): Promise<Response> {

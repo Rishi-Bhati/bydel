@@ -13,8 +13,10 @@ import type {
   ConsentMethod,
   OutboxRow,
   PageTextRow,
+  ProjectAttackStateRow,
   PublicRequestLogRow,
   SenderRow,
+  SignupRateWindowRow,
   SubscriberRow,
   SubscriberStatus,
 } from "./types";
@@ -658,6 +660,89 @@ export function scope(env: Env, projectId: string) {
          LIMIT ?`,
         projectId,
         limit,
+      );
+    },
+
+    // --- Attack mode state & signup rate windows (17.3, S3) ---------------
+
+    getAttackState(): Promise<ProjectAttackStateRow | null> {
+      return one<ProjectAttackStateRow>(
+        `SELECT project_id, manual_enabled, auto_active, auto_triggered_at, auto_reason,
+                baseline_per_window, last_window_count, quiet_windows, updated_at
+         FROM project_attack_state
+         WHERE project_id = ?`,
+        projectId,
+      );
+    },
+
+    async upsertAttackState(input: {
+      manualEnabled: boolean;
+      autoActive: boolean;
+      autoTriggeredAt: string | null;
+      autoReason: string | null;
+      baselinePerWindow: number;
+      lastWindowCount: number;
+      quietWindows: number;
+      updatedAt: string;
+    }): Promise<void> {
+      await run(
+        `INSERT INTO project_attack_state
+           (project_id, manual_enabled, auto_active, auto_triggered_at, auto_reason,
+            baseline_per_window, last_window_count, quiet_windows, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           manual_enabled = excluded.manual_enabled,
+           auto_active = excluded.auto_active,
+           auto_triggered_at = excluded.auto_triggered_at,
+           auto_reason = excluded.auto_reason,
+           baseline_per_window = excluded.baseline_per_window,
+           last_window_count = excluded.last_window_count,
+           quiet_windows = excluded.quiet_windows,
+           updated_at = excluded.updated_at`,
+        projectId,
+        input.manualEnabled ? 1 : 0,
+        input.autoActive ? 1 : 0,
+        input.autoTriggeredAt,
+        input.autoReason,
+        input.baselinePerWindow,
+        input.lastWindowCount,
+        input.quietWindows,
+        input.updatedAt,
+      );
+    },
+
+    async recordSignupRateHit(windowStart: number): Promise<number> {
+      await run(
+        `INSERT INTO signup_rate_windows (project_id, window_start, count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(project_id, window_start) DO UPDATE SET count = count + 1`,
+        projectId,
+        windowStart,
+      );
+      const row = await one<{ count: number }>(
+        "SELECT count FROM signup_rate_windows WHERE project_id = ? AND window_start = ?",
+        projectId,
+        windowStart,
+      );
+      return row?.count ?? 1;
+    },
+
+    listSignupRateWindows(sinceWindowStart: number): Promise<SignupRateWindowRow[]> {
+      return all<SignupRateWindowRow>(
+        `SELECT project_id, window_start, count
+         FROM signup_rate_windows
+         WHERE project_id = ? AND window_start >= ?
+         ORDER BY window_start ASC`,
+        projectId,
+        sinceWindowStart,
+      );
+    },
+
+    async cleanupSignupRateWindows(olderThanWindowStart: number): Promise<void> {
+      await run(
+        "DELETE FROM signup_rate_windows WHERE project_id = ? AND window_start < ?",
+        projectId,
+        olderThanWindowStart,
       );
     },
 

@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { now, uuid, siteOrigin } from "../env";
 import {
   DEFAULT_PROJECT_ID,
+  getProject,
   LIMITS,
   normalizeName,
   readLegacySettings,
@@ -12,6 +13,14 @@ import {
   type SubscriberFilterInput,
   type SubscriberStatus,
 } from "../data";
+import { getProjectAttackModeStatus, setManualAttackMode } from "../attack-mode";
+import {
+  deleteDisposableDomain,
+  getDisposableDomains,
+  resetDisposableDomains,
+  upsertCustomDisposableDomains,
+} from "../disposable";
+import { parseProjectConfig } from "../config";
 import { fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
@@ -146,6 +155,24 @@ export async function handleAdmin(
     }
   }
 
+  // --- security (S3: attack mode + disposable-domain list) --------------
+  if (rest === "/security/attack-mode") {
+    if (method === "GET") return getAttackModeRoute(env, url, db.projectId);
+    if (method === "PUT") return setAttackModeRoute(request, env, url, db.projectId);
+  }
+  if (rest === "/security/disposable-domains") {
+    if (method === "GET") return listDisposableDomainsRoute(env, url);
+    if (method === "POST") return addDisposableDomainsRoute(request, env);
+  }
+  if (rest === "/security/disposable-domains/reset" && method === "POST") {
+    const count = await resetDisposableDomains(env);
+    return ok({ reset: true, total: count });
+  }
+  const disposableMatch = /^\/security\/disposable-domains\/([^/]+)$/.exec(rest);
+  if (disposableMatch && method === "DELETE") {
+    return deleteDisposableDomainRoute(env, decodeURIComponent(disposableMatch[1]!));
+  }
+
   return fail("not_found", 404);
 }
 
@@ -222,6 +249,12 @@ async function overview(env: Env, db: ProjectScope, url: URL): Promise<Response>
   const sent = await sentToday(env);
   const config = await mailConfig(env);
   const limit = config.dailySendLimit;
+  const projectRow = await getProject(env, db.projectId);
+  const attackMode = await getProjectAttackModeStatus(
+    env,
+    db.projectId,
+    projectRow ? parseProjectConfig(projectRow.config) : undefined,
+  );
 
   const map = new Map(stats.series.map((r) => [r.day, r.n]));
   const outSeries: { day: string; n: number }[] = [];
@@ -258,6 +291,7 @@ async function overview(env: Env, db: ProjectScope, url: URL): Promise<Response>
     byBuild: stats.byBuild,
     recent: stats.recentCampaigns,
     sending: { sentToday: sent, dailyLimit: limit },
+    attackMode,
   });
 }
 
@@ -696,4 +730,72 @@ async function updateConnectionRoute(request: Request, env: Env, id: string): Pr
     });
   }
   return json({ ok: true, connection: res.connection });
+}
+
+// --- security (S3: attack mode + disposable-domain list) -----------------
+
+async function resolveAdminTargetProject(env: Env, url: URL, fallbackProjectId: string, bodyProjectId?: unknown) {
+  const raw =
+    (typeof bodyProjectId === "string" && bodyProjectId.trim()) ||
+    str(url.searchParams.get("project"), 64) ||
+    fallbackProjectId;
+  const project = await getProject(env, raw);
+  return project;
+}
+
+async function getAttackModeRoute(env: Env, url: URL, fallbackProjectId: string): Promise<Response> {
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
+  if (!project) return fail("unknown_project", 404);
+  const status = await getProjectAttackModeStatus(env, project.id, parseProjectConfig(project.config));
+  return json({ ok: true, attack_mode: status });
+}
+
+async function setAttackModeRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  if (typeof body.manual !== "boolean") return fail("invalid_manual_flag", 400);
+
+  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
+  if (!project) return fail("unknown_project", 404);
+
+  const status = await setManualAttackMode(env, project.id, body.manual, {
+    resetAuto: body.reset_auto === true,
+  });
+  return json({ ok: true, attack_mode: status });
+}
+
+async function listDisposableDomainsRoute(env: Env, url: URL): Promise<Response> {
+  const query = str(url.searchParams.get("query"), 120) || undefined;
+  const limit = Math.min(Math.max(int(url.searchParams.get("limit"), 200), 1), 1000);
+  const offset = Math.max(int(url.searchParams.get("offset"), 0), 0);
+  const result = await getDisposableDomains(env, { query, limit, offset });
+  return json({ ok: true, total: result.total, rows: result.rows });
+}
+
+async function addDisposableDomainsRoute(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("invalid_body");
+  const rawList: unknown[] = Array.isArray(body.domains)
+    ? body.domains
+    : typeof body.domain === "string"
+      ? [body.domain]
+      : [];
+  if (!rawList.length) return fail("domains_required", 400);
+  if (rawList.length > 500) return fail("too_many_domains", 400);
+
+  const result = await upsertCustomDisposableDomains(env, rawList);
+  if (!result.added.length) {
+    return fail("invalid_domains", 400, { invalid: result.invalid });
+  }
+  return json({ ok: true, added: result.added, invalid: result.invalid }, 201);
+}
+
+async function deleteDisposableDomainRoute(env: Env, rawDomain: string): Promise<Response> {
+  const removed = await deleteDisposableDomain(env, rawDomain);
+  return removed ? ok({ domain: rawDomain.trim().toLowerCase(), deleted: true }) : fail("not_found", 404);
 }

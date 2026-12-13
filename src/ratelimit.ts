@@ -1,14 +1,47 @@
 import type { Env } from "./env";
+import type { ProjectConfig } from "./config";
 import { cleanupRateLimits, recordRateLimitHit } from "./data";
 
 const enc = new TextEncoder();
 
+export type RateLimitTier = "global_ip" | "ip_project" | "project_overall";
+
 export interface RateLimitResult {
   allowed: boolean;
   retryAfter: number;
+  tier?: RateLimitTier;
 }
 
-async function bucketId(env: Env, ip: string, action: string, windowStart: number): Promise<string> {
+/**
+ * Default public API rate limit tiers (design/17-security.md 17.3, task S3):
+ * - Per IP and project (stricter for requests without a Turnstile token)
+ * - Per IP across the instance (`global:public`)
+ * - Per project overall across all IPs
+ */
+export const DEFAULT_RATE_LIMIT_TIERS = {
+  windowSeconds: 600,
+  globalPerIpLimit: 300,
+  globalWindowSeconds: 600,
+  subscribe: {
+    noTokenPerIpProject: 10,
+    withTokenPerIpProject: 30,
+    perProjectOverall: 300,
+  },
+  events: {
+    perIpProject: 120,
+    perProjectOverall: 2000,
+  },
+  status: {
+    perIpProject: 120,
+    perProjectOverall: 2000,
+  },
+  config: {
+    perIpProject: 120,
+    perProjectOverall: 2000,
+  },
+} as const;
+
+async function bucketId(env: Env, subject: string, action: string, windowStart: number): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     enc.encode(env.SESSION_SECRET),
@@ -16,12 +49,34 @@ async function bucketId(env: Env, ip: string, action: string, windowStart: numbe
     false,
     ["sign"],
   );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${ip}|${action}|${windowStart}`));
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${subject}|${action}|${windowStart}`));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function clientIp(request: Request): string {
   return request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for") ?? "0.0.0.0";
+}
+
+async function checkBucket(
+  env: Env,
+  subject: string,
+  action: string,
+  limit: number,
+  windowSeconds: number,
+  nowMs = Date.now(),
+): Promise<{ allowed: boolean; retryAfter: number }> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
+  const retryAfter = Math.max(1, windowStart + windowSeconds - nowSec);
+  const bucket = await bucketId(env, subject, action, windowStart);
+  const count = await recordRateLimitHit(env, bucket, windowStart);
+
+  // Opportunistic cleanup keeps the table tiny without a separate job.
+  if (Math.random() < 0.02) {
+    await cleanupRateLimits(env, windowStart - 86_400);
+  }
+
+  return { allowed: count <= limit, retryAfter };
 }
 
 /**
@@ -34,19 +89,9 @@ export async function checkRateLimit(
   action: string,
   limit: number,
   windowSeconds: number,
+  nowMs = Date.now(),
 ): Promise<RateLimitResult> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
-  const retryAfter = Math.max(1, windowStart + windowSeconds - nowSec);
-  const bucket = await bucketId(env, clientIp(request), action, windowStart);
-  const count = await recordRateLimitHit(env, bucket, windowStart);
-
-  // Opportunistic cleanup keeps the table tiny without a separate job.
-  if (Math.random() < 0.02) {
-    await cleanupRateLimits(env, windowStart - 86_400);
-  }
-
-  return { allowed: count <= limit, retryAfter };
+  return checkBucket(env, clientIp(request), action, limit, windowSeconds, nowMs);
 }
 
 /**
@@ -58,15 +103,18 @@ export async function allow(
   action: string,
   limit: number,
   windowSeconds: number,
+  nowMs = Date.now(),
 ): Promise<boolean> {
-  const res = await checkRateLimit(env, request, action, limit, windowSeconds);
+  const res = await checkRateLimit(env, request, action, limit, windowSeconds, nowMs);
   return res.allowed;
 }
 
 /**
- * Public API rate limiter (isolation rule 5.6):
- * Checks both the per-project endpoint bucket (`${projectId}:${endpoint}`) and a global per-IP
- * bucket (`global:public`) so one abusive IP cannot bypass limits by spraying across projects.
+ * Public API rate limiter (isolation rule 5.6 + security 17.3):
+ * Checks:
+ * 1. Global per-IP bucket (`global:public`) across the instance
+ * 2. Per-IP + per-project endpoint bucket (`${projectId}:${endpoint}`)
+ * 3. Optional per-project overall bucket across all IPs (`${projectId}:${endpoint}:overall`)
  */
 export async function checkPublicRateLimit(
   env: Env,
@@ -75,11 +123,108 @@ export async function checkPublicRateLimit(
   endpoint: string,
   projectLimit: number,
   windowSeconds: number,
-  globalLimit = 300,
-  globalWindowSeconds = 600,
+  globalLimit: number = DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit,
+  globalWindowSeconds: number = DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds,
+  projectOverallLimit?: number,
+  nowMs = Date.now(),
 ): Promise<RateLimitResult> {
-  const globalCheck = await checkRateLimit(env, request, "global:public", globalLimit, globalWindowSeconds);
-  if (!globalCheck.allowed) return globalCheck;
+  const globalCheck = await checkBucket(
+    env,
+    clientIp(request),
+    "global:public",
+    globalLimit,
+    globalWindowSeconds,
+    nowMs,
+  );
+  if (!globalCheck.allowed) return { ...globalCheck, tier: "global_ip" };
 
-  return checkRateLimit(env, request, `${projectId}:${endpoint}`, projectLimit, windowSeconds);
+  const ipProjectCheck = await checkBucket(
+    env,
+    clientIp(request),
+    `${projectId}:${endpoint}`,
+    projectLimit,
+    windowSeconds,
+    nowMs,
+  );
+  if (!ipProjectCheck.allowed) return { ...ipProjectCheck, tier: "ip_project" };
+
+  if (projectOverallLimit !== undefined) {
+    const overallCheck = await checkBucket(
+      env,
+      "*",
+      `${projectId}:${endpoint}:overall`,
+      projectOverallLimit,
+      windowSeconds,
+      nowMs,
+    );
+    if (!overallCheck.allowed) return { ...overallCheck, tier: "project_overall" };
+  }
+
+  return { allowed: true, retryAfter: ipProjectCheck.retryAfter };
+}
+
+export interface SubscribeRateLimitOptions {
+  hasTurnstileToken: boolean;
+  config?: ProjectConfig;
+  globalLimit?: number;
+  globalWindowSeconds?: number;
+  nowMs?: number;
+}
+
+/**
+ * Tiered rate limiter for public `subscribe` (design/17-security.md 17.3, S3):
+ * 1. Per-IP across the instance (`global:public`)
+ * 2. Per-IP + per-project, stricter when no Turnstile token is present (apps/scripts vs verified web forms)
+ * 3. Per-project overall across all IPs (`${projectId}:subscribe:overall`)
+ */
+export async function checkSubscribeRateLimit(
+  env: Env,
+  request: Request,
+  projectId: string,
+  opts: SubscribeRateLimitOptions,
+): Promise<RateLimitResult> {
+  const rlCfg = opts.config?.rate_limits;
+  const windowSeconds = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
+  const ipProjectLimit = opts.hasTurnstileToken
+    ? (rlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject)
+    : (rlCfg?.subscribe_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.noTokenPerIpProject);
+  const projectOverallLimit =
+    rlCfg?.subscribe_per_project ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.perProjectOverall;
+  const globalLimit = opts.globalLimit ?? DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit;
+  const globalWindowSeconds = opts.globalWindowSeconds ?? DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds;
+  const nowMs = opts.nowMs ?? Date.now();
+
+  const ipAction = opts.hasTurnstileToken ? `${projectId}:subscribe:token` : `${projectId}:subscribe`;
+
+  const globalCheck = await checkBucket(
+    env,
+    clientIp(request),
+    "global:public",
+    globalLimit,
+    globalWindowSeconds,
+    nowMs,
+  );
+  if (!globalCheck.allowed) return { ...globalCheck, tier: "global_ip" };
+
+  const ipProjectCheck = await checkBucket(
+    env,
+    clientIp(request),
+    ipAction,
+    ipProjectLimit,
+    windowSeconds,
+    nowMs,
+  );
+  if (!ipProjectCheck.allowed) return { ...ipProjectCheck, tier: "ip_project" };
+
+  const overallCheck = await checkBucket(
+    env,
+    "*",
+    `${projectId}:subscribe:overall`,
+    projectOverallLimit,
+    windowSeconds,
+    nowMs,
+  );
+  if (!overallCheck.allowed) return { ...overallCheck, tier: "project_overall" };
+
+  return { allowed: true, retryAfter: ipProjectCheck.retryAfter };
 }
