@@ -31,13 +31,13 @@ dependencyResolutionManagement {
 }
 ```
 
-Then add the Android library dependency (or `:core` for non-Android JVM apps):
+Then add the Android library dependency (or `:core` for non-Android JVM apps), using a `kotlin-v<semver>` release tag:
 
 ```kotlin
 dependencies {
-    implementation("com.github.Rishi-Bhati.bydel:bydel-client-android:0.1.0")
+    implementation("com.github.Rishi-Bhati.bydel:bydel-client-android:kotlin-v0.1.0")
     // or pure JVM / Desktop Kotlin:
-    // implementation("com.github.Rishi-Bhati.bydel:bydel-client:0.1.0")
+    // implementation("com.github.Rishi-Bhati.bydel:bydel-client:kotlin-v0.1.0")
 }
 ```
 

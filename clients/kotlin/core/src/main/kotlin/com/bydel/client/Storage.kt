@@ -1,8 +1,6 @@
 package com.bydel.client
 
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * Persistence adapter for Bydel's single JSON state blob.
@@ -32,7 +30,10 @@ class MemoryStorage(initial: String? = null) : BydelStorage {
 
 /**
  * File-backed storage adapter that writes atomically via a temporary file in
- * the same directory and an atomic/replace move.
+ * the same directory and an atomic rename.
+ *
+ * Uses only `java.io.File` APIs so it remains compatible with Android API 21+
+ * as well as standard JVM runtimes.
  */
 class FileStorage(private val file: File) : BydelStorage {
     private val ioLock = Any()
@@ -51,19 +52,13 @@ class FileStorage(private val file: File) : BydelStorage {
             val tmp = File(parent, ".${file.name}.${System.nanoTime()}.tmp")
             try {
                 tmp.writeText(value, Charsets.UTF_8)
-                try {
-                    Files.move(
-                        tmp.toPath(),
-                        file.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: Exception) {
-                    Files.move(
-                        tmp.toPath(),
-                        file.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
+                if (!tmp.renameTo(file)) {
+                    if (file.exists()) {
+                        file.delete()
+                    }
+                    if (!tmp.renameTo(file)) {
+                        file.writeText(value, Charsets.UTF_8)
+                    }
                 }
             } finally {
                 if (tmp.exists()) {

@@ -168,8 +168,89 @@ class UnitTest {
             val parsed = JsonParser.parseObjectOrNull(reloaded)!!
             assertEquals("later", parsed.stringOrNull("state"))
             assertEquals("99999999-9999-4999-8999-999999999999", parsed.stringOrNull("install_id"))
+
+            // Overwrite existing file cleanly (verifies atomic rename/replace path)
+            client.prompt.never()
+            val reloaded2 = FileStorage(target).get()
+            assertNotNull(reloaded2)
+            assertEquals("never", JsonParser.parseObjectOrNull(reloaded2)!!.stringOrNull("state"))
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun v1InvalidInstallIdRegeneratesAndPersistsImmediately() {
+        val raw = """{"schema_version":1,"install_id":"bad","state":"not_asked","first_seen_at":"2026-06-01T00:00:00.000Z","queue":[]}"""
+        val storage = MemoryStorage(raw)
+        val generated = "22222222-2222-4222-8222-222222222222"
+        val client = Bydel(
+            BydelConfig(
+                projectUrl = "https://news.example.com",
+                platform = "android",
+                storage = storage,
+                clock = { 1_780_315_200_000L },
+                uuid = { generated },
+            ),
+        )
+        assertEquals(generated, client.installId())
+        val persisted = JsonParser.parseObjectOrNull(storage.snapshot())!!
+        assertEquals(generated, persisted.stringOrNull("install_id"))
+    }
+
+    @Test
+    fun preEpochTimestampsAndLeapYearsFormatAndParse() {
+        val samples = listOf(
+            "1969-12-31T00:00:00.000Z",
+            "1968-02-29T12:34:56.789Z",
+            "2000-02-29T23:59:59.999Z",
+            "2024-02-29T00:00:00.001Z",
+        )
+        for (sample in samples) {
+            val ms = Time.parseIso(sample)
+            assertNotNull(ms, "Expected valid timestamp for $sample")
+            assertEquals(sample, Time.formatIso(ms))
+        }
+        assertNull(Time.parseIso("1900-02-29T00:00:00.000Z"))
+    }
+
+    @Test
+    fun httpResponseHeaderLookupAndSubscribeOverload() {
+        val res = BydelHttpResponse(
+            status = 200,
+            headers = mapOf("ETag" to "\"v1\"", "Retry-After" to "60"),
+            bodyText = """{"ok":true,"next":"done"}""",
+        )
+        assertTrue(res.isSuccess)
+        assertEquals("\"v1\"", res.header("etag"))
+        assertEquals("60", res.header("RETRY-AFTER"))
+        assertNull(res.header("X-Missing"))
+
+        val fakeHttp = BydelHttpClient { req ->
+            if (req.url.endsWith("/v1/subscribe")) {
+                BydelHttpResponse(status = 200, bodyText = """{"ok":true,"next":"done"}""")
+            } else if (req.url.endsWith("/v1/config")) {
+                BydelHttpResponse(status = 200, headers = mapOf("ETag" to "\"abc\""), bodyText = """{"ok":true,"api_version":1,"project":{"id":"ex","name":"Ex","public_signup":true}}""")
+            } else {
+                BydelHttpResponse(status = 200, bodyText = """{"ok":true,"state":"subscribed","channel":"beta"}""")
+            }
+        }
+        val client = Bydel(
+            BydelConfig(
+                projectUrl = "https://news.example.com/",
+                platform = "android",
+                storage = MemoryStorage(),
+                http = fakeHttp,
+                clock = { 1_780_315_200_000L },
+            ),
+        )
+        val sub = client.prompt.subscribe(email = "user@example.com", name = "Test User", channel = "beta")
+        assertEquals(SubscribeResult.Success(SubscribeNext.DONE), sub)
+        assertEquals(PromptState.SUBSCRIBED, client.state())
+
+        val sync = client.syncForce()
+        assertTrue(sync.ok)
+        assertTrue(sync.synced)
+        assertEquals("ex", client.config()?.project?.id)
     }
 }

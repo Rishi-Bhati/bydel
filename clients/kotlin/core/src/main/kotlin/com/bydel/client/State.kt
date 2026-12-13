@@ -246,7 +246,8 @@ internal class PersistedState(
                 futureExtraFields = futureExtra,
             )
 
-            val shouldPersist = isLegacy || (isFuture && parsedState == null)
+            val regeneratedInstallId = rawInstallId == null || rawInstallId != installId
+            val shouldPersist = isLegacy || regeneratedInstallId || (isFuture && parsedState == null)
             return normalized to shouldPersist
         }
 

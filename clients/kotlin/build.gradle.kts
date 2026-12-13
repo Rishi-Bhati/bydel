@@ -3,7 +3,10 @@ plugins {
     id("com.android.library") version "9.4.1" apply false
 }
 
+val releaseGroup = (findProperty("group") as? String)?.takeIf { it.isNotBlank() } ?: "com.bydel.client"
+val releaseVersion = (findProperty("version") as? String)?.takeIf { it.isNotBlank() && it != "unspecified" } ?: "0.1.0"
+
 allprojects {
-    group = "com.bydel.client"
-    version = "0.1.0"
+    group = releaseGroup
+    version = releaseVersion
 }

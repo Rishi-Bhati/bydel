@@ -1,0 +1,4 @@
+jdk:
+  - openjdk21
+install:
+  - cd clients/kotlin && gradle :core:publishToMavenLocal :android:publishToMavenLocal -Pgroup="$GROUP" -Pversion="$VERSION"

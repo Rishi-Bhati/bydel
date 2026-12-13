@@ -13,8 +13,8 @@ internal object Time {
      * Format Unix epoch milliseconds as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
      */
     fun formatIso(epochMs: Long): String {
-        val days = Math.floorDiv(epochMs, MS_PER_DAY)
-        val remainder = Math.floorMod(epochMs, MS_PER_DAY)
+        val days = floorDiv(epochMs, MS_PER_DAY)
+        val remainder = floorMod(epochMs, MS_PER_DAY)
         val (year, month, day) = civilFromDays(days)
         val hour = remainder / 3_600_000L
         val minute = (remainder % 3_600_000L) / 60_000L
@@ -155,6 +155,16 @@ internal object Time {
         val adjustedYear = if (month <= 2L) year + 1L else year
         return Triple(adjustedYear, month, day)
     }
+
+    private fun floorDiv(a: Long, b: Long): Long {
+        var r = a / b
+        if ((a xor b) < 0L && r * b != a) {
+            r -= 1L
+        }
+        return r
+    }
+
+    private fun floorMod(a: Long, b: Long): Long = a - floorDiv(a, b) * b
 
     private fun StringBuilder.appendPad(value: Long, width: Int) {
         if (value < 0) {
