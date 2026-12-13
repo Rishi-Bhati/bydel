@@ -1,0 +1,21 @@
+[package]
+name = "bydel-client"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Bydel public API v1 client: in-app subscribe prompt state machine, offline queue, and privacy-preserving install id."
+license = "AGPL-3.0-only"
+readme = "README.md"
+keywords = ["bydel", "email", "newsletter", "subscription"]
+categories = ["api-bindings"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", optional = true }
+
+[features]
+default = []
+# Ready-made synchronous HTTP transport. The crate has no HTTP dependency unless
+# this feature (or the app's own `HttpClient` implementation) is used.
+ureq = ["dep:ureq"]

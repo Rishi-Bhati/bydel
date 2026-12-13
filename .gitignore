@@ -1,6 +1,7 @@
 node_modules/
 dist/
 clients/typescript/dist/
+target/
 *.log
 
 # Per-deployment files. Each operator generates their own; never commit them.
