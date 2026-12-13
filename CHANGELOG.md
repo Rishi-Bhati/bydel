@@ -41,6 +41,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   identical replies in every subscribe state, and automatic 7-day clean-up of unconfirmed signups.
 - Website embed script (`/{p}/embed/v1.js`, 6.4 KB gzipped): Shadow DOM drop-in signup form with theme/brand
   support and progressive enhancement for existing forms, with a no-JS POST fallback.
+- Bot protection (S2): Cloudflare Turnstile verified server-side with hostname matching and replay guard
+  (secret encrypted at rest, admin API), plus honeypot and submit-timing checks on signup.
 - Tiered public rate limits, automatic and manual attack mode (signups then require a verification challenge),
   and an opt-in editable disposable-domain blocklist.
 - Email configuration: 5-level lookup order with provenance, category types, presets and built-ins, escaped
