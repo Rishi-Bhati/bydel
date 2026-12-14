@@ -119,6 +119,7 @@ Returns the project's public configuration. MUST NEVER contain secrets, private 
     "mode": "always",
     "site_key": null
   },
+  "attack_mode": false,
   "texts": {
     "prompt_heading": "Stay up to date",
     "prompt_body": "Get release notes and occasional news.",
@@ -150,6 +151,7 @@ Returns the project's public configuration. MUST NEVER contain secrets, private 
   - `max_asks` (`integer >= 1`, default `2`): Total maximum prompt asks (`2` = initial ask + 1 re-ask after "Maybe later"; `1` = never re-ask).
 - `confirmation` (`object`): Resolved effective confirmation setting per public source (`app`, `website`, `hosted_page`), each `boolean` (`true` = double opt-in, `false` = single opt-in).
 - `turnstile` (`object`): `mode` (`"off" | "suspicious" | "always"`), `site_key` (`string | null`).
+- `attack_mode` (`boolean`): `true` when automatic or manual attack mode is active for the project. While active, `turnstile.mode` is forced to `"always"`, `confirmation` reflects `attack_fallback` if enabled, and app `POST {p}/v1/subscribe` calls without a Turnstile token receive `403 challenge_required`.
 - `texts` (`Record<string, string>`): Public page/prompt strings from `page_texts`.
 - `hosted_subscribe_url` (`string`): Canonical URL of the project's hosted signup page.
 
@@ -222,6 +224,7 @@ When a plain HTML `<form method="post" action="{p}/v1/subscribe">` posts `applic
 #### Error Responses
 - `400 invalid_body`
 - `400 invalid_email`
+- `400 disposable_email`
 - `400 invalid_channel`
 - `400 invalid_topics`
 - `400 invalid_install_id`
@@ -335,7 +338,8 @@ Queries the subscription status of a random `install_id` and updates the subscri
 | Error Code | HTTP Status | Retryable? | Meaning |
 |---|---|---|---|
 | `invalid_body` | 400 | No | Malformed JSON or non-object request body |
-| `invalid_email` | 400 | No | Missing, invalid, too-long, or blocked disposable email |
+| `invalid_email` | 400 | No | Missing, invalid, or too-long email address (or CR/LF) |
+| `disposable_email` | 400 | No | Email domain is on the project's blocked disposable-domain list |
 | `invalid_install_id` | 400 | No | Missing or malformed `install_id` |
 | `invalid_event` | 400 | No | Unknown event name |
 | `invalid_channel` | 400 | No | Channel ID not configured on project |

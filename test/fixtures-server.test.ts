@@ -8,6 +8,7 @@ import f05 from "../clients/fixtures/05-offline-queue-and-retry.json";
 import f06 from "../clients/fixtures/06-storage-migration.json";
 import f07 from "../clients/fixtures/07-privacy-and-clock.json";
 import { DEFAULT_PROJECT_CONFIG, type ProjectConfig } from "../src/config";
+import { setManualAttackMode } from "../src/attack-mode";
 import { addProjectHost, createProject, scope } from "../src/data";
 import { setupTestDb } from "./helpers";
 
@@ -98,13 +99,13 @@ async function seedFixtureProject(
   });
 }
 
-describe("clients/fixtures server contract conformance (all 50 fixtures)", () => {
+describe("clients/fixtures server contract conformance (all 52 fixtures)", () => {
   beforeEach(async () => {
     await setupTestDb();
   });
 
-  it("accounts for all 50 fixtures across the 7 suites", () => {
-    expect(ALL_CASES).toHaveLength(50);
+  it("accounts for all 52 fixtures across the 7 suites", () => {
+    expect(ALL_CASES).toHaveLength(52);
     const withServer = ALL_CASES.filter((c) => c.server.length > 0);
     expect(withServer.length).toBeGreaterThan(20);
   });
@@ -143,6 +144,13 @@ describe("clients/fixtures server contract conformance (all 50 fixtures)", () =>
         } else {
           const configOverrides: Partial<ProjectConfig> = {};
           if (expectedError === "signup_closed") configOverrides.public_signup = false;
+          if (expectedError === "disposable_email") {
+            configOverrides.security = {
+              block_disposable_domains: true,
+              disposable_allow: [],
+              disposable_block: ["disposable.example.com"],
+            };
+          }
           if (expectedError === "challenge_required") {
             configOverrides.channels = [];
             configOverrides.turnstile = { mode: "always", site_key: null };
@@ -170,6 +178,9 @@ describe("clients/fixtures server contract conformance (all 50 fixtures)", () =>
             };
           }
           await seedFixtureProject(slug, customHost, configOverrides, "active");
+          if (spec.method === "GET" && spec.path.endsWith("/v1/config") && spec.body?.attack_mode === true) {
+            await setManualAttackMode(env, slug, true);
+          }
         }
 
         const fullUrl = `${base.origin}${spec.path}`;
@@ -197,6 +208,12 @@ describe("clients/fixtures server contract conformance (all 50 fixtures)", () =>
             expect(body.api_version, fc.id).toBe(1);
             expect(body.prompt_policy, fc.id).toBeDefined();
             expect(body.hosted_subscribe_url, fc.id).toBe(`${base.origin}${pathMatch ? `/p/${slug}` : ""}/subscribe`);
+            if (typeof spec.body?.attack_mode === "boolean") {
+              expect(body.attack_mode, fc.id).toBe(spec.body.attack_mode);
+            }
+            if (spec.body?.attack_mode === true) {
+              expect((body.turnstile as { mode?: string } | undefined)?.mode, fc.id).toBe("always");
+            }
           }
           continue;
         }
@@ -217,6 +234,7 @@ describe("clients/fixtures server contract conformance (all 50 fixtures)", () =>
             platform: fc.client.platform ?? "linux",
           };
           if (expectedError === "invalid_email") payload = { email: "not-an-email" };
+          else if (expectedError === "disposable_email") payload = { email: "throwaway@disposable.example.com" };
           else if (expectedError === "invalid_channel") payload = { email: "user@example.com", channel: "nope" };
           else if (expectedError === "invalid_topics") payload = { email: "user@example.com", topics: ["nonexistent"] };
           else if (expectedError === "rate_limited") {
