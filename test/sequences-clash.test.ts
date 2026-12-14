@@ -165,7 +165,7 @@ describe("Sequences clash suite: two projects, same email, same ids", () => {
       );
       expect(delEnrA.status).toBe(404);
 
-      // Test-run in A writes only to A's outbox
+      // Test-run in A writes only to A's outbox, and /outbox/:id isolates seq-test-* items
       await scopeA.clearOutbox();
       await scopeB.clearOutbox();
       const trA = await adminFetch(
@@ -173,7 +173,28 @@ describe("Sequences clash suite: two projects, same email, same ids", () => {
         jsonPost({ to: fixture.sharedEmail }),
       );
       expect(trA.status).toBe(200);
+      const trAJson = (await trA.json()) as { outbox_ids: string[] };
       expect((await scopeA.listOutbox(10)).length).toBe(1);
       expect((await scopeB.listOutbox(10)).length).toBe(0);
+      expect((await adminFetch(`/api/admin/projects/${fixture.projectA}/outbox/${trAJson.outbox_ids[0]}`)).status).toBe(200);
+      expect((await adminFetch(`/api/admin/projects/${fixture.projectB}/outbox/${trAJson.outbox_ids[0]}`)).status).toBe(404);
+
+      // Step preview isolates categories per project (cannot preview Project B's category from Project A)
+      const prevBad = await adminFetch(
+        `/api/admin/projects/${fixture.projectA}/sequences/preview`,
+        jsonPost({ category_id: "only-in-b", subject: "Nope", body_md: "Nope" }),
+      );
+      expect(prevBad.status).toBe(404);
+      const prevGood = await adminFetch(
+        `/api/admin/projects/${fixture.projectA}/sequences/preview`,
+        jsonPost({ category_id: fixture.sharedCategoryId, subject: "Alpha Preview", body_md: "Body" }),
+      );
+      expect(prevGood.status).toBe(200);
+
+      // Enrollment query filter isolates same email between projects
+      const enrQueryA = await adminFetch(
+        `/api/admin/projects/${fixture.projectA}/sequences/clash-seq/enrollments?query=${encodeURIComponent(fixture.sharedEmail)}`,
+      );
+      expect(((await enrQueryA.json()) as { total: number }).total).toBe(1);
   });
 });

@@ -222,3 +222,44 @@ export async function resolveEmailConfig(
     layout: { value: layoutValue, source: layoutSource },
   };
 }
+
+/** Serialize resolved email config with provenance for admin API preview responses. */
+export function summarizeResolvedConfig(resolved: ResolvedEmailConfig) {
+  return {
+    category_id: resolved.categoryId,
+    category_type: resolved.categoryType,
+    priority: resolved.categoryPriority,
+    sender: {
+      value: resolved.sender.value
+        ? {
+            id: resolved.sender.value.id,
+            label: resolved.sender.value.label,
+            from_name: resolved.sender.value.from_name,
+            from_address: resolved.sender.value.from_address,
+            check_status: resolved.sender.value.check_status,
+          }
+        : null,
+      source: resolved.sender.source,
+    },
+    reply_to: {
+      value: resolved.replyTo.value,
+      effective_value: resolved.replyTo.effectiveValue,
+      source: resolved.replyTo.source,
+      dropped_by_capability: resolved.replyTo.droppedByCapability,
+    },
+    connection: {
+      value: {
+        id: resolved.connection.value.id,
+        adapter: resolved.connection.value.adapter,
+        label: resolved.connection.value.label,
+        capabilities: resolved.adapter.capabilities,
+      },
+      source: resolved.connection.source,
+    },
+    route: resolved.route,
+    layout: {
+      value: { id: resolved.layout.value.id, name: resolved.layout.value.name },
+      source: resolved.layout.source,
+    },
+  };
+}

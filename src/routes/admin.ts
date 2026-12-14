@@ -363,7 +363,7 @@ export async function handleAdmin(
     await db.clearOutbox();
     return ok({ cleared: true });
   }
-  const mailMatch = /^\/outbox\/([a-f0-9-]{36})$/.exec(rest);
+  const mailMatch = /^\/outbox\/([a-zA-Z0-9_-]{1,64})$/.exec(rest);
   if (mailMatch && method === "GET") return readOutboxMail(db, mailMatch[1]!);
 
   // --- settings ---------------------------------------------------------

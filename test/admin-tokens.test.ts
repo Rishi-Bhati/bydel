@@ -290,6 +290,7 @@ describe("22.1 Scoped Admin API tokens", () => {
       { name: "POST /projects/A/campaigns/:id/cancel", method: "POST", path: `/api/admin/projects/${pA}/campaigns/${cId}/cancel`, minScope: "admin", allowProjA: true },
       { name: "DELETE /projects/A/campaigns/:id", method: "DELETE", path: `/api/admin/projects/${pA}/campaigns/${cId}`, minScope: "admin", allowProjA: true },
       { name: "GET /projects/A/sequences", method: "GET", path: `/api/admin/projects/${pA}/sequences`, minScope: "read", allowProjA: true },
+      { name: "POST /projects/A/sequences/preview", method: "POST", path: `/api/admin/projects/${pA}/sequences/preview`, body: { category_id: fx.sharedCategoryId, subject: "Preview" }, minScope: "draft", allowProjA: true },
       { name: "POST /projects/A/sequences (draft)", method: "POST", path: `/api/admin/projects/${pA}/sequences`, body: { name: "Welcome", trigger: "signup", status: "draft", steps: [] }, minScope: "draft", allowProjA: true },
       { name: "POST /projects/A/sequences (active)", method: "POST", path: `/api/admin/projects/${pA}/sequences`, body: { name: "ActiveSeq", trigger: "signup", status: "active", steps: [] }, minScope: "admin", allowProjA: true },
       { name: "POST /projects/A/sequences/:id/activate", method: "POST", path: `/api/admin/projects/${pA}/sequences/nonexistent/activate`, minScope: "admin", allowProjA: true },
