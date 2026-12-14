@@ -336,4 +336,187 @@ describe("Security audit 2b regressions", () => {
     });
     expect(immRes.ok).toBe(false);
   });
+
+  it("Finding 12: SendGrid and Postmark events without event_id get deterministic fallback IDs and SendGrid rejects >60s future timestamps", async () => {
+    await createClashContext();
+
+    // 1. Postmark Delivery without ID: second identical webhook must be deduped (duplicates: 1)
+    const pmConn = await createValidatedConnection(env, {
+      id: "conn-f12-postmark",
+      label: "Postmark Finding 12",
+      adapter: "postmark",
+      settings: { message_stream: "outbound" },
+      secrets: {
+        server_token: "pm-server-token-1234",
+        webhook_username: "pmuser",
+        webhook_password: "pmpassword1234",
+      },
+      dailyCap: 100,
+    });
+    expect(pmConn.ok).toBe(true);
+    if (!pmConn.ok) throw new Error(pmConn.error);
+
+    const pmAuth = `Basic ${btoa("pmuser:pmpassword1234")}`;
+    const pmBody = JSON.stringify({
+      RecordType: "Delivery",
+      MessageID: "pm-msg-f12",
+      Recipient: "pm-user@example.com",
+      DeliveredAt: "2026-12-14T12:00:00Z",
+      Details: "250 OK",
+    });
+
+    const pmFirst = await handleConnectionWebhook(
+      env,
+      pmConn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f12-postmark", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: pmAuth },
+        body: pmBody,
+      }),
+    );
+    expect(pmFirst.ok).toBe(true);
+    expect(pmFirst.processed).toBe(1);
+    expect(pmFirst.duplicates).toBe(0);
+
+    const pmReplay = await handleConnectionWebhook(
+      env,
+      pmConn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f12-postmark", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: pmAuth },
+        body: pmBody,
+      }),
+    );
+    expect(pmReplay.ok).toBe(true);
+    expect(pmReplay.processed).toBe(0);
+    expect(pmReplay.duplicates).toBe(1);
+
+    // 2. SendGrid ECDSA P-256 webhook: dedupe event missing sg_event_id and reject >60s future timestamp
+    const keyPair = (await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", keyPair.publicKey));
+    let spkiBin = "";
+    for (const b of spki) spkiBin += String.fromCharCode(b);
+    const publicKeyB64 = btoa(spkiBin);
+
+    function rawToDer(raw: Uint8Array): Uint8Array {
+      const encodeInt = (bytes: Uint8Array): Uint8Array => {
+        let i = 0;
+        while (i < bytes.length - 1 && bytes[i] === 0) i += 1;
+        const trimmed = bytes.slice(i);
+        const needsPad = (trimmed[0]! & 0x80) !== 0;
+        const out = new Uint8Array(2 + trimmed.length + (needsPad ? 1 : 0));
+        out[0] = 0x02;
+        out[1] = trimmed.length + (needsPad ? 1 : 0);
+        if (needsPad) {
+          out[2] = 0x00;
+          out.set(trimmed, 3);
+        } else {
+          out.set(trimmed, 2);
+        }
+        return out;
+      };
+      const r = encodeInt(raw.slice(0, 32));
+      const s = encodeInt(raw.slice(32, 64));
+      const seq = new Uint8Array(2 + r.length + s.length);
+      seq[0] = 0x30;
+      seq[1] = r.length + s.length;
+      seq.set(r, 2);
+      seq.set(s, 2 + r.length);
+      return seq;
+    }
+
+    async function signSendGrid(timestamp: string, rawBody: string): Promise<string> {
+      const rawSig = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          keyPair.privateKey,
+          new TextEncoder().encode(timestamp + rawBody),
+        ),
+      );
+      const der = rawToDer(rawSig);
+      let bin = "";
+      for (const b of der) bin += String.fromCharCode(b);
+      return btoa(bin);
+    }
+
+    const sgConn = await createValidatedConnection(env, {
+      id: "conn-f12-sendgrid",
+      label: "SendGrid Finding 12",
+      adapter: "sendgrid",
+      settings: { event_webhook_public_key: publicKeyB64 },
+      secrets: { api_key: "SG.test-key-1234567890" },
+      dailyCap: 100,
+    });
+    expect(sgConn.ok).toBe(true);
+    if (!sgConn.ok) throw new Error(sgConn.error);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sgBody = JSON.stringify([
+      {
+        event: "delivered",
+        email: "sg-user@example.com",
+        timestamp: nowSec,
+        sg_message_id: "sgmsg1.filter-0",
+      },
+    ]);
+
+    // Future timestamp (+120s > 60s skew) must be rejected with 401
+    const futureTs = String(nowSec + 120);
+    const futureSig = await signSendGrid(futureTs, sgBody);
+    const sgFuture = await handleConnectionWebhook(
+      env,
+      sgConn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f12-sendgrid", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-twilio-email-event-webhook-timestamp": futureTs,
+          "x-twilio-email-event-webhook-signature": futureSig,
+        },
+        body: sgBody,
+      }),
+    );
+    expect(sgFuture.status).toBe(401);
+
+    // Valid timestamp without sg_event_id succeeds once, then dedupes on replay
+    const validTs = String(nowSec);
+    const validSig = await signSendGrid(validTs, sgBody);
+    const sgFirst = await handleConnectionWebhook(
+      env,
+      sgConn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f12-sendgrid", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-twilio-email-event-webhook-timestamp": validTs,
+          "x-twilio-email-event-webhook-signature": validSig,
+        },
+        body: sgBody,
+      }),
+    );
+    expect(sgFirst.ok).toBe(true);
+    expect(sgFirst.processed).toBe(1);
+    expect(sgFirst.duplicates).toBe(0);
+
+    const sgReplay = await handleConnectionWebhook(
+      env,
+      sgConn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f12-sendgrid", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-twilio-email-event-webhook-timestamp": validTs,
+          "x-twilio-email-event-webhook-signature": validSig,
+        },
+        body: sgBody,
+      }),
+    );
+    expect(sgReplay.ok).toBe(true);
+    expect(sgReplay.processed).toBe(0);
+    expect(sgReplay.duplicates).toBe(1);
+  });
 });

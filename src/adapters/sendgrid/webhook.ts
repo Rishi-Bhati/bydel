@@ -10,6 +10,15 @@ const TIMESTAMP_HEADER = "x-twilio-email-event-webhook-timestamp";
 
 /** SendGrid retries with the original timestamp, but a captured request must not work forever. */
 const TIMESTAMP_TOLERANCE_SECONDS = 300;
+/** Allow at most 60 seconds of future clock skew. */
+const MAX_FUTURE_SKEW_SECONDS = 60;
+
+async function fallbackEventId(raw: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)));
+  let hex = "";
+  for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
+  return `sg-sha256:${hex}`;
+}
 
 /** Decode standard base64, tolerating PEM armour and whitespace around the key. */
 export function decodeBase64(value: string): Uint8Array {
@@ -83,7 +92,12 @@ async function verifySignature(conn: Connection, request: Request, rawBody: stri
   if (!signature || !timestamp || !key) throw new WebhookSignatureError("Missing SendGrid webhook signature.");
 
   const seconds = Number(timestamp);
-  if (!Number.isFinite(seconds) || Math.abs(Date.now() / 1000 - seconds) > TIMESTAMP_TOLERANCE_SECONDS) {
+  const nowSeconds = Date.now() / 1000;
+  if (
+    !Number.isFinite(seconds) ||
+    nowSeconds - seconds > TIMESTAMP_TOLERANCE_SECONDS ||
+    seconds - nowSeconds > MAX_FUTURE_SKEW_SECONDS
+  ) {
     throw new WebhookSignatureError("The SendGrid webhook timestamp is stale or invalid.");
   }
 
@@ -147,13 +161,17 @@ function bounceKind(event: SendGridEvent): "hard" | "soft" {
   return event.status?.startsWith("4") ? "soft" : "hard";
 }
 
-function mapEvent(event: SendGridEvent): DeliveryEvent | null {
+async function mapEvent(event: SendGridEvent): Promise<DeliveryEvent | null> {
   if (!event.event) return null;
+  const eventId =
+    typeof event.sg_event_id === "string" && event.sg_event_id.trim()
+      ? event.sg_event_id.trim()
+      : await fallbackEventId(JSON.stringify(event));
   const common = {
     remote_id: messageId(event),
     email: event.email?.toLowerCase(),
     at: isoTime(event.timestamp),
-    event_id: event.sg_event_id,
+    event_id: eventId,
   };
   const detail = event.reason ?? event.response ?? event.bounce_classification;
 
@@ -195,7 +213,6 @@ export async function parseWebhookRequest(conn: Connection, request: Request): P
     return [];
   }
   const events = Array.isArray(parsed) ? parsed : [parsed];
-  return events
-    .map((event) => mapEvent(event as SendGridEvent))
-    .filter((event): event is DeliveryEvent => event !== null);
+  const mapped = await Promise.all(events.map((event) => mapEvent(event as SendGridEvent)));
+  return mapped.filter((event): event is DeliveryEvent => event !== null);
 }

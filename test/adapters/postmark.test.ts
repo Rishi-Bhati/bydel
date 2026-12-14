@@ -370,6 +370,7 @@ describe("postmarkAdapter", () => {
           email: "alice@example.com",
           at: "2026-12-14T01:00:00Z",
           detail: "250 OK",
+          event_id: expect.stringMatching(/^pm-sha256:[0-9a-f]{64}$/),
         },
       ]);
 
@@ -456,6 +457,7 @@ describe("postmarkAdapter", () => {
           email: "eve@example.com",
           at: "2026-12-14T01:04:00Z",
           detail: "HardBounce / Recipient",
+          event_id: expect.stringMatching(/^pm-sha256:[0-9a-f]{64}$/),
         },
       ]);
 
