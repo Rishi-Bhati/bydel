@@ -3,6 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unsentAdapter } from "../../src/adapters/unsent";
@@ -862,6 +863,20 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
     } finally {
       await running.close();
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("migration 0021 moves recovery codes from the old settings JSON into admin_recovery_codes", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE instance (schema_version INTEGER); INSERT INTO instance VALUES (20);");
+      db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run("admin_totp_recovery_hashes", JSON.stringify(["hash-a", "hash-b", ""]));
+      db.exec(readFileSync(path.join(MIGRATIONS_DIR, "0021_atomic_totp_recovery.sql"), "utf8"));
+      const rows = db.prepare("SELECT hash FROM admin_recovery_codes ORDER BY hash").all() as { hash: string }[];
+      expect(rows.map((r) => r.hash)).toEqual(["hash-a", "hash-b"]);
+      expect(db.prepare("SELECT count(*) AS c FROM settings WHERE key = 'admin_totp_recovery_hashes'").get()).toEqual({ c: 0 });
+    } finally {
+      db.close();
     }
   });
 });

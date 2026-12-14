@@ -210,22 +210,10 @@ export async function readAdminSecuritySettings(env: Env): Promise<StoredAdminSe
   ]);
   const map = new Map((results ?? []).map((r) => [r.key, r.value]));
 
-  let recoveryHashes: string[] = (recoveryRes.results ?? [])
+  // Migration 0021 moved any legacy JSON list into admin_recovery_codes; the table is the only source.
+  const recoveryHashes: string[] = (recoveryRes.results ?? [])
     .map((r) => r.hash)
     .filter((h) => typeof h === "string" && h.length > 0);
-  if (recoveryHashes.length === 0) {
-    const rawHashes = map.get(ADMIN_SETTING_KEYS.totpRecoveryHashes);
-    if (rawHashes) {
-      try {
-        const parsed = JSON.parse(rawHashes) as unknown;
-        if (Array.isArray(parsed)) {
-          recoveryHashes = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
-        }
-      } catch {
-        recoveryHashes = [];
-      }
-    }
-  }
 
   const idleRaw = Number.parseInt(map.get(ADMIN_SETTING_KEYS.sessionIdleSec) ?? "", 10);
   const absRaw = Number.parseInt(map.get(ADMIN_SETTING_KEYS.sessionAbsoluteSec) ?? "", 10);
