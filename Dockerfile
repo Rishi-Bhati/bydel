@@ -10,6 +10,7 @@ RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
 COPY src ./src
 COPY platform/node ./platform/node
+COPY embed ./embed
 
 RUN npm run build:node
 
