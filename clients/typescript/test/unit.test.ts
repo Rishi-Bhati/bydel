@@ -395,4 +395,43 @@ describe("bydel-client unit & build tests", () => {
     (neverBtn?.props.onClick as () => void)();
     expect(client4.state()).toBe("never");
   });
+
+  it("only opens challenge_url when it is https or loopback http", async () => {
+    const cases: Array<{ url: string; allowed: boolean }> = [
+      { url: "https://news.example.com/subscribe?from=app", allowed: true },
+      { url: "http://127.0.0.1:8787/subscribe?from=app", allowed: true },
+      { url: "http://localhost:8787/subscribe?from=app", allowed: true },
+      { url: "http://[::1]:8787/subscribe?from=app", allowed: true },
+      { url: "http://news.example.com/subscribe?from=app", allowed: false },
+      { url: "javascript:alert(1)", allowed: false },
+      { url: "file:///etc/passwd", allowed: false },
+      { url: "myapp://evil/deep-link", allowed: false },
+    ];
+
+    for (const tc of cases) {
+      const opened: string[] = [];
+      const client = new Bydel({
+        projectUrl: "https://news.example.com",
+        platform: "web",
+        storage: memoryStorage(),
+        openUrl: (u) => {
+          opened.push(u);
+        },
+        fetch: async () =>
+          new Response(
+            JSON.stringify({ ok: false, error: "challenge_required", challenge_url: tc.url }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          ),
+      });
+      const res = await client.prompt.subscribe({ email: "user@example.com" });
+      expect(res.ok).toBe(false);
+      if (tc.allowed) {
+        expect(opened, tc.url).toEqual([tc.url]);
+        expect("challengeUrl" in res ? res.challengeUrl : undefined, tc.url).toBe(tc.url);
+      } else {
+        expect(opened, tc.url).toEqual([]);
+        expect("challengeUrl" in res ? res.challengeUrl : undefined, tc.url).toBeUndefined();
+      }
+    }
+  });
 });

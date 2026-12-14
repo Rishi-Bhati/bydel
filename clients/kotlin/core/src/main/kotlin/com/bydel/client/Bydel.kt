@@ -424,7 +424,8 @@ class Bydel(private val config: BydelConfig) {
 
         val errCode = res.body?.stringOrNull("error") ?: "http_${res.status}"
         if (res.status == 403 && errCode == "challenge_required") {
-            val challengeUrl = res.body?.stringOrNull("challenge_url")
+            val rawChallengeUrl = res.body?.stringOrNull("challenge_url")
+            val challengeUrl = rawChallengeUrl?.takeIf { isSafeChallengeUrl(it) }
             synchronized(stateLock) {
                 data.challengePending = true
                 persistLocked()
@@ -436,7 +437,22 @@ class Bydel(private val config: BydelConfig) {
         }
 
         val retryAfter = parseRetryAfterSeconds(res.body, res.headers)
-        return SubscribeResult.Error(error = errCode, retryAfter = retryAfter)
+    return SubscribeResult.Error(error = errCode, retryAfter = retryAfter)
+    }
+
+    private fun isSafeChallengeUrl(raw: String): Boolean {
+        val uri = try {
+            java.net.URI(raw)
+        } catch (_: Exception) {
+            return false
+        }
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        if (scheme == "https") return true
+        if (scheme == "http") {
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        }
+        return false
     }
 
     private fun applySubscribeSuccessLocked(nextWire: String?, channel: String?) {

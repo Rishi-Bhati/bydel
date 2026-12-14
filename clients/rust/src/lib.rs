@@ -637,6 +637,7 @@ impl Bydel {
         let challenge_url = response.json().and_then(|body| {
             body.get("challenge_url")
                 .and_then(Value::as_str)
+                .filter(|u| is_safe_challenge_url(u))
                 .map(str::to_owned)
         });
         self.data.challenge_pending = true;
@@ -1116,6 +1117,39 @@ fn normalize_email(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_lowercase())
 }
 
+fn is_safe_challenge_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return !authority.is_empty();
+    }
+    if let Some(rest) = lower.strip_prefix("http://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') {
+            return false;
+        }
+        let host = if let Some(after_open) = authority.strip_prefix('[') {
+            match after_open.split_once(']') {
+                Some((ipv6, port_part)) => {
+                    if !port_part.is_empty() && !port_part.starts_with(':') {
+                        return false;
+                    }
+                    ipv6
+                }
+                None => return false,
+            }
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        return matches!(host, "localhost" | "127.0.0.1" | "::1");
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1326,6 +1360,73 @@ mod tests {
         );
         assert_eq!(opened.lock().unwrap().len(), 1);
         assert_eq!(bydel.state(), PromptState::NotAsked);
+    }
+
+    #[test]
+    fn open_url_rejects_unsafe_challenge_urls() {
+        let now = time::parse("2026-06-01T12:00:00.000Z").unwrap();
+        let cases = [
+            ("https://news.example.com/subscribe?from=app", true),
+            ("http://127.0.0.1:8787/subscribe?from=app", true),
+            ("http://localhost:8787/subscribe?from=app", true),
+            ("http://[::1]:8787/subscribe?from=app", true),
+            ("http://news.example.com/subscribe?from=app", false),
+            ("javascript:alert(1)", false),
+            ("file:///etc/passwd", false),
+            ("myapp://evil/deep-link", false),
+        ];
+
+        for (url, allowed) in cases {
+            let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&opened);
+            let http = RecordingHttp::new(vec![HttpResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Some(
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "challenge_required",
+                        "challenge_url": url
+                    })
+                    .to_string(),
+                ),
+            }]);
+            let mut bydel = Bydel::new(BydelConfig {
+                project_url: "https://news.example.com".to_owned(),
+                platform: "linux".to_owned(),
+                storage: Arc::new(MemoryStorage::new()),
+                http: Some(Arc::new(http)),
+                open_url: Some(Arc::new(move |u: &str| {
+                    sink.lock().unwrap().push(u.to_owned());
+                })),
+                clock: Some(fixed_clock(now)),
+                rng: Some(Arc::new(|| 0.5)),
+                uuid: Some(fixed_uuid()),
+                ..BydelConfig::default()
+            });
+            let result = bydel
+                .prompt()
+                .subscribe(SubscribeParams::new("user@example.com"));
+            if allowed {
+                assert_eq!(
+                    result,
+                    SubscribeResult::ChallengeRequired {
+                        challenge_url: Some(url.to_owned())
+                    },
+                    "expected allowed for {url}"
+                );
+                assert_eq!(*opened.lock().unwrap(), vec![url.to_owned()]);
+            } else {
+                assert_eq!(
+                    result,
+                    SubscribeResult::ChallengeRequired {
+                        challenge_url: None
+                    },
+                    "expected rejected for {url}"
+                );
+                assert!(opened.lock().unwrap().is_empty(), "should not open {url}");
+            }
+        }
     }
 
     struct RecordingHttp {
