@@ -28,7 +28,7 @@ export interface AdminPrincipal {
   expiresAt?: number | null;
 }
 
-export type BodyGuardKind = "config_import" | "project_patch" | "sequence_create";
+export type BodyGuardKind = "config_import" | "project_patch" | "sequence_create" | "campaign_draft";
 
 export interface AdminRoutePolicy {
   requiredScope: AdminTokenScope;
@@ -188,6 +188,12 @@ export function classifyAdminRoute(
   // Whoami: any valid token or session
   if (rest === "/whoami" && (m === "GET" || m === "HEAD")) {
     return { requiredScope: "read", projectAccess: "any" };
+  }
+
+  // Product-updates hook (22.5): creates campaign drafts, never queues. The body names the project, so the
+  // project-restriction check is a body guard rather than a path check.
+  if (rest === "/campaign-drafts") {
+    return { requiredScope: "draft", projectAccess: "any", bodyGuard: "campaign_draft" };
   }
 
   // Security-sensitive admin management routes: always admin + instance-wide
@@ -419,6 +425,16 @@ export function enforceBodyGuard(
         token_scope: principal.scope,
         detail: "creating an active sequence requires admin scope",
       });
+    }
+  } else if (guard === "campaign_draft") {
+    if (principal.projectId !== null) {
+      const project = typeof body.project === "string" ? body.project.trim() : "";
+      if (project && project !== principal.projectId) {
+        return fail("project_forbidden", 403, {
+          allowed_project: principal.projectId,
+          requested_project: project,
+        });
+      }
     }
   }
 

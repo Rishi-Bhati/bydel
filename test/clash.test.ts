@@ -407,6 +407,37 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeB.getCampaign(CAMP_ONLY_A)).toBeNull();
   },
 
+  async getCampaignByIdempotencyKey({ fixture, scopeA, scopeB }) {
+    const key = "shared-hook-key";
+    await scopeA.createCampaign({
+      id: CAMP_ONLY_A,
+      categoryId: fixture.sharedCategoryId,
+      subject: "Only A Campaign",
+      preview: "",
+      bodyMd: "",
+      audience: "all",
+      platform: null,
+      idempotencyKey: key,
+      at: T1,
+    });
+    expect((await scopeA.getCampaignByIdempotencyKey(key))?.id).toBe(CAMP_ONLY_A);
+    expect(await scopeB.getCampaignByIdempotencyKey(key)).toBeNull();
+
+    await scopeB.createCampaign({
+      id: CAMP_ONLY_A,
+      categoryId: fixture.sharedCategoryId,
+      subject: "Only B Campaign",
+      preview: "",
+      bodyMd: "",
+      audience: "all",
+      platform: null,
+      idempotencyKey: key,
+      at: T1,
+    });
+    expect((await scopeB.getCampaignByIdempotencyKey(key))?.subject).toBe("Only B Campaign");
+    expect((await scopeA.getCampaignByIdempotencyKey(key))?.subject).toBe("Only A Campaign");
+  },
+
   async createCampaign({ fixture, scopeA, scopeB }) {
     await scopeA.createCampaign({
       id: CAMP_ONLY_A,
@@ -3855,6 +3886,79 @@ describe("H10/S5 admin monitoring and page texts clash", () => {
       expect(a.pages.pages.subscribe?.heading).toBe("A only");
       expect(b.mon.totals.requests).toBe(0);
       expect(b.pages.pages.subscribe?.heading).toBeUndefined();
+    },
+    { withAdmin: true },
+  );
+});
+
+describe("22.5 product-updates hook clash", () => {
+  clashCase(
+    "POST /api/admin/campaign-drafts writes only the named project, even with a shared idempotency key",
+    async (ctx) => {
+      const res = await ctx.adminFetch(
+        "/api/admin/campaign-drafts",
+        jsonPost({
+          project: ctx.fixture.projectA,
+          category: ctx.fixture.sharedCategoryId,
+          subject: "Alpha release post",
+          markdown: "Alpha body",
+          source_url: "https://example.com/alpha-release",
+          idempotency_key: "shared-hook-key",
+        }),
+      );
+      return { status: res.status, body: (await res.json()) as { created: boolean; id: string } };
+    },
+    async (ctx) => {
+      const res = await ctx.adminFetch(
+        "/api/admin/campaign-drafts",
+        jsonPost({
+          project: ctx.fixture.projectB,
+          category: ctx.fixture.sharedCategoryId,
+          subject: "Beta release post",
+          markdown: "Beta body",
+          source_url: "https://example.com/beta-release",
+          idempotency_key: "shared-hook-key",
+        }),
+      );
+      return { status: res.status, body: (await res.json()) as { created: boolean; id: string } };
+    },
+    async (a, b, ctx) => {
+      expect(a.status).toBe(201);
+      expect(b.status).toBe(201);
+      expect(a.body.created).toBe(true);
+      expect(b.body.created).toBe(true);
+      expect(a.body.id).not.toBe(b.body.id);
+
+      const draftA = await ctx.scopeA.getCampaignByIdempotencyKey("shared-hook-key");
+      const draftB = await ctx.scopeB.getCampaignByIdempotencyKey("shared-hook-key");
+      expect(draftA?.id).toBe(a.body.id);
+      expect(draftA?.subject).toBe("Alpha release post");
+      expect(draftA?.source_url).toBe("https://example.com/alpha-release");
+      expect(draftB?.id).toBe(b.body.id);
+      expect(draftB?.subject).toBe("Beta release post");
+      expect(draftB?.source_url).toBe("https://example.com/beta-release");
+
+      const aRows = (await ctx.scopeA.listCampaigns(100)).filter((r) => r.idempotency_key === "shared-hook-key");
+      const bRows = (await ctx.scopeB.listCampaigns(100)).filter((r) => r.idempotency_key === "shared-hook-key");
+      expect(aRows).toHaveLength(1);
+      expect(bRows).toHaveLength(1);
+      expect(aRows[0]!.project_id).toBe(ctx.fixture.projectA);
+      expect(bRows[0]!.project_id).toBe(ctx.fixture.projectB);
+
+      const replay = await ctx.adminFetch(
+        "/api/admin/campaign-drafts",
+        jsonPost({
+          project: ctx.fixture.projectA,
+          category: ctx.fixture.sharedCategoryId,
+          subject: "Alpha release post",
+          markdown: "Alpha body",
+          idempotency_key: "shared-hook-key",
+        }),
+      );
+      expect(replay.status).toBe(200);
+      const replayBody = (await replay.json()) as { created: boolean; id: string };
+      expect(replayBody.created).toBe(false);
+      expect(replayBody.id).toBe(a.body.id);
     },
     { withAdmin: true },
   );

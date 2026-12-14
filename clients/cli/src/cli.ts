@@ -106,7 +106,7 @@ Resources:
   bydel connections [list | get <id> | test <id> | default <id> | delete <id>]
   bydel senders [list | create <id> --label <l> --from-name <n> --from-address <a> | check <id> | delete <id>] [-p <project>]
   bydel categories [list | create <id> --type topic|transactional|important --label <l> | delete <id>] [-p <project>]
-  bydel campaigns [list | get <id> | draft --subject <s> --body <md> [--category <c>] | preview <id> | test <id> --to <email> | queue <id> | cancel <id>] [-p <project>]
+  bydel campaigns [list | get <id> | draft --subject <s> (--from-file <post> | --body <md> | --body-file <path>) [--category <c>] [--source-url <url>] [--idempotency-key <k>] | preview <id> | test <id> --to <email> | queue <id> | cancel <id>] [-p <project>]
   bydel sequences [list | get <id> | create --name <n> --trigger signup | activate <id> | pause <id> | resume <id> | test-run <id> --to <email>] [-p <project>]
   bydel email overview|problems|logs [-p <project>] [--period 24h|7d|30d|90d] [--state <s>] [--limit <n>]
   bydel config export [-p <project>] [--out <file>]
@@ -518,22 +518,57 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
       }
       if (action === "draft") {
         const subject = strFlag(flags, "subject");
-        let bodyMd = strFlag(flags, "body");
-        const bodyFile = strFlag(flags, "body-file");
-        if (!bodyMd && bodyFile) bodyMd = readFileSync(bodyFile, "utf8");
-        if (!subject || !bodyMd) {
-          throw new Error("Usage: bydel campaigns draft --subject <s> --body <md> [--body-file <path>] [--category <c>] -p <project>");
+        if (!subject) {
+          throw new Error(
+            "Usage: bydel campaigns draft --subject <s> (--from-file <post.md|post.html> | --body <md> | --body-file <path>) [--category <c>] [--source-url <url>] [--idempotency-key <key>] -p <project>",
+          );
         }
-        const res = await client.draftCampaign(projectId, {
+
+        const fromFile = strFlag(flags, "from-file");
+        const bodyFile = strFlag(flags, "body-file");
+        const inlineBody = strFlag(flags, "body");
+        const chosen = [fromFile, bodyFile, inlineBody].filter((v) => v !== undefined);
+        if (chosen.length !== 1) {
+          throw new Error("Pass exactly one of --from-file, --body-file, or --body.");
+        }
+
+        const formatFlag = strFlag(flags, "format");
+        if (formatFlag !== undefined && formatFlag !== "markdown" && formatFlag !== "html") {
+          throw new Error("Invalid --format. Must be markdown or html.");
+        }
+
+        let markdown: string | undefined;
+        let html: string | undefined;
+        if (fromFile !== undefined) {
+          const source = readFileSync(fromFile, "utf8");
+          const format =
+            formatFlag ?? (/\.html?$/i.test(fromFile) ? "html" : "markdown");
+          if (format === "html") html = source;
+          else markdown = source;
+        } else if (bodyFile !== undefined) {
+          markdown = readFileSync(bodyFile, "utf8");
+        } else {
+          markdown = inlineBody;
+        }
+
+        const res = await client.draftCampaignFromPost({
+          project: projectId,
+          category: strFlag(flags, "category"),
           subject,
-          body_md: bodyMd,
+          ...(markdown !== undefined ? { markdown } : {}),
+          ...(html !== undefined ? { html } : {}),
           preview: strFlag(flags, "preview"),
-          category_id: strFlag(flags, "category"),
           layout_id: strFlag(flags, "layout"),
           audience: strFlag(flags, "audience"),
+          source_url: strFlag(flags, "source-url"),
+          idempotency_key: strFlag(flags, "idempotency-key"),
         });
         const c = (res.campaign ?? res) as JsonObject;
-        print(res, () => `Drafted campaign ${String(c.id ?? "")}: ${subject}`);
+        print(res, () =>
+          res.created === false
+            ? `Campaign ${String(c.id ?? "")} already exists for this idempotency key: ${subject}`
+            : `Drafted campaign ${String(c.id ?? "")}: ${subject}`,
+        );
         return 0;
       }
       if (action === "preview") {

@@ -23,6 +23,8 @@ describe("22.3 bydel CLI", () => {
   let lastAuthState = "";
   let lastRedirectUri = "";
   let devicePolls = 0;
+  let lastDraftRequest: Record<string, unknown> = {};
+  const seenDraftKeys = new Set<string>();
 
   before(async () => {
     tempDir = mkdtempSync(join(tmpdir(), "bydel-cli-test-"));
@@ -123,6 +125,18 @@ describe("22.3 bydel CLI", () => {
       }
       if (url.pathname === "/api/admin/projects/alpha/campaigns" && req.method === "POST") {
         return send(201, { ok: true, campaign: { id: "camp-1", subject: body.subject, status: "draft" } });
+      }
+      if (url.pathname === "/api/admin/campaign-drafts" && req.method === "POST") {
+        lastDraftRequest = body;
+        const key = typeof body.idempotency_key === "string" ? body.idempotency_key : "";
+        const replay = key !== "" && seenDraftKeys.has(key);
+        if (key) seenDraftKeys.add(key);
+        return send(replay ? 200 : 201, {
+          ok: true,
+          created: !replay,
+          id: "camp-1",
+          campaign: { id: "camp-1", subject: body.subject, status: "draft" },
+        });
       }
       if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/preview") {
         return send(200, { ok: true, html: "<p>Preview</p>", text: "Preview" });
@@ -241,6 +255,8 @@ describe("22.3 bydel CLI", () => {
       ((await run(["campaigns", "draft", "-p", "alpha", "--subject", "v1.0", "--body", "Hello"])).campaign as Record<string, unknown>).id,
       "camp-1",
     );
+    assert.equal(lastDraftRequest.project, "alpha");
+    assert.equal(lastDraftRequest.markdown, "Hello");
     assert.equal((await run(["campaigns", "preview", "camp-1", "-p", "alpha"])).text, "Preview");
     assert.equal((await run(["campaigns", "test", "camp-1", "-p", "alpha", "--to", "ops@example.com"])).sent, true);
     assert.equal((await run(["campaigns", "queue", "camp-1", "-p", "alpha"])).queued, true);
@@ -265,5 +281,78 @@ describe("22.3 bydel CLI", () => {
     });
     assert.equal(logoutExit, 0);
     assert.equal(loadCredentials(credFile), null);
+  });
+
+  it("drafts from a Markdown or HTML file with source URL and idempotency key", async () => {
+    const env = {
+      ...process.env,
+      BYDEL_CREDENTIALS_PATH: join(tempDir, "nonexistent.json"),
+      BYDEL_URL: baseUrl,
+      BYDEL_TOKEN: issuedToken,
+    };
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const exit = await runCli([...argv, "--json"], { stdout: (s) => out.push(s), stderr: () => {}, env });
+      assert.equal(exit, 0, `Command failed: ${argv.join(" ")} -> ${out.join("\n")}`);
+      return JSON.parse(out.join("\n")) as Record<string, unknown>;
+    };
+
+    const mdPath = join(tempDir, "post.md");
+    writeFileSync(mdPath, "## What's new\n\nShip notes.\n");
+    const first = await run([
+      "campaigns",
+      "draft",
+      "-p",
+      "alpha",
+      "--from-file",
+      mdPath,
+      "--subject",
+      "What's new in 1.2",
+      "--category",
+      "updates",
+      "--source-url",
+      "https://example.com/blog/release-1.2",
+      "--idempotency-key",
+      "v1.2.0",
+    ]);
+    assert.equal(first.created, true);
+    assert.equal(lastDraftRequest.markdown, "## What's new\n\nShip notes.\n");
+    assert.equal(lastDraftRequest.source_url, "https://example.com/blog/release-1.2");
+    assert.equal(lastDraftRequest.idempotency_key, "v1.2.0");
+    assert.equal(lastDraftRequest.category, "updates");
+
+    const replay = await run([
+      "campaigns",
+      "draft",
+      "-p",
+      "alpha",
+      "--from-file",
+      mdPath,
+      "--subject",
+      "What's new in 1.2",
+      "--idempotency-key",
+      "v1.2.0",
+    ]);
+    assert.equal(replay.created, false);
+
+    const htmlPath = join(tempDir, "post.html");
+    writeFileSync(htmlPath, "<h2>Fixes</h2><p>A <strong>faster</strong> sync.</p>");
+    await run(["campaigns", "draft", "-p", "alpha", "--from-file", htmlPath, "--subject", "Fixes"]);
+    assert.equal(lastDraftRequest.html, "<h2>Fixes</h2><p>A <strong>faster</strong> sync.</p>");
+    assert.equal(lastDraftRequest.markdown, undefined);
+
+    await run([
+      "campaigns",
+      "draft",
+      "-p",
+      "alpha",
+      "--from-file",
+      mdPath,
+      "--format",
+      "html",
+      "--subject",
+      "Forced HTML",
+    ]);
+    assert.equal(lastDraftRequest.html, "## What's new\n\nShip notes.\n");
   });
 });

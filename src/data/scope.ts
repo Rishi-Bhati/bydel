@@ -91,7 +91,7 @@ export interface OutboxInsert {
 }
 
 const CAMPAIGN_SELECT = `project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform,
-  status, total, sent_count, failed_count, queued_at, sent_at, created_at, updated_at`;
+  status, total, sent_count, failed_count, queued_at, sent_at, source_url, idempotency_key, created_at, updated_at`;
 
 export function scope(env: Env, projectId: string) {
   const db = env.DB;
@@ -1113,6 +1113,14 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
+    getCampaignByIdempotencyKey(key: string): Promise<CampaignRow | null> {
+      return one<CampaignRow>(
+        `SELECT ${CAMPAIGN_SELECT} FROM campaigns WHERE project_id = ? AND idempotency_key = ?`,
+        projectId,
+        key,
+      );
+    },
+
     async createCampaign(input: {
       id: string;
       categoryId?: string;
@@ -1122,12 +1130,15 @@ export function scope(env: Env, projectId: string) {
       bodyMd: string;
       audience: CampaignRow["audience"];
       platform: string | null;
+      sourceUrl?: string | null;
+      idempotencyKey?: string | null;
       at: string;
     }): Promise<void> {
       await run(
         `INSERT INTO campaigns
-           (project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+           (project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform, status,
+            source_url, idempotency_key, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
         projectId,
         input.id,
         input.categoryId ?? "updates",
@@ -1137,6 +1148,8 @@ export function scope(env: Env, projectId: string) {
         input.bodyMd,
         input.audience,
         input.platform,
+        input.sourceUrl ?? null,
+        input.idempotencyKey ?? null,
         input.at,
         input.at,
       );

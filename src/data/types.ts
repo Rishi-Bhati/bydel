@@ -204,6 +204,8 @@ export interface CampaignRow {
   failed_count: number;
   queued_at: string | null;
   sent_at: string | null;
+  source_url: string | null;
+  idempotency_key: string | null;
   created_at: string;
   updated_at: string;
 }
