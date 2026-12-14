@@ -42,6 +42,8 @@ import {
   type TemplateRow,
 } from "./data";
 import { maskConnection } from "./delivery";
+import { stripSecretSettings } from "./delivery/connections";
+import { normalizeEmail } from "./data";
 import {
   checkNonConfigurableOverrides,
   validateLayoutContent,
@@ -216,10 +218,11 @@ export async function exportConfig(
   const [defaults, connRows] = await Promise.all([getInstanceDefaults(env), listConnections(env)]);
   const connections: ExportedConnection[] = connRows.map((c) => {
     const parsedSettings = safeJsonParse(c.settings);
-    const settingsObj =
+    const rawSettingsObj =
       parsedSettings && typeof parsedSettings === "object" && !Array.isArray(parsedSettings)
         ? (parsedSettings as ConnectionSettings)
         : {};
+    const settingsObj = stripSecretSettings(getAdapter(c.adapter), rawSettingsObj);
     return {
       id: c.id,
       adapter: c.adapter,
@@ -299,8 +302,26 @@ export async function importConfig(
       problems.push({ path: `${p}.id`, code: "invalid_connection_id", message: "Invalid connection id." });
     }
     const adapterKind = typeof c.adapter === "string" ? c.adapter.trim() : "";
-    if (!getAdapter(adapterKind)) {
+    const adapter = getAdapter(adapterKind);
+    if (!adapter) {
       problems.push({ path: `${p}.adapter`, code: "unknown_adapter", message: `Unknown adapter '${adapterKind}'.` });
+    } else {
+      const settingsObj =
+        c.settings && typeof c.settings === "object" && !Array.isArray(c.settings)
+          ? (c.settings as ConnectionSettings)
+          : {};
+      if ((env.ENVIRONMENT ?? "").trim().toLowerCase() === "production" && settingsObj.allow_http_dev === true) {
+        problems.push({
+          path: `${p}.settings.allow_http_dev`,
+          code: "forbidden_in_production",
+          message: "allow_http_dev is only permitted in non-production environments.",
+        });
+      }
+      const secretKeys = new Set(adapter.settingsSchema.filter((f) => f.secret).map((f) => f.key));
+      for (const prob of adapter.validate(settingsObj, {})) {
+        if (secretKeys.has(prob.field)) continue;
+        problems.push({ path: `${p}.settings.${prob.field}`, code: prob.code, message: prob.message });
+      }
     }
   }
 
@@ -388,33 +409,9 @@ export async function importConfig(
       });
     }
 
-    const layouts = Array.isArray(pr.layouts) ? (pr.layouts as Array<Record<string, unknown>>) : [];
-    for (let j = 0; j < layouts.length; j++) {
-      const l = layouts[j]!;
-      const lid = typeof l.id === "string" ? l.id.trim() : "";
-      if (!SLUG_RE.test(lid)) {
-        problems.push({ path: `${p}.layouts[${j}].id`, code: "invalid_id", message: "Invalid layout id." });
-      }
-      const lProbs = validateLayoutContent(String(l.html ?? ""), String(l.text ?? ""));
-      for (const lp of lProbs) {
-        problems.push({ path: `${p}.layouts[${j}].${lp.field}`, code: lp.code, message: lp.message });
-      }
-    }
-
-    const templates = Array.isArray(pr.templates) ? (pr.templates as Array<Record<string, unknown>>) : [];
-    for (let j = 0; j < templates.length; j++) {
-      const t = templates[j]!;
-      const tProbs = validateTemplateContent(
-        String(t.subject ?? ""),
-        String(t.preheader ?? ""),
-        String(t.body_md ?? ""),
-      );
-      for (const tp of tProbs) {
-        problems.push({ path: `${p}.templates[${j}].${tp.field}`, code: tp.code, message: tp.message });
-      }
-    }
-
     const categories = Array.isArray(pr.categories) ? (pr.categories as Array<Record<string, unknown>>) : [];
+    const categoryTypes = new Map<string, string>();
+    const layoutsNeedingUnsub = new Set<string>();
     for (let j = 0; j < categories.length; j++) {
       const cat = categories[j]!;
       const cid = typeof cat.id === "string" ? cat.id.trim() : "";
@@ -423,9 +420,46 @@ export async function importConfig(
       }
       if (!VALID_CAT_TYPES.has(cat.type as CategoryRow["type"])) {
         problems.push({ path: `${p}.categories[${j}].type`, code: "invalid_type", message: "Invalid category type." });
+      } else if (cid) {
+        categoryTypes.set(cid, cat.type as string);
+        if (cat.type === "topic" || cat.type === "important") {
+          const lid = typeof cat.layout_id === "string" ? cat.layout_id.trim() : "";
+          if (lid) layoutsNeedingUnsub.add(lid);
+        }
       }
       if (cat.priority !== undefined && !VALID_PRIORITIES.has(cat.priority as CategoryRow["priority"])) {
         problems.push({ path: `${p}.categories[${j}].priority`, code: "invalid_priority", message: "Invalid priority." });
+      }
+    }
+
+    const layouts = Array.isArray(pr.layouts) ? (pr.layouts as Array<Record<string, unknown>>) : [];
+    for (let j = 0; j < layouts.length; j++) {
+      const l = layouts[j]!;
+      const lid = typeof l.id === "string" ? l.id.trim() : "";
+      if (!SLUG_RE.test(lid)) {
+        problems.push({ path: `${p}.layouts[${j}].id`, code: "invalid_id", message: "Invalid layout id." });
+      }
+      const lProbs = validateLayoutContent(String(l.html ?? ""), String(l.text ?? ""), {
+        requireUnsubscribeAndFooter: layoutsNeedingUnsub.has(lid),
+      });
+      for (const lp of lProbs) {
+        problems.push({ path: `${p}.layouts[${j}].${lp.field}`, code: lp.code, message: lp.message });
+      }
+    }
+
+    const templates = Array.isArray(pr.templates) ? (pr.templates as Array<Record<string, unknown>>) : [];
+    for (let j = 0; j < templates.length; j++) {
+      const t = templates[j]!;
+      const catId = typeof t.category_id === "string" ? t.category_id.trim() : "";
+      const allowVars = categoryTypes.get(catId) === "transactional";
+      const tProbs = validateTemplateContent(
+        String(t.subject ?? ""),
+        String(t.preheader ?? ""),
+        String(t.body_md ?? ""),
+        { allowVars },
+      );
+      for (const tp of tProbs) {
+        problems.push({ path: `${p}.templates[${j}].${tp.field}`, code: tp.code, message: tp.message });
       }
     }
 
@@ -435,6 +469,22 @@ export async function importConfig(
       const sid = typeof s.id === "string" ? s.id.trim() : "";
       if (!SLUG_RE.test(sid)) {
         problems.push({ path: `${p}.senders[${j}].id`, code: "invalid_id", message: "Invalid sender id." });
+      }
+      const rawAddr = typeof s.from_address === "string" ? s.from_address : "";
+      if (/[\r\n]/.test(rawAddr) || !normalizeEmail(rawAddr)) {
+        problems.push({
+          path: `${p}.senders[${j}].from_address`,
+          code: "invalid_from_address",
+          message: "Sender from_address must be a valid email address without line breaks.",
+        });
+      }
+      const rawFromName = typeof s.from_name === "string" ? s.from_name : "";
+      if (/[\r\n]/.test(rawFromName)) {
+        problems.push({
+          path: `${p}.senders[${j}].from_name`,
+          code: "invalid_from_name",
+          message: "Sender from_name must not contain line breaks.",
+        });
       }
     }
 
@@ -743,10 +793,14 @@ export async function revertConfigHistoryEntry(
           : b.config && typeof b.config === "object"
             ? JSON.stringify(b.config)
             : current.config;
+      const cfgCheck = validateProjectConfig(safeJsonParse(configStr));
+      if (!cfgCheck.ok) {
+        return { ok: false, code: "invalid_revert_state", status: 400 };
+      }
       const updated = await updateProject(env, entry.entity_id, {
         name: typeof b.name === "string" ? b.name : current.name,
         status: (typeof b.status === "string" ? b.status : current.status) as ProjectStatus,
-        config: configStr,
+        config: JSON.stringify(cfgCheck.value),
       });
       await recordConfigHistory(env, {
         projectId: entry.project_id,
@@ -1013,6 +1067,18 @@ export async function revertConfigHistoryEntry(
       const current = await getConnection(env, entry.entity_id);
       if (!current) return { ok: false, code: "entity_not_found", status: 404 };
       const b = before as Record<string, unknown>;
+      const adapter = getAdapter(current.adapter);
+      if (adapter && b.settings && typeof b.settings === "object" && !Array.isArray(b.settings)) {
+        const settingsObj = b.settings as ConnectionSettings;
+        if ((env.ENVIRONMENT ?? "").trim().toLowerCase() === "production" && settingsObj.allow_http_dev === true) {
+          return { ok: false, code: "invalid_revert_state", status: 400 };
+        }
+        const secretKeys = new Set(adapter.settingsSchema.filter((f) => f.secret).map((f) => f.key));
+        const nonSecretProblems = adapter.validate(settingsObj, {}).filter((p) => !secretKeys.has(p.field));
+        if (nonSecretProblems.length > 0) {
+          return { ok: false, code: "invalid_revert_state", status: 400 };
+        }
+      }
       const beforeMasked = await maskConnection(env, current);
       const updated = await updateConnection(env, entry.entity_id, {
         label: typeof b.label === "string" ? b.label : current.label,

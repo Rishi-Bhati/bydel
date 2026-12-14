@@ -4,6 +4,9 @@ import { createClashContext, jsonPatch, jsonPost } from "./clash-helpers";
 import { addSuppression, getProject, isSuppressed, updateProject } from "../src/data";
 import { parseProjectConfig } from "../src/config";
 import { createValidatedConnection, handleConnectionWebhook } from "../src/delivery";
+import { checkOutboundUrl } from "../src/adapters/net";
+import { validateSmtpConfig } from "../src/adapters/smtp";
+import { exportConfig, importConfig } from "../src/admin-config-io";
 
 describe("Security audit regressions", () => {
   it("Finding 1: blocks two-step Rule 11.4.7 bypass on unsubscribed addresses and browser source spoofing", async () => {
@@ -271,5 +274,87 @@ describe("Security audit regressions", () => {
     expect(res2.ok).toBe(false);
     expect(res2.status).toBe(401);
     expect(await isSuppressed(env, "victim-mg@example.com")).toBe(false);
+  });
+
+  it("Finding 5: blocks IPv6/IPv4-alias SSRF bypasses, importConfig private hosts, and allow_http_dev in production", async () => {
+    await createClashContext({ withAdmin: false });
+    // IPv4-mapped IPv6, IPv4-compatible IPv6, NAT64, discard, multicast, expanded loopback
+    for (const url of [
+      "https://[::ffff:127.0.0.1]/",
+      "https://[::ffff:169.254.169.254]/latest/meta-data/",
+      "https://[::7f00:1]/",
+      "https://[64:ff9b::127.0.0.1]/",
+      "https://[100::1]/",
+      "https://[ff02::1]/",
+      "https://[0:0:0:0:0:0:0:1]/",
+    ]) {
+      expect(checkOutboundUrl(url), `expected blocked: ${url}`).toBeTruthy();
+    }
+
+    // SMTP raw host bypasses (decimal, octal, hex, short IPv4, IPv4-mapped IPv6, expanded loopback)
+    for (const host of ["::ffff:7f00:1", "2130706433", "0177.0.0.1", "0x7f000001", "127.1", "0:0:0:0:0:0:0:1"]) {
+      const probs = validateSmtpConfig({ host, port: 587, tls_mode: "starttls", username: "u" }, { password: "p" });
+      expect(probs.length, `expected SMTP host rejected: ${host}`).toBeGreaterThan(0);
+    }
+
+    // importConfig must reject private SMTP host
+    const imp = await importConfig(env, {
+      format: "bydel-config-v1",
+      connections: [
+        {
+          id: "smtp-ssrf",
+          adapter: "smtp",
+          label: "Bad SMTP",
+          settings: { host: "127.0.0.1", port: 587, tls_mode: "starttls", username: "u" },
+        },
+      ],
+      projects: [],
+    });
+    expect(imp.ok).toBe(false);
+
+    // allow_http_dev must be rejected when ENVIRONMENT is production
+    const prodEnv = { ...env, ENVIRONMENT: "production" };
+    const prodConn = await createValidatedConnection(prodEnv, {
+      id: "unsent-prod-http",
+      adapter: "unsent",
+      label: "Unsent Prod",
+      settings: { base_url: "http://127.0.0.1:8840", allow_http_dev: true },
+      secrets: { api_key: "un_test_1234567890" },
+    });
+    expect(prodConn.ok).toBe(false);
+  });
+
+  it("Finding 15: exportConfig strips schema secret keys and importConfig enforces sender/layout/template validations", async () => {
+    await createClashContext({ withAdmin: false });
+    // Seed a connection whose settings JSON accidentally contains a schema-secret key (`password`)
+    await env.DB.prepare(
+      `INSERT INTO connections (id, adapter, label, settings, secrets_enc, max_per_minute, is_default, status, created_at, updated_at)
+       VALUES ('smtp-leak-test', 'smtp', 'SMTP Leak', '{"host":"mail.example.com","port":587,"tls_mode":"starttls","username":"u","password":"leaked-secret"}', '', 60, 0, 'unchecked', '2026-12-14T00:00:00Z', '2026-12-14T00:00:00Z')`,
+    ).run();
+
+    const exported = await exportConfig(env);
+    const conn = exported.connections?.find((c) => c.id === "smtp-leak-test");
+    expect(conn).toBeTruthy();
+    expect(conn?.settings).not.toHaveProperty("password");
+
+    // importConfig must reject CRLF sender from_address and topic layout missing unsubscribe_url
+    const badImport = await importConfig(env, {
+      format: "bydel-config-v1",
+      projects: [
+        {
+          id: "import-bad",
+          name: "Bad",
+          status: "active",
+          senders: [{ id: "s1", from_name: "Test", from_address: "bad\r\nBcc: evil@example.com" }],
+          layouts: [{ id: "l1", name: "No Unsub", html: "<p>{{content}}</p>", text: "{{content}}" }],
+          categories: [{ id: "news", type: "topic", label: "News", layout_id: "l1" }],
+        },
+      ],
+    });
+    expect(badImport.ok).toBe(false);
+    if (!badImport.ok) {
+      expect(badImport.problems.some((p) => p.code === "invalid_from_address")).toBe(true);
+      expect(badImport.problems.some((p) => p.path.includes("layouts[0]"))).toBe(true);
+    }
   });
 });

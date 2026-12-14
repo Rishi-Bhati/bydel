@@ -58,18 +58,25 @@ function parseSettingsJson(raw: string): ConnectionSettings {
   }
 }
 
-/** Never returns raw secrets, secrets_enc, or webhook_secret_enc. */
-export async function maskConnection(env: Env, row: ConnectionRow): Promise<MaskedConnection> {
-  const adapter = getAdapter(row.adapter);
-  const settings = parseSettingsJson(row.settings);
-  // Strip any accidental secret fields from settings using adapter schema.
-  const secretFieldKeys = new Set(
-    (adapter?.settingsSchema ?? []).filter((f) => f.secret).map((f) => f.key),
-  );
+function isProductionEnv(env: Env): boolean {
+  return (env.ENVIRONMENT ?? "").trim().toLowerCase() === "production";
+}
+
+/** Strip any schema-marked secret keys from a connection's settings object. */
+export function stripSecretSettings(adapter: Adapter | undefined, settings: ConnectionSettings): ConnectionSettings {
+  const secretFieldKeys = new Set((adapter?.settingsSchema ?? []).filter((f) => f.secret).map((f) => f.key));
   const safeSettings: ConnectionSettings = {};
   for (const [k, v] of Object.entries(settings)) {
     if (!secretFieldKeys.has(k)) safeSettings[k] = v;
   }
+  return safeSettings;
+}
+
+/** Never returns raw secrets, secrets_enc, or webhook_secret_enc. */
+export async function maskConnection(env: Env, row: ConnectionRow): Promise<MaskedConnection> {
+  const adapter = getAdapter(row.adapter);
+  const settings = parseSettingsJson(row.settings);
+  const safeSettings = stripSecretSettings(adapter, settings);
 
   let secretKeys: string[] = [];
   if (row.secrets_enc) {
@@ -108,6 +115,9 @@ export async function loadRuntimeConnection(
   overrides?: { fetch?: typeof fetch },
 ): Promise<Connection> {
   const settings = parseSettingsJson(row.settings);
+  if (isProductionEnv(env) && settings.allow_http_dev === true) {
+    settings.allow_http_dev = false;
+  }
   const secrets = await decryptSecrets(env, row.secrets_enc);
   if (row.webhook_secret_enc && !secrets.webhook_secret) {
     try {
@@ -169,6 +179,18 @@ export async function createValidatedConnection(
   }
   const settings = input.settings ?? {};
   const secrets = input.secrets ?? {};
+  if (isProductionEnv(env) && settings.allow_http_dev === true) {
+    return {
+      ok: false,
+      problems: [
+        {
+          field: "allow_http_dev",
+          code: "forbidden_in_production",
+          message: "allow_http_dev is only permitted in non-production environments.",
+        },
+      ],
+    };
+  }
   const problems = adapter.validate(settings, secrets);
   if (problems.length) return { ok: false, problems };
 
@@ -215,6 +237,18 @@ export async function updateValidatedConnection(
   }
 
   const nextSettings = patch.settings ?? parseSettingsJson(existing.settings);
+  if (isProductionEnv(env) && nextSettings.allow_http_dev === true) {
+    return {
+      ok: false,
+      problems: [
+        {
+          field: "allow_http_dev",
+          code: "forbidden_in_production",
+          message: "allow_http_dev is only permitted in non-production environments.",
+        },
+      ],
+    };
+  }
   const currentSecrets = await decryptSecrets(env, existing.secrets_enc);
   const mergedSecrets: ConnectionSecrets = { ...currentSecrets };
   if (patch.secrets) {
