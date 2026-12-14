@@ -2,7 +2,21 @@
 // confirmations per hour, the confirmation rate against the window before, blocked requests by reason,
 // and plain-words anomalies. Counts only: no addresses, IPs or tokens are read or returned.
 
-import type { ProjectScope } from "./data";
+import type { Env } from "./env";
+import {
+  DEFAULT_PROJECT_ID,
+  getInstance,
+  getInstanceDefault,
+  getMessageByIdempotencyKey,
+  listProjects,
+  scope,
+  type ProjectRow,
+  type ProjectScope,
+} from "./data";
+import { parseProjectConfig } from "./config";
+import { getProjectAttackModeStatus } from "./attack-mode";
+import { sendImmediateMessage, type PipelineOptions } from "./delivery";
+import { esc } from "./http";
 
 export const MONITORING_WINDOWS = [24, 72, 168, 720] as const;
 const HOUR_MS = 3_600_000;
@@ -174,5 +188,157 @@ export async function buildMonitoringReport(
       .map(([endpoint, v]) => ({ endpoint, ...v }))
       .sort((a, b) => a.endpoint.localeCompare(b.endpoint)),
     anomalies,
+  };
+}
+
+export interface DailyDigestResult {
+  sent: boolean;
+  idempotentHit: boolean;
+  skippedReason?: "no_alert_email" | "no_anomalies" | "already_sent";
+  day: string;
+  projectsAffected: number;
+  anomalyCount: number;
+  error?: string;
+}
+
+export function dailyDigestIdempotencyKey(instanceId: string, day: string): string {
+  return `s5-daily-digest:${instanceId}:${day}`;
+}
+
+/**
+ * S5 daily security summary email (design/17-security.md 17.3 "Monitoring"):
+ * Runs from the periodic cron, checks the last 24h anomalies across all active projects,
+ * skips silently when no alert address is configured or nothing unusual happened, and sends
+ * at most one summary per UTC day using a per-day idempotency key through the delivery pipeline.
+ */
+export async function sendDailySecurityDigest(
+  env: Env,
+  opts: PipelineOptions & { nowMs?: number } = {},
+): Promise<DailyDigestResult> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+
+  const alertEmail = (await getInstanceDefault(env, "alert_email"))?.trim() ?? "";
+  if (!alertEmail) {
+    return {
+      sent: false,
+      idempotentHit: false,
+      skippedReason: "no_alert_email",
+      day,
+      projectsAffected: 0,
+      anomalyCount: 0,
+    };
+  }
+
+  const instance = await getInstance(env);
+  const instanceId = instance?.id ?? "local";
+  const instName = instance?.name || "Bydel";
+  const idempotencyKey = dailyDigestIdempotencyKey(instanceId, day);
+
+  const existing = await getMessageByIdempotencyKey(env, idempotencyKey);
+  if (
+    existing &&
+    (existing.status === "handed" ||
+      existing.status === "sent" ||
+      existing.status === "delivered" ||
+      existing.status === "outbox")
+  ) {
+    return {
+      sent: false,
+      idempotentHit: true,
+      skippedReason: "already_sent",
+      day,
+      projectsAffected: 0,
+      anomalyCount: 0,
+    };
+  }
+
+  const projects = (await listProjects(env)).filter((p) => p.status === "active");
+  const flagged: { project: ProjectRow; report: MonitoringReport }[] = [];
+  let anomalyCount = 0;
+
+  for (const project of projects) {
+    const cfg = parseProjectConfig(project.config);
+    const attack = await getProjectAttackModeStatus(env, project.id, cfg);
+    const report = await buildMonitoringReport(scope(env, project.id), 24, {
+      nowMs,
+      attackActive: attack.active,
+    });
+    if (report.anomalies.length > 0) {
+      flagged.push({ project, report });
+      anomalyCount += report.anomalies.length;
+    }
+  }
+
+  if (flagged.length === 0) {
+    return {
+      sent: false,
+      idempotentHit: false,
+      skippedReason: "no_anomalies",
+      day,
+      projectsAffected: 0,
+      anomalyCount: 0,
+    };
+  }
+
+  const baseUrl = instance?.public_url ? instance.public_url.replace(/\/+$/, "") : "";
+  const subject = `[${instName}] Security summary (${day}): ${anomalyCount} ${anomalyCount === 1 ? "notice" : "notices"} across ${flagged.length} ${flagged.length === 1 ? "project" : "projects"}`;
+
+  const textLines: string[] = [
+    `Daily security summary for ${instName} (${day} UTC, last 24 hours).`,
+    "",
+  ];
+  const htmlParts: string[] = [
+    `<p>Daily security summary for <strong>${esc(instName)}</strong> (${esc(day)} UTC, last 24 hours).</p>`,
+  ];
+
+  for (const { project, report } of flagged) {
+    const { totals } = report;
+    const secUrl = baseUrl ? `${baseUrl}/admin/#/p/${encodeURIComponent(project.id)}/security` : "";
+    textLines.push(`${project.name} (${project.id})`);
+    textLines.push(
+      `  24h counts: ${totals.signups} signups, ${totals.confirmed} confirmed, ${totals.blocked} refused`,
+    );
+    for (const a of report.anomalies) {
+      textLines.push(`  - [${a.level.toUpperCase()}] ${a.message}`);
+    }
+    if (secUrl) textLines.push(`  Review: ${secUrl}`);
+    textLines.push("");
+
+    htmlParts.push(`<h3>${esc(project.name)} <code>(${esc(project.id)})</code></h3>`);
+    htmlParts.push(
+      `<p>24h counts: ${totals.signups} signups, ${totals.confirmed} confirmed, ${totals.blocked} refused.</p>`,
+    );
+    htmlParts.push("<ul>");
+    for (const a of report.anomalies) {
+      htmlParts.push(`<li><strong>${esc(a.level.toUpperCase())}:</strong> ${esc(a.message)}</li>`);
+    }
+    htmlParts.push("</ul>");
+    if (secUrl) {
+      htmlParts.push(`<p><a href="${esc(secUrl)}">Open security screen</a></p>`);
+    }
+  }
+
+  const outcome = await sendImmediateMessage(
+    env,
+    {
+      projectId: DEFAULT_PROJECT_ID,
+      categoryId: "confirm",
+      to: alertEmail,
+      subject,
+      html: htmlParts.join("\n"),
+      text: textLines.join("\n").trimEnd(),
+      idempotencyKey,
+    },
+    opts,
+  );
+
+  return {
+    sent: outcome.ok && !outcome.idempotentHit,
+    idempotentHit: Boolean(outcome.idempotentHit),
+    day,
+    projectsAffected: flagged.length,
+    anomalyCount,
+    ...(outcome.ok ? {} : { error: outcome.error ?? outcome.code ?? "send_failed" }),
   };
 }

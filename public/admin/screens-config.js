@@ -43,6 +43,8 @@ import {
   sectionHead,
   skeletonRows,
   switchControl,
+  emailPreviewFrame,
+  setEmailPreviewHtml,
   tag,
   toast,
   typeBadge,
@@ -310,7 +312,7 @@ export const categoriesScreen = {
 // --- Editor helpers: split editor + live preview ------------------------------
 
 function previewPane(title) {
-  const frame = el("iframe", { class: "preview-frame", title, sandbox: "allow-same-origin", srcdoc: "" });
+  const frame = emailPreviewFrame(title);
   const meta = el("div", { class: "preview-meta" });
   const status = el("span", { class: "section-meta", "aria-live": "polite" }, "preview");
   const text = el("pre", { class: "plain-pre" }, "");
@@ -323,7 +325,7 @@ function previewPane(title) {
   return {
     pane,
     set(res, metaNode) {
-      frame.srcdoc = res.html || "";
+      setEmailPreviewHtml(frame, res.html || "");
       text.textContent = res.text || "";
       meta.replaceChildren(metaNode || "");
       status.textContent = "up to date";

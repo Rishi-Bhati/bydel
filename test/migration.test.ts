@@ -135,5 +135,67 @@ describe("0002_multi_project migration from single-project 0001_init", () => {
     }>();
     expect(delivery?.type).toBe("delivered");
     expect(delivery?.detail).toContain("prov-123");
+
+    // 5. Verify fresh 0002 seed uses real newlines, not literal backslash-n.
+    const defaultLayout = await env.DB.prepare(
+      "SELECT text FROM layouts WHERE project_id = 'default' AND id = 'default'",
+    ).first<{ text: string }>();
+    expect(defaultLayout?.text).toBe(
+      "{{content}}\n\n{{footer_address}}\nManage: {{manage_url}}\nUnsubscribe: {{unsubscribe_url}}",
+    );
+    expect(defaultLayout?.text).not.toContain("\\n");
+  });
+});
+
+describe("0017_fix_default_layout_newlines migration", () => {
+  const BROKEN_SEED =
+    "{{content}}\\n\\n{{footer_address}}\\nManage: {{manage_url}}\\nUnsubscribe: {{unsubscribe_url}}";
+  const FIXED_SEED =
+    "{{content}}\n\n{{footer_address}}\nManage: {{manage_url}}\nUnsubscribe: {{unsubscribe_url}}";
+
+  it("repairs untouched rows with literal backslash-n while leaving user-edited layouts alone", async () => {
+    const hasLayouts = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'layouts'",
+    ).first<{ name: string }>();
+    if (!hasLayouts) {
+      await execSqlScript(env.MIGRATION_0001_SQL);
+      await execSqlScript(env.MIGRATION_0002_SQL);
+    }
+
+    // Simulate an existing install that ran the old 0002 seed (literal \n) plus a user-edited layout.
+    await env.DB.prepare(
+      "UPDATE layouts SET text = ?, updated_at = '2026-12-01T00:00:00.000Z' WHERE project_id = 'default' AND id = 'default'",
+    )
+      .bind(BROKEN_SEED)
+      .run();
+
+    const userCustomText = "{{content}}\\nCustom footer {{footer_address}} {{unsubscribe_url}}";
+    await env.DB.prepare(
+      `INSERT INTO layouts (project_id, id, name, html, text, updated_at)
+       VALUES ('default', 'custom', 'Custom', '{{content}}<p>{{footer_address}}</p><a href="{{unsubscribe_url}}">Unsub</a>', ?, '2026-12-02T00:00:00.000Z')`,
+    )
+      .bind(userCustomText)
+      .run();
+
+    const m0017 = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0017_"));
+    expect(m0017).toBeDefined();
+    for (const stmt of m0017!.queries) {
+      await env.DB.prepare(stmt).run();
+    }
+
+    const repaired = await env.DB.prepare(
+      "SELECT text FROM layouts WHERE project_id = 'default' AND id = 'default'",
+    ).first<{ text: string }>();
+    expect(repaired?.text).toBe(FIXED_SEED);
+    expect(repaired?.text).not.toContain("\\n");
+
+    const custom = await env.DB.prepare(
+      "SELECT text, updated_at FROM layouts WHERE project_id = 'default' AND id = 'custom'",
+    ).first<{ text: string; updated_at: string }>();
+    expect(custom?.text).toBe(userCustomText);
+    expect(custom?.updated_at).toBe("2026-12-02T00:00:00.000Z");
+
+    const health = await checkHealth(env);
+    expect(health.instance?.schema_version).toBe(17);
   });
 });

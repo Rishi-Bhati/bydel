@@ -35,6 +35,7 @@ import {
   sectionHead,
   segmented,
   skeletonRows,
+  emailPreviewFrame,
   switchControl,
   tag,
   toast,
@@ -250,7 +251,7 @@ export const integrateScreen = {
     ), { node: d.requests.length ? "live" : "wait" }));
 
     // 5. Test signup
-    const frame = d.confirmPreview ? el("iframe", { class: "preview-frame is-short", title: "Confirmation email preview", sandbox: "allow-same-origin", srcdoc: d.confirmPreview.html || "" }) : null;
+    const frame = d.confirmPreview ? emailPreviewFrame("Confirmation email preview", d.confirmPreview.html || "", "preview-frame is-short") : null;
     canvas.appendChild(row("TEST", el("div", { class: "stack measure" },
       sectionHead("Send a test signup", null),
       el("p", { class: "prose-note" }, "Open the hosted signup page and sign up with your own address. The request appears in the live check; with the Outbox connection the confirmation lands in this project's Outbox instead of an inbox."),

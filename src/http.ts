@@ -4,6 +4,10 @@ export type Json = Record<string, unknown>;
 export const ADMIN_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
+/** Sandboxed CSP for /admin/preview-frame.html: scripts blocked, inline email styles allowed, same-origin framing only. */
+export const EMAIL_PREVIEW_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; frame-ancestors 'self'";
+
 /** Strict CSP for hosted public pages (/subscribe, /manage, /unsubscribe); allows Turnstile widget. */
 export const PUBLIC_PAGE_CSP =
   "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data:; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
@@ -54,6 +58,22 @@ export function withAdminSecurityHeaders(response: Response): Response {
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "strict-origin-when-cross-origin");
   headers.set("x-frame-options", "DENY");
+  headers.set("x-robots-tag", "noindex, nofollow");
+  headers.set("cache-control", "no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/** Attach sandboxed email preview headers (no scripts, inline styles allowed, same-origin framing only). */
+export function withEmailPreviewHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("content-security-policy", EMAIL_PREVIEW_CSP);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-frame-options", "SAMEORIGIN");
   headers.set("x-robots-tag", "noindex, nofollow");
   headers.set("cache-control", "no-store");
   return new Response(response.body, {
