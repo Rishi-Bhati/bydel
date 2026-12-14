@@ -55,6 +55,7 @@ function statsDeltaStmt(
 function latencySampleStmt(
   db: D1Database,
   bucket: string,
+  projectId: string,
   connectionId: string,
   kind: MessageLatencyKind,
   ms: number,
@@ -62,14 +63,14 @@ function latencySampleStmt(
   const clamped = Math.max(0, Math.round(ms));
   return db
     .prepare(
-      `INSERT INTO message_latency (bucket_hour, connection_id, kind, ms)
-       SELECT ?, ?, ?, ?
+      `INSERT INTO message_latency (bucket_hour, project_id, connection_id, kind, ms)
+       SELECT ?, ?, ?, ?, ?
        WHERE (
          SELECT COUNT(*) FROM message_latency
-         WHERE bucket_hour = ? AND connection_id = ? AND kind = ?
+         WHERE bucket_hour = ? AND project_id = ? AND connection_id = ? AND kind = ?
        ) < ?`,
     )
-    .bind(bucket, connectionId, kind, clamped, bucket, connectionId, kind, LATENCY_SAMPLES_PER_HOUR);
+    .bind(bucket, projectId, connectionId, kind, clamped, bucket, projectId, connectionId, kind, LATENCY_SAMPLES_PER_HOUR);
 }
 
 function sendCountStmts(db: D1Database, day: string, scopes: string[], n: number): D1PreparedStatement[] {
@@ -259,9 +260,13 @@ export async function finishMessageSend(
 
     if (input.latencyMs !== undefined) {
       const sampleBucket = bucketHour(input.finishedAt);
-      stmts.push(latencySampleStmt(env.DB, sampleBucket, input.connectionId, "created_to_handed", input.latencyMs));
+      stmts.push(
+        latencySampleStmt(env.DB, sampleBucket, input.projectId, input.connectionId, "created_to_handed", input.latencyMs),
+      );
       if (input.isImmediate) {
-        stmts.push(latencySampleStmt(env.DB, sampleBucket, input.connectionId, "immediate_to_handed", input.latencyMs));
+        stmts.push(
+          latencySampleStmt(env.DB, sampleBucket, input.projectId, input.connectionId, "immediate_to_handed", input.latencyMs),
+        );
       }
     }
   }
@@ -496,7 +501,14 @@ export async function finishCampaignBatchSend(
     );
     if (input.latencyMs !== undefined) {
       stmts.push(
-        latencySampleStmt(env.DB, bucketHour(input.finishedAt), input.connectionId, "created_to_handed", input.latencyMs),
+        latencySampleStmt(
+          env.DB,
+          bucketHour(input.finishedAt),
+          input.projectId,
+          input.connectionId,
+          "created_to_handed",
+          input.latencyMs,
+        ),
       );
     }
   }
@@ -648,6 +660,7 @@ export async function recordEventAndApplyMessageUpdate(
         latencySampleStmt(
           env.DB,
           bucketHour(input.deliveredAt),
+          m.project_id,
           m.connection_id,
           "handed_to_delivered",
           deliveredMs - handedMs,
@@ -1016,6 +1029,7 @@ export interface DashboardLatencyRow {
 export async function getDashboardLatency(env: Env, f: DashboardFilter): Promise<DashboardLatencyRow[]> {
   const clauses = ["bucket_hour >= ?", "bucket_hour < ?"];
   const args: unknown[] = [f.fromIso, f.toIso];
+  if (f.projectId) { clauses.push("project_id = ?"); args.push(f.projectId); }
   if (f.connectionId) { clauses.push("connection_id = ?"); args.push(f.connectionId); }
   const where = clauses.join(" AND ");
   const { results } = await env.DB.prepare(
@@ -1219,7 +1233,19 @@ export async function getConnectionHealth(env: Env, opts: { projectId?: string; 
   const dayAgo = new Date(nowMs - 86_400_000).toISOString();
   const todayStart = `${nowIso.slice(0, 10)}T00:00:00.000Z`;
   const projCond = opts.projectId ? "AND m.project_id = ?" : "";
+  const evProjCond = opts.projectId ? "AND e.project_id = ?" : "";
   const projArgs: unknown[] = opts.projectId ? [opts.projectId] : [];
+  const connFilterWhere = opts.projectId
+    ? `WHERE (
+         c.is_default = 1
+         OR EXISTS (SELECT 1 FROM messages m WHERE m.connection_id = c.id AND m.project_id = ?)
+         OR EXISTS (SELECT 1 FROM delivery_events e WHERE e.connection_id = c.id AND e.project_id = ?)
+         OR EXISTS (SELECT 1 FROM senders s WHERE s.connection_id = c.id AND s.project_id = ?)
+       )`
+    : "";
+  const connFilterArgs: unknown[] = opts.projectId
+    ? [opts.projectId, opts.projectId, opts.projectId]
+    : [];
   const { results } = await env.DB.prepare(
     `SELECT
        c.id, c.adapter, c.label, c.is_default, c.daily_cap, c.max_per_minute, c.status,
@@ -1227,11 +1253,12 @@ export async function getConnectionHealth(env: Env, opts: { projectId?: string; 
        (SELECT COUNT(*) FROM messages m WHERE m.connection_id = c.id AND m.created_at >= ? ${projCond} AND m.status IN ('sent','delivered','handed','outbox')) AS ok_last_hour,
        (SELECT MAX(delivered_at) FROM messages m WHERE m.connection_id = c.id ${projCond} AND m.status = 'delivered') AS last_success_at,
        (SELECT error FROM messages m WHERE m.connection_id = c.id ${projCond} AND m.status = 'failed' AND error IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS last_error,
-       (SELECT MAX(created_at) FROM delivery_events e WHERE e.connection_id = c.id) AS last_webhook_at,
+       (SELECT MAX(created_at) FROM delivery_events e WHERE e.connection_id = c.id ${evProjCond}) AS last_webhook_at,
        (SELECT COUNT(*) FROM messages m WHERE m.connection_id = c.id AND m.created_at >= ? ${projCond}) AS today_count
      FROM connections c
+     ${connFilterWhere}
      ORDER BY c.id ASC`,
-  ).bind(hourAgo, ...projArgs, hourAgo, ...projArgs, ...projArgs, ...projArgs, todayStart, ...projArgs).all<Omit<ConnectionHealthRow, "failure_rate_last_hour" | "last_10_all_failed" | "state">>();
+  ).bind(hourAgo, ...projArgs, hourAgo, ...projArgs, ...projArgs, ...projArgs, ...projArgs, todayStart, ...projArgs, ...connFilterArgs).all<Omit<ConnectionHealthRow, "failure_rate_last_hour" | "last_10_all_failed" | "state">>();
   const rows = (results ?? []) as Omit<ConnectionHealthRow, "failure_rate_last_hour" | "last_10_all_failed" | "state">[];
   const out: ConnectionHealthRow[] = [];
   for (const r of rows) {

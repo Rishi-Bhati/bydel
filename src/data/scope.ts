@@ -715,10 +715,13 @@ export function scope(env: Env, projectId: string) {
         ...args,
       );
       const rows = await all<SuppressionRow>(
-        `SELECT s.email, s.reason, s.project_id, s.created_at
+        `SELECT s.email, s.reason,
+                CASE WHEN s.project_id = ? THEN s.project_id ELSE NULL END AS project_id,
+                s.created_at
          FROM suppressions s ${clause}
          ORDER BY s.created_at DESC
          LIMIT ? OFFSET ?`,
+        projectId,
         ...args,
         limit,
         offset,
