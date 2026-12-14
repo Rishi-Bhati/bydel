@@ -50,6 +50,104 @@ import {
   validateTemplateContent,
 } from "./email-config";
 
+const ALLOWED_INSTANCE_DEFAULT_KEYS = new Set([
+  "daily_cap",
+  "immediate_reserve",
+  "default_connection_id",
+  "fallback_layout",
+  "confirmation",
+  "important_complaint_threshold",
+  "retention_days",
+  "alert_email",
+]);
+
+function validateInstanceDefaultsMap(
+  input: Record<string, unknown>,
+  prefix: string,
+): { problems: ImportProblem[]; sanitized: Record<string, string | null> } {
+  const problems: ImportProblem[] = [];
+  const sanitized: Record<string, string | null> = {};
+
+  for (const [k, v] of Object.entries(input)) {
+    if (!ALLOWED_INSTANCE_DEFAULT_KEYS.has(k)) continue;
+    const p = `${prefix}.${k}`;
+    if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) {
+      sanitized[k] = null;
+      continue;
+    }
+
+    switch (k) {
+      case "daily_cap": {
+        const cap = Number(v);
+        if (!Number.isInteger(cap) || cap < 1 || cap > 1_000_000) {
+          problems.push({ path: p, code: "invalid_daily_cap", message: "daily_cap must be an integer between 1 and 1,000,000." });
+        } else {
+          sanitized[k] = String(cap);
+        }
+        break;
+      }
+      case "immediate_reserve": {
+        const res = Number(v);
+        if (!Number.isInteger(res) || res < 0 || res > 100_000) {
+          problems.push({ path: p, code: "invalid_immediate_reserve", message: "immediate_reserve must be an integer between 0 and 100,000." });
+        } else {
+          sanitized[k] = String(res);
+        }
+        break;
+      }
+      case "confirmation": {
+        const val = String(v).trim();
+        if (val !== "on" && val !== "off") {
+          problems.push({ path: p, code: "invalid_confirmation", message: 'confirmation must be "on" or "off".' });
+        } else {
+          sanitized[k] = val;
+        }
+        break;
+      }
+      case "important_complaint_threshold": {
+        const thr = Number(v);
+        if (!Number.isFinite(thr) || thr <= 0 || thr > 1) {
+          problems.push({ path: p, code: "invalid_important_complaint_threshold", message: "important_complaint_threshold must be > 0 and <= 1." });
+        } else {
+          sanitized[k] = String(thr);
+        }
+        break;
+      }
+      case "retention_days": {
+        const days = Number(v);
+        if (!Number.isInteger(days) || days < 1 || days > 3650) {
+          problems.push({ path: p, code: "invalid_retention_days", message: "retention_days must be an integer between 1 and 3650." });
+        } else {
+          sanitized[k] = String(days);
+        }
+        break;
+      }
+      case "alert_email": {
+        const raw = String(v).trim();
+        const email = normalizeEmail(raw);
+        if (/[\r\n]/.test(raw) || !email) {
+          problems.push({ path: p, code: "invalid_alert_email", message: "alert_email must be a valid email address." });
+        } else {
+          sanitized[k] = email;
+        }
+        break;
+      }
+      case "default_connection_id":
+      case "fallback_layout": {
+        const raw = String(v).trim();
+        if (raw.length > 120 || /[\r\n]/.test(raw)) {
+          problems.push({ path: p, code: `invalid_${k}`, message: `${k} must be a single line under 120 characters.` });
+        } else {
+          sanitized[k] = raw;
+        }
+        break;
+      }
+    }
+  }
+
+  return { problems, sanitized };
+}
+
 export interface ExportedConnection {
   id: string;
   adapter: string;
@@ -504,6 +602,28 @@ export async function importConfig(
     });
   }
 
+  let sanitizedInstanceDefaults: Record<string, string | null> | null = null;
+  if (bundle.instance_defaults !== undefined) {
+    if (
+      !bundle.instance_defaults ||
+      typeof bundle.instance_defaults !== "object" ||
+      Array.isArray(bundle.instance_defaults)
+    ) {
+      problems.push({
+        path: "instance_defaults",
+        code: "invalid_instance_defaults",
+        message: "instance_defaults must be an object.",
+      });
+    } else {
+      const defCheck = validateInstanceDefaultsMap(
+        bundle.instance_defaults as Record<string, unknown>,
+        "instance_defaults",
+      );
+      problems.push(...defCheck.problems);
+      sanitizedInstanceDefaults = defCheck.sanitized;
+    }
+  }
+
   if (problems.length) return { ok: false, problems };
 
   const summary: ImportSummary = {
@@ -560,10 +680,12 @@ export async function importConfig(
     const adapterKind = String(rawConn.adapter).trim();
     const adapter = getAdapter(adapterKind)!;
     const label = typeof rawConn.label === "string" && rawConn.label.trim() ? rawConn.label.trim().slice(0, 120) : id;
-    const settingsObj =
+    const rawSettingsObj =
       rawConn.settings && typeof rawConn.settings === "object" && !Array.isArray(rawConn.settings)
-        ? rawConn.settings
+        ? (rawConn.settings as ConnectionSettings)
         : {};
+    // Strip any schema-secret keys so secrets cannot be smuggled into plaintext connection settings.
+    const settingsObj = stripSecretSettings(adapter, rawSettingsObj);
     const maxPerMinute =
       typeof rawConn.max_per_minute === "number" && rawConn.max_per_minute > 0
         ? Math.floor(rawConn.max_per_minute)
@@ -610,28 +732,13 @@ export async function importConfig(
     summary.connections_imported++;
   }
 
-  // Apply instance_defaults
-  if (
-    bundle.instance_defaults &&
-    typeof bundle.instance_defaults === "object" &&
-    !Array.isArray(bundle.instance_defaults)
-  ) {
-    const allowedDefaultKeys = new Set([
-      "daily_cap",
-      "immediate_reserve",
-      "default_connection_id",
-      "fallback_layout",
-      "confirmation",
-      "important_complaint_threshold",
-      "retention_days",
-      "alert_email",
-    ]);
-    for (const [k, v] of Object.entries(bundle.instance_defaults as Record<string, unknown>)) {
-      if (!allowedDefaultKeys.has(k)) continue;
-      if (v === null || v === undefined) {
+  // Apply validated instance_defaults
+  if (sanitizedInstanceDefaults) {
+    for (const [k, v] of Object.entries(sanitizedInstanceDefaults)) {
+      if (v === null) {
         await deleteInstanceDefault(env, k);
       } else {
-        await setInstanceDefault(env, k, String(v));
+        await setInstanceDefault(env, k, v);
       }
     }
     summary.instance_updated = true;
@@ -831,6 +938,16 @@ export async function revertConfigHistoryEntry(
         });
       } else {
         const b = before as SenderRow;
+        const fromAddr = typeof b.from_address === "string" ? b.from_address : "";
+        if (/[\r\n]/.test(fromAddr) || !normalizeEmail(fromAddr)) {
+          return { ok: false, code: "invalid_from_address", status: 400 };
+        }
+        if (typeof b.from_name === "string" && /[\r\n]/.test(b.from_name)) {
+          return { ok: false, code: "invalid_from_name", status: 400 };
+        }
+        if (b.reply_to && (/[\r\n]/.test(b.reply_to) || !normalizeEmail(b.reply_to))) {
+          return { ok: false, code: "invalid_reply_to", status: 400 };
+        }
         if (current) {
           await db.updateSender(entry.entity_id, {
             label: b.label,
@@ -882,6 +999,15 @@ export async function revertConfigHistoryEntry(
         });
       } else {
         const b = before as CategoryRow;
+        if (!VALID_CAT_TYPES.has(b.type)) {
+          return { ok: false, code: "invalid_category_type", status: 400 };
+        }
+        if (b.priority && !VALID_PRIORITIES.has(b.priority)) {
+          return { ok: false, code: "invalid_priority", status: 400 };
+        }
+        if (b.reply_to && (/[\r\n]/.test(b.reply_to) || !normalizeEmail(b.reply_to))) {
+          return { ok: false, code: "invalid_reply_to", status: 400 };
+        }
         if (current) {
           await db.updateCategory(entry.entity_id, {
             type: b.type,
@@ -941,6 +1067,16 @@ export async function revertConfigHistoryEntry(
         });
       } else {
         const b = before as LayoutRow;
+        const cats = await db.listCategories();
+        const needsUnsub = cats.some(
+          (c) => (c.type === "topic" || c.type === "important") && (c.layout_id === entry.entity_id || (!c.layout_id && entry.entity_id === "default")),
+        );
+        const lProbs = validateLayoutContent(String(b.html ?? ""), String(b.text ?? ""), {
+          requireUnsubscribeAndFooter: needsUnsub,
+        });
+        if (lProbs.length > 0) {
+          return { ok: false, code: lProbs[0]!.code, status: 400 };
+        }
         if (current) {
           await db.updateLayout(entry.entity_id, { name: b.name, html: b.html, text: b.text, at });
         } else {
@@ -976,6 +1112,16 @@ export async function revertConfigHistoryEntry(
         });
       } else {
         const b = before as TemplateRow;
+        const cat = await db.getCategory(entry.entity_id);
+        const tProbs = validateTemplateContent(
+          String(b.subject ?? ""),
+          String(b.preheader ?? ""),
+          String(b.body_md ?? ""),
+          { allowVars: cat?.type === "transactional" },
+        );
+        if (tProbs.length > 0) {
+          return { ok: false, code: tProbs[0]!.code, status: 400 };
+        }
         const after = await db.upsertTemplate({
           categoryId: entry.entity_id,
           subject: b.subject,
@@ -1035,17 +1181,38 @@ export async function revertConfigHistoryEntry(
       const currentInst = await getInstance(env);
       const currentDefaults = await getInstanceDefaults(env);
       const bInst = (b.instance ?? b) as Record<string, unknown>;
-      await updateInstance(env, {
-        name: typeof bInst.name === "string" ? bInst.name : undefined,
-        public_url: typeof bInst.public_url === "string" ? bInst.public_url : undefined,
-      });
-      if (b.defaults && typeof b.defaults === "object" && !Array.isArray(b.defaults)) {
-        const nextDefaults = b.defaults as Record<string, string>;
-        for (const k of Object.keys(currentDefaults)) {
-          if (!(k in nextDefaults)) await deleteInstanceDefault(env, k);
+      if (typeof bInst.public_url === "string" && bInst.public_url.trim()) {
+        try {
+          const parsedUrl = new URL(bInst.public_url.trim());
+          if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+            return { ok: false, code: "invalid_public_url", status: 400 };
+          }
+        } catch {
+          return { ok: false, code: "invalid_public_url", status: 400 };
         }
-        for (const [k, v] of Object.entries(nextDefaults)) {
-          await setInstanceDefault(env, k, String(v));
+      }
+      let nextDefaultsSanitized: Record<string, string | null> | null = null;
+      if (b.defaults !== undefined) {
+        if (!b.defaults || typeof b.defaults !== "object" || Array.isArray(b.defaults)) {
+          return { ok: false, code: "invalid_instance_defaults", status: 400 };
+        }
+        const defCheck = validateInstanceDefaultsMap(b.defaults as Record<string, unknown>, "defaults");
+        if (defCheck.problems.length > 0) {
+          return { ok: false, code: defCheck.problems[0]!.code, status: 400 };
+        }
+        nextDefaultsSanitized = defCheck.sanitized;
+      }
+      await updateInstance(env, {
+        name: typeof bInst.name === "string" ? bInst.name.trim().slice(0, 120) : undefined,
+        public_url: typeof bInst.public_url === "string" ? bInst.public_url.trim().slice(0, 300) : undefined,
+      });
+      if (nextDefaultsSanitized) {
+        for (const k of Object.keys(currentDefaults)) {
+          if (!(k in nextDefaultsSanitized)) await deleteInstanceDefault(env, k);
+        }
+        for (const [k, v] of Object.entries(nextDefaultsSanitized)) {
+          if (v === null) await deleteInstanceDefault(env, k);
+          else await setInstanceDefault(env, k, v);
         }
       }
       const afterInst = await getInstance(env);

@@ -158,6 +158,7 @@ async function testConnection(conn: Connection): Promise<CheckResult> {
     res = await doFetch(`${RESEND_API_BASE}/domains?limit=1`, {
       method: "GET",
       headers: resendHeaders(apiKey),
+      redirect: "manual",
     });
   } catch {
     return { ok: false, code: "unreachable", message: "Could not reach Resend API." };
@@ -204,6 +205,7 @@ async function checkSender(conn: Connection, sender: string): Promise<CheckResul
       res = await doFetch(url, {
         method: "GET",
         headers: resendHeaders(apiKey),
+        redirect: "manual",
       });
     } catch {
       return { ok: false, code: "unreachable", message: "Could not reach Resend API." };
@@ -273,6 +275,7 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       method: "POST",
       headers,
       body: JSON.stringify(mapResendEmail(msg)),
+      redirect: "manual",
     });
   } catch {
     return { ok: false, code: "unreachable", message: "Network error reaching Resend.", retryable: true };
@@ -326,6 +329,7 @@ async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<Sen
         method: "POST",
         headers,
         body: JSON.stringify(chunk.map(mapResendEmail)),
+        redirect: "manual",
       });
     } catch {
       const failure: SendResult = {
@@ -382,6 +386,7 @@ async function status(conn: Connection, remoteIds: string[]): Promise<StatusUpda
       res = await doFetch(`${RESEND_API_BASE}/emails/${encodeURIComponent(id)}`, {
         method: "GET",
         headers: resendHeaders(apiKey),
+        redirect: "manual",
       });
     } catch {
       throw new Error("Network error reaching Resend.");

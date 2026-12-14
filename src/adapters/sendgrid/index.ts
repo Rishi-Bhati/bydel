@@ -98,7 +98,7 @@ async function request(conn: Connection, path: string, init: RequestInit = {}): 
   headers.set("authorization", `Bearer ${apiKey(conn)}`);
   headers.set("accept", "application/json");
   try {
-    const response = await fetchFor(conn)(`${API}${path}`, { ...init, headers });
+    const response = await fetchFor(conn)(`${API}${path}`, { ...init, headers, redirect: "manual" });
     const text = await response.text().catch(() => "");
     let data: unknown = undefined;
     if (text) {
@@ -229,6 +229,7 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
         "content-type": "application/json",
       },
       body: JSON.stringify(mapMessage(msg)),
+      redirect: "manual",
     });
   } catch {
     return { ok: false, code: "unreachable", message: "Could not reach SendGrid.", retryable: true };

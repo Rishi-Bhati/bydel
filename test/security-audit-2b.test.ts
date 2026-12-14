@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { createClashContext } from "./clash-helpers";
 import {
   addSuppression,
+  getConnection,
   hashPersonEmail,
   isSuppressed,
+  listConfigHistory,
+  recordConfigHistory,
   removeProjectHost,
   scope,
 } from "../src/data";
@@ -14,6 +17,12 @@ import {
   sendCampaignBatch,
   sendImmediateMessage,
 } from "../src/delivery";
+import { importConfig, revertConfigHistoryEntry } from "../src/admin-config-io";
+import { sesAdapter } from "../src/adapters/ses";
+import { resendAdapter } from "../src/adapters/resend";
+import { postmarkAdapter } from "../src/adapters/postmark";
+import { sendgridAdapter } from "../src/adapters/sendgrid";
+import { mailgunAdapter } from "../src/adapters/mailgun";
 
 function extractHttpListUnsubscribe(header: string | undefined): string | null {
   if (!header) return null;
@@ -518,5 +527,233 @@ describe("Security audit 2b regressions", () => {
     expect(sgReplay.ok).toBe(true);
     expect(sgReplay.processed).toBe(0);
     expect(sgReplay.duplicates).toBe(1);
+  });
+
+  it("Finding 13: importConfig strips secret keys and validates instance_defaults; revert validates snapshots", async () => {
+    const ctx = await createClashContext();
+    const projectId = ctx.fixture.projectA;
+
+    // 1) importConfig rejects invalid instance_defaults
+    const badDefaults = await importConfig(
+      env,
+      {
+        version: 1,
+        instance_defaults: { daily_cap: -10, alert_email: "not-an-email" },
+      },
+      { mode: "merge", actor: "test" },
+    );
+    expect(badDefaults.ok).toBe(false);
+    if (!badDefaults.ok) {
+      expect(badDefaults.problems.some((p) => p.path.includes("daily_cap"))).toBe(true);
+      expect(badDefaults.problems.some((p) => p.path.includes("alert_email"))).toBe(true);
+    }
+
+    // 2) importConfig strips secret-schema keys from connection settings
+    const imp = await importConfig(
+      env,
+      {
+        version: 1,
+        connections: [
+          {
+            id: "conn-f13-import",
+            label: "Imported Resend",
+            adapter: "resend",
+            settings: {
+              base_url: "https://api.resend.example.com",
+              api_key: "re_leaked_in_settings_should_be_stripped",
+            },
+            daily_cap: 50,
+            enabled: true,
+          },
+        ],
+      },
+      { mode: "merge", actor: "test" },
+    );
+    expect(imp.ok).toBe(true);
+    const savedConn = await getConnection(env, "conn-f13-import");
+    expect(savedConn).not.toBeNull();
+    const parsedSettings = JSON.parse(savedConn!.settings) as Record<string, unknown>;
+    expect(parsedSettings.api_key).toBeUndefined();
+    expect(parsedSettings.base_url).toBe("https://api.resend.example.com");
+
+    // 3) revertConfigHistoryEntry runs validators and rejects invalid snapshots
+    await recordConfigHistory(env, {
+      projectId,
+      entity: "sender",
+      entityId: "snd-f13-bad",
+      before: {
+        id: "snd-f13-bad",
+        project_id: projectId,
+        label: "Bad Sender",
+        from_email: "not-an-email",
+        from_name: "Bad",
+        reply_to: null,
+        connection_id: "conn-f13-import",
+        daily_cap: null,
+        enabled: 1,
+      },
+      after: null,
+    });
+    const senderHist = await listConfigHistory(env, { projectId, entity: "sender", limit: 5 });
+    const badSenderEntry = senderHist.find((h) => h.entity_id === "snd-f13-bad");
+    expect(badSenderEntry).toBeDefined();
+    const revSender = await revertConfigHistoryEntry(env, badSenderEntry!.id);
+    expect(revSender.ok).toBe(false);
+
+    await recordConfigHistory(env, {
+      projectId: null,
+      entity: "instance",
+      entityId: "instance",
+      before: { defaults: { daily_cap: -5 } },
+      after: { defaults: { daily_cap: 100 } },
+    });
+    const instHist = await listConfigHistory(env, { entity: "instance", limit: 5 });
+    const badInstanceEntry = instHist.find((h) => h.entity_id === "instance");
+    expect(badInstanceEntry).toBeDefined();
+    const revInstance = await revertConfigHistoryEntry(env, badInstanceEntry!.id);
+    expect(revInstance.ok).toBe(false);
+  });
+
+  it("Finding 13: public subscribe runs cheap checks before verifyTurnstileToken", async () => {
+    const ctx = await createClashContext();
+    const projectA = ctx.fixture.projectA;
+    const origFetch = globalThis.fetch;
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("challenges.cloudflare.com/turnstile")) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      return origFetch(input, init);
+    });
+    globalThis.fetch = fetchSpy;
+    try {
+      // Invalid email with a Turnstile token must fail cheaply without calling siteverify
+      const invalidRes = await SELF.fetch(`https://example.com/p/${projectA}/v1/subscribe`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.41" },
+        body: JSON.stringify({
+          email: "not-a-valid-email",
+          turnstile_token: "tok-invalid-email-check",
+        }),
+      });
+      expect(invalidRes.status).toBe(400);
+
+      // Honeypot submission with a Turnstile token must return fake 200 without calling siteverify
+      const hpRes = await SELF.fetch(`https://example.com/p/${projectA}/v1/subscribe`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.42" },
+        body: JSON.stringify({
+          email: "bot@example.com",
+          hp: "filled-by-bot",
+          turnstile_token: "tok-honeypot-check",
+        }),
+      });
+      expect(hpRes.status).toBe(200);
+
+      const turnstileCalls = fetchSpy.mock.calls.filter(([input]) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        return u.includes("challenges.cloudflare.com/turnstile");
+      });
+      expect(turnstileCalls.length).toBe(0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("Finding 13: outbound adapter fetches set redirect: manual and treat 3xx as error", async () => {
+    const sampleMsg = {
+      from: "News <news@example.com>",
+      to: "reader@example.com",
+      subject: "Redirect test",
+      html: "<p>Hi</p>",
+      text: "Hi",
+    };
+
+    const make302Fetch = () => {
+      const redirects: Array<RequestRedirect | undefined> = [];
+      const fn: typeof fetch = async (_input, init) => {
+        redirects.push(init?.redirect);
+        return new Response("", {
+          status: 302,
+          headers: { location: "https://internal.example.com/leak" },
+        });
+      };
+      return { fn, redirects };
+    };
+
+    // SES
+    {
+      const { fn, redirects } = make302Fetch();
+      const res = await sesAdapter.send(
+        {
+          settings: { region: "us-east-1", access_key_id: "AKIAIOSFODNN7EXAMPLE" },
+          secrets: { secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" },
+          fetch: fn,
+        },
+        sampleMsg,
+      );
+      expect(res.ok).toBe(false);
+      expect(redirects).toEqual(["manual"]);
+    }
+
+    // Resend
+    {
+      const { fn, redirects } = make302Fetch();
+      const res = await resendAdapter.send(
+        {
+          settings: { base_url: "https://api.resend.example.com" },
+          secrets: { api_key: "re_test_1234567890" },
+          fetch: fn,
+        },
+        sampleMsg,
+      );
+      expect(res.ok).toBe(false);
+      expect(redirects).toEqual(["manual"]);
+    }
+
+    // Postmark
+    {
+      const { fn, redirects } = make302Fetch();
+      const res = await postmarkAdapter.send(
+        {
+          settings: { base_url: "https://api.postmarkapp.example.com" },
+          secrets: { server_token: "pm_test_1234567890" },
+          fetch: fn,
+        },
+        sampleMsg,
+      );
+      expect(res.ok).toBe(false);
+      expect(redirects).toEqual(["manual"]);
+    }
+
+    // SendGrid
+    {
+      const { fn, redirects } = make302Fetch();
+      const res = await sendgridAdapter.send(
+        {
+          settings: { base_url: "https://api.sendgrid.example.com" },
+          secrets: { api_key: "SG.test_1234567890" },
+          fetch: fn,
+        },
+        sampleMsg,
+      );
+      expect(res.ok).toBe(false);
+      expect(redirects).toEqual(["manual"]);
+    }
+
+    // Mailgun
+    {
+      const { fn, redirects } = make302Fetch();
+      const res = await mailgunAdapter.send(
+        {
+          settings: { domain: "mg.example.com", region: "us" },
+          secrets: { api_key: "key-test-1234567890" },
+          fetch: fn,
+        },
+        sampleMsg,
+      );
+      expect(res.ok).toBe(false);
+      expect(redirects).toEqual(["manual"]);
+    }
   });
 });

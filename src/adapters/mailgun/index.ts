@@ -136,7 +136,7 @@ async function request(conn: Connection, path: string, init: RequestInit = {}): 
   headers.set("authorization", `Basic ${btoa(`api:${apiKey(conn)}`)}`);
   headers.set("accept", "application/json");
   try {
-    const response = await fetchFor(conn)(`${baseUrl(conn)}${path}`, { ...init, headers });
+    const response = await fetchFor(conn)(`${baseUrl(conn)}${path}`, { ...init, headers, redirect: "manual" });
     const text = await response.text().catch(() => "");
     let data: unknown = undefined;
     if (text) {
@@ -279,6 +279,7 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       method: "POST",
       headers: { authorization: `Basic ${btoa(`api:${apiKey(conn)}`)}` },
       body: mapMessage(msg),
+      redirect: "manual",
     });
   } catch {
     return { ok: false, code: "unreachable", message: "Could not reach Mailgun.", retryable: true };

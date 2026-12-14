@@ -215,6 +215,7 @@ async function testConnection(conn: Connection): Promise<CheckResult> {
     res = await doFetch(`${POSTMARK_API_BASE}/server`, {
       method: "GET",
       headers: serverHeaders(token),
+      redirect: "manual",
     });
   } catch {
     return { ok: false, code: "unreachable", message: "Could not reach Postmark API." };
@@ -268,6 +269,7 @@ async function checkSender(conn: Connection, sender: string): Promise<CheckResul
       res = await doFetch(`${POSTMARK_API_BASE}/domains?count=${PAGE_SIZE}&offset=${offset}`, {
         method: "GET",
         headers: accountHeaders(accountToken),
+        redirect: "manual",
       });
     } catch {
       return { ok: false, code: "unreachable", message: "Could not reach Postmark API." };
@@ -312,6 +314,7 @@ async function checkSender(conn: Connection, sender: string): Promise<CheckResul
       res = await doFetch(`${POSTMARK_API_BASE}/senders?count=${PAGE_SIZE}&offset=${offset}`, {
         method: "GET",
         headers: accountHeaders(accountToken),
+        redirect: "manual",
       });
     } catch {
       return { ok: false, code: "unreachable", message: "Could not reach Postmark API." };
@@ -372,6 +375,7 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       method: "POST",
       headers: serverHeaders(token, true),
       body: JSON.stringify(mapPostmarkEmail(msg, defaultStream(conn.settings))),
+      redirect: "manual",
     });
   } catch {
     return { ok: false, code: "unreachable", message: "Network error reaching Postmark.", retryable: true };
@@ -406,6 +410,7 @@ async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<Sen
         method: "POST",
         headers: serverHeaders(token, true),
         body: JSON.stringify(chunk.map((m) => mapPostmarkEmail(m, stream))),
+        redirect: "manual",
       });
     } catch {
       const failure: SendResult = {
@@ -463,6 +468,7 @@ async function status(conn: Connection, remoteIds: string[]): Promise<StatusUpda
       res = await doFetch(`${POSTMARK_API_BASE}/messages/outbound/${encodeURIComponent(id)}/details`, {
         method: "GET",
         headers: serverHeaders(token),
+        redirect: "manual",
       });
     } catch {
       throw new Error("Network error reaching Postmark.");

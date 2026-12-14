@@ -957,55 +957,8 @@ async function subscribeV1(
     return json({ ok: false, error: code, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
-  const turnstileToken =
-    str(parsed?.body?.turnstile_token, 2048) || str(parsed?.body?.["cf-turnstile-response"], 2048);
-  let turnstileVerified = false;
-  if (turnstileToken) {
-    // Cap outbound Turnstile siteverify calls per IP before hitting Cloudflare's API.
-    const rlCfg = resolved.config.rate_limits;
-    const verifyLimit =
-      rlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject;
-    const verifyWindow = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
-    const verifyRl = await checkRateLimit(
-      env,
-      request,
-      `${db.projectId}:turnstile_verify`,
-      verifyLimit,
-      verifyWindow,
-    );
-    if (!verifyRl.allowed) {
-      return failSubscribe(
-        rateLimitErrorCode,
-        429,
-        { retry_after: verifyRl.retryAfter },
-        { "retry-after": String(verifyRl.retryAfter) },
-      );
-    }
-    const projectHosts = await db.listHosts();
-    const allowedHostnames = resolveAllowedTurnstileHostnames(resolved, url, projectHosts);
-    const verification = await verifyTurnstileToken(
-      env,
-      db.projectId,
-      turnstileToken,
-      allowedHostnames,
-      clientIp(request, env),
-    );
-    turnstileVerified = verification.ok;
-  }
-
-  const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
-    hasTurnstileToken: turnstileVerified,
-    config: resolved.config,
-  });
-  if (!rl.allowed) {
-    return failSubscribe(
-      rateLimitErrorCode,
-      429,
-      { retry_after: rl.retryAfter },
-      { "retry-after": String(rl.retryAfter) },
-    );
-  }
-
+  // Cheap checks run BEFORE any outbound Turnstile verification so invalid, closed,
+  // honeypot, too-fast, or rate-limited requests never call siteverify or consume tokens.
   if (!(await isSignupOpen(env, resolved))) {
     return failSubscribe("signup_closed", 403);
   }
@@ -1096,7 +1049,7 @@ async function subscribeV1(
     consentSource,
   );
 
-  // Honeypot: fake success without DB write or mail (17.3, S2)
+  // Honeypot: fake success without DB write, Turnstile verify, or mail (17.3, S2)
   if (typeof body.hp === "string" && body.hp.trim().length > 0) {
     const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "honeypot" });
@@ -1111,6 +1064,59 @@ async function subscribeV1(
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "timing_rejected" });
     if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
     return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+  }
+
+  const turnstileToken =
+    str(body.turnstile_token, 2048) || str(body["cf-turnstile-response"], 2048);
+  let turnstileVerified = false;
+  if (turnstileToken) {
+    // Cap outbound Turnstile siteverify calls per IP before hitting Cloudflare's API.
+    const rlCfg = resolved.config.rate_limits;
+    const verifyLimit =
+      rlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject;
+    const verifyWindow = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
+    const verifyRl = await checkRateLimit(
+      env,
+      request,
+      `${db.projectId}:turnstile_verify`,
+      verifyLimit,
+      verifyWindow,
+    );
+    if (!verifyRl.allowed) {
+      return failSubscribe(
+        rateLimitErrorCode,
+        429,
+        { retry_after: verifyRl.retryAfter },
+        { "retry-after": String(verifyRl.retryAfter) },
+        platform,
+        version,
+      );
+    }
+    const projectHosts = await db.listHosts();
+    const allowedHostnames = resolveAllowedTurnstileHostnames(resolved, url, projectHosts);
+    const verification = await verifyTurnstileToken(
+      env,
+      db.projectId,
+      turnstileToken,
+      allowedHostnames,
+      clientIp(request, env),
+    );
+    turnstileVerified = verification.ok;
+  }
+
+  const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
+    hasTurnstileToken: turnstileVerified,
+    config: resolved.config,
+  });
+  if (!rl.allowed) {
+    return failSubscribe(
+      rateLimitErrorCode,
+      429,
+      { retry_after: rl.retryAfter },
+      { "retry-after": String(rl.retryAfter) },
+      platform,
+      version,
+    );
   }
 
   // Automatic & manual attack mode (17.3, 17.4, S3)
