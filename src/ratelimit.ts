@@ -5,6 +5,7 @@ import {
   cleanupRateLimits,
   consumeRollingThrottleBuckets,
   recordRateLimitHit,
+  releaseRollingThrottleBuckets,
   type ConfirmationThrottleCheck,
 } from "./data";
 
@@ -308,4 +309,25 @@ export async function checkConfirmationThrottle(
   }
 
   return res;
+}
+
+/**
+ * Undo confirmation throttle consumption when the email could not be sent
+ * (missing sender, unchecked sender, missing connection, etc., B2).
+ */
+export async function releaseConfirmationThrottle(
+  env: Env,
+  projectId: string,
+  email: string,
+): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  const sessionSecret = requireSecret(env.SESSION_SECRET, "SESSION_SECRET");
+  const [projectDigest, instanceDigest] = await Promise.all([
+    hmacHex(sessionSecret, `confirm-project|${projectId}|${normalized}`),
+    hmacHex(sessionSecret, `confirm-instance|${normalized}`),
+  ]);
+  await releaseRollingThrottleBuckets(env, {
+    projectBucket: `ct:${projectDigest}`,
+    instanceBucket: `ct:${instanceDigest}`,
+  });
 }

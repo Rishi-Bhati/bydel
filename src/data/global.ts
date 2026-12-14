@@ -553,6 +553,22 @@ export async function consumeRollingThrottleBuckets(
   return { allowed: true };
 }
 
+/**
+ * Release previously consumed rolling-window confirmation throttle buckets when the
+ * confirmation mail could not be sent (e.g. missing sender or connection, B2).
+ */
+export async function releaseRollingThrottleBuckets(
+  env: Env,
+  input: { projectBucket: string; instanceBucket: string },
+): Promise<void> {
+  for (const bucket of [input.projectBucket, input.instanceBucket]) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE rate_limits SET count = count - 1 WHERE bucket = ?").bind(bucket),
+      env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ? AND count <= 0").bind(bucket),
+    ]);
+  }
+}
+
 /** Find projects that have expired pending subscribers awaiting clean-up (design/17-security.md 17.2). */
 export async function listProjectsWithExpiredPending(
   env: Env,

@@ -10,6 +10,14 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Unsubscribe, manage, confirmation, and reconfirmation links now preserve each project's custom host or `/p/<project>` base path instead of falling back to the default project path.
 - Campaign batch delivery now excludes addresses recorded in `suppression_hashes` (previously erased addresses) so suppressed recipients never receive campaign mail.
 - The first-run setup page and the CLI authorize page rendered without styling; they now use the admin sign-in design.
+- Expanded `clients/admin-openapi.yaml` and its validation script to cover missing Admin API routes (people export/erase, send keys, senders/categories/layouts/templates/pages/subscribers/outbox, sequences lifecycle, reconfirm, history revert, attack mode, and email dashboard endpoints), and updated API/CLI guides to match live behaviour (`started_at`, `/v1/send`, `/health`, Turnstile, and `config export -p`).
+- Projects created from presets or imported config no longer point `defaults.sender_id` at a missing `"default"` sender; adding a sender to a project with no valid default makes it the default, failed confirmation sends no longer consume the 24-hour resend throttle and are logged in config history and request logs, and project Overview/Integrate screens warn when no sender is configured.
+- Emailed confirmation/manage links and connection webhook URLs now prefer the operator-configured instance `public_url` over `SITE_ORIGIN`.
+- CLI `sequences create` now defaults `--trigger` to `confirmed`, validates trigger names, and requires at least one step (via `--subject`/`--body` or `--steps-file`).
+- CLI `projects get` now formats nested confirmation settings cleanly instead of printing `[object Object]`.
+- Public JSON and form endpoints now reject request bodies larger than 16 KB with `413 Payload Too Large`.
+- Template preview and test sends now render transactional `{{vars.*}}` placeholders (using supplied sample values or leaving missing ones blank) and return a clean 400 on unknown placeholders, and admin endpoints no longer leak stack traces on unexpected errors.
+- Email dashboard overview, breakdowns, and problem rates now count `handed` and `outbox` messages instead of reporting 0 sent.
 - The Docker image build failed on a missing embed bundle; `docker build` and Compose work again (image about 63 MB compressed).
 - The admin pages now carry the full security headers, and email previews render in a sandboxed frame.
 - The default layout's plain-text version had a literal `\n` instead of line breaks.

@@ -268,6 +268,111 @@ describe("H17 email dashboard API", () => {
     expect(after.events).toHaveLength(0);
   });
 
+  it("overview counts handed and outbox statuses across every dashboard metric (B3)", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const a = ctx.fixture.projectA;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM delivery_events"),
+      env.DB.prepare("DELETE FROM message_latency"),
+      env.DB.prepare("DELETE FROM message_stats"),
+      env.DB.prepare("DELETE FROM messages"),
+      env.DB.prepare("DELETE FROM suppressions"),
+    ]);
+    // Handed/terminal statuses: 2 handed, 3 outbox, 1 sent, 2 delivered, 1 bounced (hard),
+    // 1 bounced (soft), 1 complained, 1 failed, 1 unknown => total handed = 13.
+    await insertMessage({ projectId: a, status: "handed", to: "h1@example.com" });
+    await insertMessage({ projectId: a, status: "handed", to: "h2@example.com" });
+    await insertMessage({ projectId: a, status: "outbox", to: "o1@example.com" });
+    await insertMessage({ projectId: a, status: "outbox", to: "o2@example.com" });
+    await insertMessage({ projectId: a, status: "outbox", to: "o3@example.com" });
+    await insertMessage({ projectId: a, status: "sent", to: "s1@example.com" });
+    await insertMessage({ projectId: a, status: "delivered", to: "d1@example.com" });
+    await insertMessage({ projectId: a, status: "delivered", to: "d2@example.com" });
+    const hardId = await insertMessage({ projectId: a, status: "bounced", to: "b1@example.com" });
+    await insertEvent({ projectId: a, messageId: hardId, type: "bounced", bounceKind: "hard" });
+    const softId = await insertMessage({ projectId: a, status: "bounced", to: "b2@example.com" });
+    await insertEvent({ projectId: a, messageId: softId, type: "bounced", bounceKind: "soft" });
+    await insertMessage({ projectId: a, status: "complained", to: "c1@example.com" });
+    await insertMessage({ projectId: a, status: "failed", error: "smtp_err", to: "f1@example.com" });
+    await insertMessage({ projectId: a, status: "unknown", to: "u1@example.com" });
+    // In-flight statuses must NOT count toward handed.
+    await insertMessage({ projectId: a, status: "pending", to: "p1@example.com" });
+    await insertMessage({ projectId: a, status: "sending", to: "p2@example.com" });
+    await insertMessage({ projectId: a, status: "queued", to: "p3@example.com" });
+    // Add one suppression in the period.
+    await env.DB.prepare(
+      "INSERT INTO suppressions (email, reason, project_id, created_at) VALUES (?, 'bounce', ?, ?)",
+    )
+      .bind("b1@example.com", a, iso(1))
+      .run();
+
+    const res = await ctx.adminFetch(`/api/admin/projects/${a}/email/overview?period=7d`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      current: {
+        handed: number;
+        delivered: number;
+        delivery_rate: number;
+        bounced_hard: number;
+        bounced_soft: number;
+        bounced: number;
+        bounce_rate: number;
+        complaints: number;
+        complaint_rate: number;
+        failed: number;
+        unknown: number;
+        in_flight: { pending: number; sending: number; queued: number };
+        suppressions_added: number;
+      };
+      breakdowns: {
+        by_connection: { key: string; handed: number; delivered: number; failed: number; bounced: number; complained: number }[];
+        by_project: { key: string; handed: number }[];
+        by_category: { key: string; handed: number }[];
+        by_domain: { key: string; handed: number }[];
+      };
+    };
+
+    expect(body.current.handed).toBe(13);
+    expect(body.current.delivered).toBe(2);
+    expect(body.current.delivery_rate).toBe(Math.round((2 / 13) * 10000) / 10000);
+    expect(body.current.bounced_hard).toBe(1);
+    expect(body.current.bounced_soft).toBe(1);
+    expect(body.current.bounced).toBe(2);
+    expect(body.current.bounce_rate).toBe(Math.round((2 / 13) * 10000) / 10000);
+    expect(body.current.complaints).toBe(1);
+    expect(body.current.complaint_rate).toBe(Math.round((1 / 13) * 10000) / 10000);
+    expect(body.current.failed).toBe(1);
+    expect(body.current.unknown).toBe(1);
+    expect(body.current.in_flight).toEqual({ pending: 1, sending: 1, queued: 1 });
+    expect(body.current.suppressions_added).toBe(1);
+
+    expect(body.breakdowns.by_connection[0]).toMatchObject({
+      key: "outbox-default",
+      handed: 13,
+      delivered: 2,
+      failed: 1,
+      bounced: 2,
+      complained: 1,
+    });
+    expect(body.breakdowns.by_project[0]).toMatchObject({ key: a, handed: 13 });
+    expect(body.breakdowns.by_category[0]).toMatchObject({ key: "updates", handed: 13 });
+    expect(body.breakdowns.by_domain[0]).toMatchObject({ key: "example.com", handed: 13 });
+
+    // Problems endpoint also uses HANDED_STATUSES for bounce/complaint rates.
+    const probsRes = await ctx.adminFetch(`/api/admin/projects/${a}/email/problems`);
+    expect(probsRes.status).toBe(200);
+    const probs = (await probsRes.json()) as {
+      problems: {
+        high_bounce_rate: { scope: string; key: string; handed: number; bounce_rate: number }[];
+        high_complaint_rate: { scope: string; key: string; handed: number; complaint_rate: number }[];
+      };
+    };
+    const projBounce = probs.problems.high_bounce_rate.find((r) => r.scope === "project" && r.key === a);
+    expect(projBounce).toMatchObject({ handed: 13, bounce_rate: Math.round((2 / 13) * 10000) / 10000 });
+    const projComplaint = probs.problems.high_complaint_rate.find((r) => r.scope === "project" && r.key === a);
+    expect(projComplaint).toMatchObject({ handed: 13, complaint_rate: Math.round((1 / 13) * 10000) / 10000 });
+  });
+
   it("overview figures stay under 200 ms with 1 million messages seeded (21.9)", async () => {
     await createClashContext();
     // Seed 1M physical messages fast: drop secondary indexes, insert in one recursive-CTE

@@ -693,6 +693,571 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+  /api/admin/campaign-drafts:
+    post:
+      summary: Create or idempotently reuse a campaign draft (release-post automation)
+      x-bydel-scope: draft
+      responses:
+        "201":
+          description: Draft created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/sessions/{id}:
+    delete:
+      summary: Revoke a specific admin browser session
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Session revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/connections/{id}/default:
+    post:
+      summary: Set a mail connection as the instance default
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Default connection updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/connections/{id}/events:
+    get:
+      summary: List recent webhook and delivery events for a connection
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Connection events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/history:
+    get:
+      summary: List instance configuration history entries
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Config history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/history/{id}/revert:
+    post:
+      summary: Revert a configuration history entry
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Entry reverted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/people/export:
+    post:
+      summary: Export all data for an email address across projects
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Person data export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/people/erase:
+    post:
+      summary: Erase an email address across all projects
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Person erased
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/connections:
+    get:
+      summary: Email dashboard connection health summary
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Connection health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/domains:
+    get:
+      summary: Email dashboard per-domain delivery breakdown
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Domain stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/events:
+    get:
+      summary: List recent email delivery events
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Delivery events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/messages.csv:
+    get:
+      summary: Export email message log as CSV
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: CSV export
+  /api/admin/projects/{projectId}/overview:
+    get:
+      summary: Project overview stats, funnel, attack mode, and warnings
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Project overview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/senders/{id}:
+    get:
+      summary: Get a project sender
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sender detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    patch:
+      summary: Update a project sender
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sender updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Delete a project sender
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sender deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/senders/{id}/check:
+    post:
+      summary: Verify a project sender through its mail adapter
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sender check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/categories/{id}:
+    get:
+      summary: Get a project category
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Category detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    patch:
+      summary: Update a project category
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Category updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Delete a project category
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Category deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/layouts:
+    get:
+      summary: List project email layouts
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Layout list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a project email layout
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Layout created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/templates:
+    get:
+      summary: List project email templates
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Template list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a project email template
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/templates/{id}/preview:
+    post:
+      summary: Preview a rendered project email template
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Rendered preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/pages:
+    get:
+      summary: List project hosted page texts
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Page texts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/subscribers:
+    get:
+      summary: List project subscribers
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Subscriber list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Add a subscriber to a project
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Subscriber created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/subscribers.csv:
+    get:
+      summary: Export project subscribers as CSV
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: CSV export
+  /api/admin/projects/{projectId}/subscribers/{id}:
+    patch:
+      summary: Update a project subscriber
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Subscriber updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Delete a project subscriber
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Subscriber deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/outbox:
+    get:
+      summary: List project outbox messages
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Outbox list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/send-keys:
+    get:
+      summary: List project transactional send API keys
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Send API keys
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a project transactional send API key
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Send API key created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/sequences/presets:
+    get:
+      summary: List available sequence presets
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Sequence presets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/sequences/{id}:
+    get:
+      summary: Get a project sequence with steps
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sequence detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    patch:
+      summary: Update a project sequence
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sequence updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Delete a project sequence
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sequence deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/sequences/{id}/activate:
+    post:
+      summary: Activate a draft or paused sequence
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sequence activated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/sequences/{id}/pause:
+    post:
+      summary: Pause an active sequence
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sequence paused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/sequences/{id}/test-run:
+    post:
+      summary: Run an ordered outbox test for a sequence
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Sequence test run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/reconfirm:
+    post:
+      summary: Start a reconfirmation campaign for a project
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Reconfirmation started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/security/attack-mode:
+    get:
+      summary: Get project attack mode status
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Attack mode status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Toggle manual attack mode for a project
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Attack mode updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/history:
+    get:
+      summary: List configuration history entries for a project
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Project config history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
 components:
   securitySchemes:
     bearerAuth:

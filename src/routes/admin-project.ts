@@ -8,10 +8,11 @@ import type { Env } from "../env";
 import { handleEmailAdmin } from "./admin-email";
 import { handleSequencesAdmin } from "./admin-sequences";
 import { onSubscriberChannelChanged, onSubscriberUnsubscribed } from "../sequences";
-import { now, siteOrigin, uuid } from "../env";
+import { effectivePublicOrigin, now, siteOrigin, uuid } from "../env";
 import {
   DEFAULT_PROJECT_ID,
   addProjectHost,
+  getInstance,
   getInstanceDefault,
   getProjectHost,
   LIMITS,
@@ -446,12 +447,39 @@ export async function handleProjectAdmin(
 
 // --- project handlers ----------------------------------------------------
 
+type ProjectWarning = { code: string; message: string };
+
+async function computeProjectWarnings(env: Env, projectId: string): Promise<ProjectWarning[]> {
+  const warnings: ProjectWarning[] = [];
+  const emailCfg = await resolveEmailConfig(env, projectId, "confirm");
+  if (!emailCfg.sender.value) {
+    warnings.push({
+      code: "no_sender",
+      message: "No sender: confirmation emails cannot be sent",
+    });
+    return warnings;
+  }
+  try {
+    await resolveConnectionRow(env, {
+      senderConnectionId: emailCfg.sender.value.connection_id,
+      projectConnectionId: emailCfg.connection.value?.id ?? null,
+    });
+  } catch {
+    warnings.push({
+      code: "no_connection",
+      message: "No mail connection: confirmation emails cannot be sent",
+    });
+  }
+  return warnings;
+}
+
 async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope): Promise<Response> {
   const cfg = parseProjectConfig(project.config);
-  const [hosts, instConfirm, stats] = await Promise.all([
+  const [hosts, instConfirm, stats, warnings] = await Promise.all([
     listProjectHosts(env, project.id),
     getInstanceDefault(env, "confirmation"),
     db.overviewStats(new Date(Date.now() - 29 * DAY_MS).toISOString().slice(0, 10)),
+    computeProjectWarnings(env, project.id),
   ]);
   const effectiveConfirmation = resolveEffectiveConfirmationFromConfig(instConfirm, cfg);
   return json({
@@ -464,6 +492,7 @@ async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope)
       hosts: hosts.map((h) => ({ host: h.host, is_primary: h.is_primary === 1 })),
       effective_confirmation: effectiveConfirmation,
       effective_confirmation_summary: formatConfirmationSummary(effectiveConfirmation),
+      warnings,
       counts: {
         subscribed: stats.counts?.subscribed ?? 0,
         pending: stats.counts?.pending ?? 0,
@@ -673,12 +702,13 @@ async function projectOverview(env: Env, project: ProjectRow, db: ProjectScope, 
   const days = Math.min(Math.max(int(url.searchParams.get("days"), 30), 7), 90);
   const since = new Date(Date.now() - (days - 1) * DAY_MS).toISOString().slice(0, 10);
 
-  const [stats, consentSplit, sent, config, attackMode] = await Promise.all([
+  const [stats, consentSplit, sent, config, attackMode, warnings] = await Promise.all([
     db.overviewStats(since),
     db.consentSplit(),
     sentToday(env),
     mailConfig(env),
     getProjectAttackModeStatus(env, project.id, parseProjectConfig(project.config)),
+    computeProjectWarnings(env, project.id),
   ]);
 
   const map = new Map(stats.series.map((r) => [r.day, r.n]));
@@ -719,6 +749,7 @@ async function projectOverview(env: Env, project: ProjectRow, db: ProjectScope, 
     recent: stats.recentCampaigns,
     sending: { sentToday: sent, dailyLimit: config.dailySendLimit },
     attackMode,
+    warnings,
   });
 }
 
@@ -1113,7 +1144,7 @@ async function previewLayoutRoute(
   if (!layout) return fail("not_found", 404);
   const body = (await readJson(request)) ?? {};
   const cfg = parseProjectConfig(project.config);
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const sampleMd = typeof body.body_md === "string" && body.body_md.trim() ? body.body_md : "Hello from **preview**.";
   const rendered = renderLayout(
     {
@@ -1170,6 +1201,17 @@ async function upsertTemplateRoute(
   return json({ ok: true, template: res.template });
 }
 
+function extractPreviewVars(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
 async function previewTemplateRoute(
   request: Request,
   env: Env,
@@ -1183,31 +1225,44 @@ async function previewTemplateRoute(
   const body = (await readJson(request)) ?? {};
   const resolved = await resolveEmailConfig(env, project.id, categoryId);
   const cfg = resolved.projectConfig;
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
+  const allowVars = cat.type === "transactional";
+  const previewVars = allowVars ? (extractPreviewVars(body.vars) ?? {}) : undefined;
 
-  const renderedTpl = renderTemplate(
-    {
-      subject: typeof body.subject === "string" ? body.subject : tpl?.subject ?? `${cat.label} preview`,
-      preheader: typeof body.preheader === "string" ? body.preheader : tpl?.preheader ?? "",
-      body_md: typeof body.body_md === "string" ? body.body_md : tpl?.body_md ?? "_Nothing written yet._",
-    },
-    {
-      brand: {
-        wordmark: cfg.brand.wordmark || project.name,
-        site_url: cfg.brand.site_url || origin,
-        privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
-        footer_address: cfg.brand.footer_address || "123 Example St",
+  let renderedTpl: ReturnType<typeof renderTemplate>;
+  try {
+    renderedTpl = renderTemplate(
+      {
+        subject: typeof body.subject === "string" ? body.subject : tpl?.subject ?? `${cat.label} preview`,
+        preheader: typeof body.preheader === "string" ? body.preheader : tpl?.preheader ?? "",
+        body_md: typeof body.body_md === "string" ? body.body_md : tpl?.body_md ?? "_Nothing written yet._",
       },
-      subscriber: {
-        name: str(body.name, LIMITS.name) || "Alex",
-        email: "alex@example.com",
-        channel: "stable",
+      {
+        brand: {
+          wordmark: cfg.brand.wordmark || project.name,
+          site_url: cfg.brand.site_url || origin,
+          privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
+          footer_address: cfg.brand.footer_address || "123 Example St",
+        },
+        subscriber: {
+          name: str(body.name, LIMITS.name) || "Alex",
+          email: "alex@example.com",
+          channel: "stable",
+        },
+        confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
+        manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
+        unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
+        ...(previewVars ? { vars: previewVars } : {}),
       },
-      confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
-      manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
-      unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
-    },
-  );
+      { allowVars },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.startsWith("unknown_placeholder:")) {
+      return fail("unknown_placeholder", 400, { detail: msg.slice("unknown_placeholder:".length) });
+    }
+    return fail("render_failed", 400);
+  }
 
   const renderedLayout = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
@@ -1256,27 +1311,41 @@ async function testTemplateRoute(
   const tpl = await db.getTemplate(categoryId);
   const resolved = await resolveEmailConfig(env, project.id, categoryId);
   const cfg = resolved.projectConfig;
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
 
-  const renderedTpl = renderTemplate(
-    {
-      subject: `[TEST] ${tpl?.subject ?? cat.label}`,
-      preheader: tpl?.preheader ?? "",
-      body_md: tpl?.body_md ?? "_Test message._",
-    },
-    {
-      brand: {
-        wordmark: cfg.brand.wordmark || project.name,
-        site_url: cfg.brand.site_url || origin,
-        privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
-        footer_address: cfg.brand.footer_address || "",
+  const allowVars = cat.type === "transactional";
+  const testVars = allowVars ? (extractPreviewVars(body?.vars) ?? {}) : undefined;
+
+  let renderedTpl: ReturnType<typeof renderTemplate>;
+  try {
+    renderedTpl = renderTemplate(
+      {
+        subject: `[TEST] ${tpl?.subject ?? cat.label}`,
+        preheader: tpl?.preheader ?? "",
+        body_md: tpl?.body_md ?? "_Test message._",
       },
-      subscriber: { name: "Test", email: to, channel: "stable" },
-      confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
-      manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
-      unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
-    },
-  );
+      {
+        brand: {
+          wordmark: cfg.brand.wordmark || project.name,
+          site_url: cfg.brand.site_url || origin,
+          privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
+          footer_address: cfg.brand.footer_address || "",
+        },
+        subscriber: { name: "Test", email: to, channel: "stable" },
+        confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
+        manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
+        unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
+        ...(testVars ? { vars: testVars } : {}),
+      },
+      { allowVars },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.startsWith("unknown_placeholder:")) {
+      return fail("unknown_placeholder", 400, { detail: msg.slice("unknown_placeholder:".length) });
+    }
+    return fail("render_failed", 400);
+  }
   const rendered = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
     preheader: renderedTpl.preheader,
@@ -1583,7 +1652,7 @@ async function previewProjectCampaign(
   const layoutId = body.layout_id !== undefined ? (body.layout_id ? str(body.layout_id, 64) : null) : row.layout_id;
 
   const resolved = await resolveEmailConfig(env, project.id, row.category_id, { campaignLayoutId: layoutId });
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const cfg = resolved.projectConfig;
   const rendered =
     resolved.layout.source === "builtin"
@@ -1644,7 +1713,7 @@ async function testProjectCampaign(
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const cfg = parseProjectConfig(project.config);
   const rendered = renderEmail({
     subject: `[TEST] ${row.subject}`,

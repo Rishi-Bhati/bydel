@@ -925,7 +925,16 @@ export interface DashboardFigures {
   suppressions_added: number;
 }
 
-const HANDED_STATUSES = ["sent", "delivered", "bounced", "complained", "failed", "unknown"] as const;
+const HANDED_STATUSES = [
+  "handed",
+  "outbox",
+  "sent",
+  "delivered",
+  "bounced",
+  "complained",
+  "failed",
+  "unknown",
+] as const;
 
 function dashRate(num: number, den: number): number {
   return den > 0 ? Math.round((num / den) * 10000) / 10000 : 0;

@@ -47,15 +47,17 @@ export async function resolveProjectEmailBase(
     return { origin, basePath: "", baseUrl: origin };
   }
 
-  if (env.SITE_ORIGIN?.trim()) {
-    const origin = siteOrigin(env);
-    return { origin, basePath: defaultBasePath, baseUrl: `${origin}${defaultBasePath}` };
-  }
-
+  // An explicit public URL set by the operator (first-run setup step 2, Instance settings)
+  // wins over the SITE_ORIGIN deployment var: setup promises it is the base for these links.
   const inst = await getInstance(env);
   const pub = inst?.public_url?.trim().replace(/\/+$/, "");
   if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
     return { origin: pub, basePath: defaultBasePath, baseUrl: `${pub}${defaultBasePath}` };
+  }
+
+  if (env.SITE_ORIGIN?.trim()) {
+    const origin = siteOrigin(env);
+    return { origin, basePath: defaultBasePath, baseUrl: `${origin}${defaultBasePath}` };
   }
 
   if (primaryHost) {

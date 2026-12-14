@@ -24,6 +24,7 @@ describe("22.3 bydel CLI", () => {
   let lastRedirectUri = "";
   let devicePolls = 0;
   let lastDraftRequest: Record<string, unknown> = {};
+  let lastSequenceRequest: Record<string, unknown> = {};
   const seenDraftKeys = new Set<string>();
 
   before(async () => {
@@ -108,6 +109,22 @@ describe("22.3 bydel CLI", () => {
           rows: [{ id: "alpha", name: "Alpha", status: "active", counts: { subscribed: 12 } }],
         });
       }
+      if (url.pathname === "/api/admin/projects/alpha" && req.method === "GET") {
+        return send(200, {
+          ok: true,
+          project: {
+            id: "alpha",
+            name: "Alpha",
+            status: "active",
+            effective_confirmation_summary: {
+              website: "Website signups: confirmation email, default",
+              hosted_page: "Hosted page signups: confirmation email, default",
+              app: "App signups: confirmation email, default",
+              api: "API signups: confirmation email, default",
+            },
+          },
+        });
+      }
       if (url.pathname === "/api/admin/connections" && req.method === "GET") {
         return send(200, {
           ok: true,
@@ -149,6 +166,14 @@ describe("22.3 bydel CLI", () => {
       }
       if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/cancel") {
         return send(200, { ok: true, cancelled: true });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/sequences" && req.method === "POST") {
+        lastSequenceRequest = body;
+        return send(201, {
+          ok: true,
+          sequence: { id: "seq-1", name: body.name, trigger: body.trigger, status: body.status ?? "draft" },
+          steps: body.steps ?? [],
+        });
       }
       if (url.pathname === "/api/admin/projects/alpha/sequences") {
         return send(200, { ok: true, rows: [{ id: "seq-1", name: "Welcome", trigger: "signup", status: "draft" }] });
@@ -495,5 +520,103 @@ describe("22.3 bydel CLI", () => {
     assert.equal(code, 0);
     const help = out.join("\n");
     assert.match(help, /--token.*discouraged/i);
+  });
+
+  it("formats nested objects in projects get human output and --json (B6)", async () => {
+    const env = {
+      ...process.env,
+      BYDEL_CREDENTIALS_PATH: join(tempDir, "nonexistent.json"),
+      BYDEL_URL: baseUrl,
+      BYDEL_TOKEN: issuedToken,
+    };
+
+    const humanOut: string[] = [];
+    const humanExit = await runCli(["projects", "get", "alpha"], {
+      stdout: (s) => humanOut.push(s),
+      stderr: () => {},
+      env,
+    });
+    assert.equal(humanExit, 0);
+    const rendered = humanOut.join("\n");
+    assert.ok(!rendered.includes("[object Object]"), `Unexpected [object Object] in:\n${rendered}`);
+    assert.ok(rendered.includes("website: Website signups: confirmation email, default"));
+    assert.ok(rendered.includes("api: API signups: confirmation email, default"));
+
+    const jsonOut: string[] = [];
+    const jsonExit = await runCli(["projects", "get", "alpha", "--json"], {
+      stdout: (s) => jsonOut.push(s),
+      stderr: () => {},
+      env,
+    });
+    assert.equal(jsonExit, 0);
+    const parsed = JSON.parse(jsonOut.join("\n")) as {
+      ok: boolean;
+      project: { id: string; effective_confirmation_summary: Record<string, string> };
+    };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.project.id, "alpha");
+    assert.equal(
+      parsed.project.effective_confirmation_summary.website,
+      "Website signups: confirmation email, default",
+    );
+  });
+
+  it("sequences create defaults trigger to confirmed, validates triggers, and requires at least one step (B7)", async () => {
+    const env = {
+      ...process.env,
+      BYDEL_CREDENTIALS_PATH: join(tempDir, "nonexistent.json"),
+      BYDEL_URL: baseUrl,
+      BYDEL_TOKEN: issuedToken,
+    };
+
+    // Missing steps -> exits 1 with guidance
+    const errNoSteps: string[] = [];
+    const exitNoSteps = await runCli(["sequences", "create", "--name", "Welcome", "-p", "alpha"], {
+      stdout: () => {},
+      stderr: (s) => errNoSteps.push(s),
+      env,
+    });
+    assert.equal(exitNoSteps, 1);
+    assert.ok(errNoSteps.join("\n").includes("At least one step is required"));
+
+    // Invalid trigger "signup" -> exits 1 with valid triggers list
+    const errBadTrig: string[] = [];
+    const exitBadTrig = await runCli(
+      ["sequences", "create", "--name", "Welcome", "--trigger", "signup", "--subject", "Hi", "--body", "Hello", "-p", "alpha"],
+      { stdout: () => {}, stderr: (s) => errBadTrig.push(s), env },
+    );
+    assert.equal(exitBadTrig, 1);
+    assert.ok(errBadTrig.join("\n").includes("confirmed"));
+
+    // Default trigger ("confirmed") + inline single step
+    const outInline: string[] = [];
+    const exitInline = await runCli(
+      ["sequences", "create", "--name", "Welcome", "--subject", "Welcome!", "--body", "Glad you joined.", "--delay", "60", "-p", "alpha", "--json"],
+      { stdout: (s) => outInline.push(s), stderr: () => {}, env },
+    );
+    assert.equal(exitInline, 0);
+    assert.equal(lastSequenceRequest.trigger, "confirmed");
+    assert.deepEqual(lastSequenceRequest.steps, [
+      { delay_minutes: 60, category_id: "updates", subject: "Welcome!", body_md: "Glad you joined." },
+    ]);
+
+    // Multi-step via --steps-file
+    const stepsPath = join(tempDir, "steps.json");
+    writeFileSync(
+      stepsPath,
+      JSON.stringify([
+        { delay_minutes: 0, category_id: "updates", subject: "Day 0", body_md: "Step 1" },
+        { delay_minutes: 1440, category_id: "updates", subject: "Day 1", body_md: "Step 2" },
+      ]),
+    );
+    const outFile: string[] = [];
+    const exitFile = await runCli(
+      ["sequences", "create", "--name", "Onboarding", "--trigger", "manual", "--steps-file", stepsPath, "-p", "alpha"],
+      { stdout: (s) => outFile.push(s), stderr: () => {}, env },
+    );
+    assert.equal(exitFile, 0);
+    assert.equal(lastSequenceRequest.trigger, "manual");
+    assert.equal((lastSequenceRequest.steps as unknown[]).length, 2);
+    assert.ok(outFile.join("\n").includes("2 steps"));
   });
 });

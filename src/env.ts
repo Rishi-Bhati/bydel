@@ -32,6 +32,19 @@ export const uuid = (): string => crypto.randomUUID();
 export const siteOrigin = (env: Env): string =>
   (env.SITE_ORIGIN ?? "https://example.com").replace(/\/+$/, "");
 
+/**
+ * Trusted public base URL for emailed links and webhooks:
+ * an explicit admin-set instance `public_url` (anything valid other than the
+ * initial `https://example.com` placeholder) wins over `SITE_ORIGIN`.
+ */
+export function effectivePublicOrigin(env: Env, publicUrl?: string | null): string {
+  const pub = publicUrl?.trim().replace(/\/+$/, "");
+  if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
+    return pub;
+  }
+  return siteOrigin(env);
+}
+
 /** Fail closed when a required cryptographic secret is missing, empty, or too short. */
 export function requireSecret(value: string | undefined, name: string, minLength = 16): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
