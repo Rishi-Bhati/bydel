@@ -492,3 +492,476 @@ export const instanceScreen = {
     ), { flush: true }));
   },
 };
+
+// --- API tokens (design 22.1 & 22.2) ------------------------------------------
+
+const TOKEN_SCOPES = [
+  ["read", "read — read-only configuration, stats and logs"],
+  ["draft", "draft — read plus drafts, previews and test emails"],
+  ["admin", "admin — full Admin API access including mass sends"],
+];
+
+const TOKEN_EXPIRIES = [
+  ["2592000", "30 days"],
+  ["7776000", "90 days"],
+  ["31536000", "1 year"],
+  ["", "No expiry"],
+];
+
+function fmtEpoch(sec) {
+  if (sec === null || sec === undefined) return "—";
+  return fmtDateTime(new Date(Number(sec) * 1000).toISOString());
+}
+
+function projectNameFor(projectId) {
+  if (!projectId) return "All projects";
+  const proj = (state.projects || []).find((p) => p.id === projectId);
+  return proj ? `${proj.name} (${proj.id})` : projectId;
+}
+
+function scopeTag(scope) {
+  return tag(scope, scope === "admin" ? "wait" : scope === "draft" ? "ok" : "muted");
+}
+
+function tokenStatusCell(t, nowSec) {
+  if (t.revoked_at) {
+    return el("div", {}, tag("revoked", "off"), el("div", { class: "cell-secondary mono" }, fmtEpoch(t.revoked_at)));
+  }
+  if (t.expires_at && t.expires_at <= nowSec) {
+    return tag("expired", "wait");
+  }
+  return tag("active", "ok");
+}
+
+async function loadTokens(quiet = false) {
+  const prev = state.data.tokens || {};
+  await load("tokens", async () => {
+    const [tokRes, pendRes] = await Promise.all([
+      api("/tokens?include_revoked=1"),
+      api("/cli-auth/pending").catch(() => ({ pending: [] })),
+    ]);
+    return {
+      tokens: tokRes.tokens || [],
+      pending: pendRes.pending || [],
+      filter: prev.filter || "all",
+      newToken: prev.newToken || null,
+    };
+  }, { quiet });
+}
+
+export const apiTokensScreen = {
+  load: () => loadTokens(),
+  title: () => "API tokens",
+  render(canvas) {
+    const d = state.data.tokens;
+    canvas.appendChild(pageHeader(
+      "AUTH",
+      "API tokens",
+      el("p", { class: "page-sub" }, "Scoped tokens for the Bydel CLI, scripts and agents. Plaintext is shown once on creation; Bydel stores only a SHA-256 hash."),
+    ));
+    if (!d) { canvas.appendChild(skeletonRows(3)); return; }
+    if (d.error) { canvas.appendChild(errorRow("API tokens did not load.", d.error, () => loadTokens())); return; }
+
+    if (d.newToken) {
+      canvas.appendChild(row("ONCE", el("div", { class: "alert is-ok measure", role: "status" },
+        el("div", { class: "stack" },
+          el("p", { class: "alert-title" }, "Copy this token now. You will not see it again."),
+          el("p", { class: "prose-note" }, `Created "${d.newToken.record.label}" (${d.newToken.record.scope}, ${projectNameFor(d.newToken.record.project_id)}). Store it somewhere safe before dismissing this notice.`),
+          el("div", { class: "copy-field" },
+            el("code", { class: "mono" }, d.newToken.token),
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => copyText(d.newToken.token, toast) }, "Copy"),
+          ),
+          el("div", { class: "btn-group" },
+            el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { d.newToken = null; render(); } }, "Dismiss"),
+          ),
+        ),
+      ), { node: "live" }));
+    }
+
+    // Create token form
+    const err = formError();
+    const labelInput = el("input", { id: "tok-label", type: "text", required: true, maxlength: 120, placeholder: "CI deploy script", autocomplete: "off" });
+    const scopeSelect = el("select", { id: "tok-scope" }, TOKEN_SCOPES.map(([v, text]) => el("option", { value: v, selected: v === "draft" }, text)));
+    const projSelect = el("select", { id: "tok-project" },
+      el("option", { value: "" }, "All projects (instance-wide)"),
+      (state.projects || []).map((p) => el("option", { value: p.id }, `${p.name} (${p.id})`)),
+    );
+    const expSelect = el("select", { id: "tok-expires" }, TOKEN_EXPIRIES.map(([v, text]) => el("option", { value: v, selected: v === "7776000" }, text)));
+    const createBtn = el("button", { type: "submit", class: "btn btn-primary" }, icon("plus"), "Create token");
+    const createForm = el("form", { class: "form-grid measure" },
+      el("div", { class: "form-grid-2" },
+        fieldWrap("tok-label", "Label", labelInput, "A name to recognize where this token is used."),
+        fieldWrap("tok-scope", "Scope", scopeSelect, "read for metrics, draft for previews/drafts, admin for full access."),
+      ),
+      el("div", { class: "form-grid-2" },
+        fieldWrap("tok-project", "Project restriction", projSelect, "Optional. Limit this token to one project."),
+        fieldWrap("tok-expires", "Expiry", expSelect, "Optional. Expired tokens stop working automatically."),
+      ),
+      err,
+      el("div", { class: "composer-bar" }, createBtn),
+    );
+    createForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.textContent = "";
+      const label = labelInput.value.trim();
+      if (!label) { err.textContent = "Enter a label for the token."; labelInput.focus(); return; }
+      createBtn.disabled = true;
+      try {
+        const res = await api("/tokens", {
+          method: "POST",
+          body: {
+            label,
+            scope: scopeSelect.value,
+            project_id: projSelect.value || null,
+            expires_in: expSelect.value ? Number(expSelect.value) : null,
+          },
+        });
+        state.data.tokens.newToken = { token: res.token, record: res.record };
+        toast("API token created.", "success");
+        await loadTokens(true);
+      } catch (ex) {
+        err.textContent = errText(ex, "Could not create the token");
+      } finally {
+        createBtn.disabled = false;
+      }
+    });
+    canvas.appendChild(row("NEW", createForm, { node: "live" }));
+
+    // Token list
+    const nowSec = Math.floor(Date.now() / 1000);
+    const activeCount = d.tokens.filter((t) => !t.revoked_at).length;
+    const revokedCount = d.tokens.length - activeCount;
+    const filtered = d.filter === "active"
+      ? d.tokens.filter((t) => !t.revoked_at)
+      : d.filter === "revoked"
+        ? d.tokens.filter((t) => Boolean(t.revoked_at))
+        : d.tokens;
+
+    const filterBar = el("div", { class: "stack" },
+      sectionHead("Issued tokens", segmented({
+        label: "Filter tokens",
+        value: d.filter,
+        small: true,
+        options: [
+          ["all", `All (${d.tokens.length})`],
+          ["active", `Active (${activeCount})`],
+          ["revoked", `Revoked (${revokedCount})`],
+        ],
+        onChange: (v) => { d.filter = v; render(); },
+      })),
+      filtered.length
+        ? dataTable([
+            ["Token", false, (t) => el("div", {}, el("div", { class: "cell-primary" }, t.label), el("div", { class: "cell-secondary mono" }, `${t.prefix}…`))],
+            ["Scope", false, (t) => scopeTag(t.scope)],
+            ["Project", false, (t) => el("span", { class: t.project_id ? "cell-mono" : "prose-note" }, projectNameFor(t.project_id))],
+            ["Created", false, (t) => el("span", { class: "cell-mono" }, fmtEpoch(t.created_at))],
+            ["Last used", false, (t) => el("span", { class: t.last_used_at ? "cell-mono" : "prose-note" }, t.last_used_at ? fmtEpoch(t.last_used_at) : "Never")],
+            ["Expiry", false, (t) => el("span", { class: t.expires_at ? "cell-mono" : "prose-note" }, t.expires_at ? fmtEpoch(t.expires_at) : "No expiry")],
+            ["Status", false, (t) => tokenStatusCell(t, nowSec)],
+            ["", false, (t) => (t.revoked_at ? "" : confirmButton({
+              label: "Revoke",
+              prompt: `Revoke "${t.label}"?`,
+              confirmLabel: "Revoke",
+              small: true,
+              onConfirm: async () => {
+                try {
+                  await api(`/tokens/${encodeURIComponent(t.id)}/revoke`, { method: "POST", body: {} });
+                  toast(`Token "${t.label}" revoked.`, "success");
+                  await loadTokens(true);
+                } catch (ex) { toast(errText(ex, "Revoke failed"), "error"); }
+              },
+            }))],
+          ], filtered, { caption: "Scoped admin API tokens" })
+        : emptyState({
+            title: d.tokens.length ? "No tokens in this view" : "No API tokens yet",
+            body: d.tokens.length
+              ? "Switch the filter above to see other tokens."
+              : "Create a token above or sign in from the terminal with bydel login.",
+          }),
+    );
+    canvas.appendChild(row(`${filtered.length}`, filterBar));
+
+    // Pending CLI authorizations (device-code flow)
+    const pendingContent = el("div", { class: "stack" },
+      sectionHead("Pending CLI authorizations", el("span", { class: "section-meta" }, `${d.pending.length} waiting`)),
+      d.pending.length
+        ? dataTable([
+            ["Code", false, (r) => el("span", { class: "cell-mono" }, r.user_code)],
+            ["Label", false, (r) => r.label || "bydel CLI"],
+            ["Scope", false, (r) => scopeTag(r.scope || "draft")],
+            ["Project", false, (r) => el("span", { class: r.project_id ? "cell-mono" : "prose-note" }, projectNameFor(r.project_id))],
+            ["Expires", false, (r) => el("span", { class: "cell-mono" }, fmtEpoch(r.expires_at))],
+            ["", false, (r) => el("div", { class: "btn-group" },
+              el("button", {
+                type: "button",
+                class: "btn btn-primary btn-sm",
+                onClick: async (ev) => {
+                  ev.currentTarget.disabled = true;
+                  try {
+                    await api("/cli-auth/device/approve", {
+                      method: "POST",
+                      body: {
+                        user_code: r.user_code,
+                        label: r.label || "bydel CLI",
+                        scope: r.scope || "draft",
+                        project_id: r.project_id || null,
+                        expires_in: r.token_expires_in ?? null,
+                      },
+                    });
+                    toast(`Approved CLI request ${r.user_code}.`, "success");
+                    await loadTokens(true);
+                  } catch (ex) {
+                    toast(errText(ex, "Approval failed"), "error");
+                    ev.currentTarget.disabled = false;
+                  }
+                },
+              }, "Approve"),
+              confirmButton({
+                label: "Deny",
+                prompt: `Deny ${r.user_code}?`,
+                confirmLabel: "Deny",
+                small: true,
+                onConfirm: async () => {
+                  try {
+                    await api("/cli-auth/device/deny", { method: "POST", body: { user_code: r.user_code } });
+                    toast(`Denied CLI request ${r.user_code}.`, "success");
+                    await loadTokens(true);
+                  } catch (ex) { toast(errText(ex, "Deny failed"), "error"); }
+                },
+              }),
+            )],
+          ], d.pending, { caption: "Pending CLI device authorizations" })
+        : el("p", { class: "prose-note" }, "No pending CLI authorizations. Device-code requests from bydel login --no-browser appear here."),
+    );
+    canvas.appendChild(row("CLI", pendingContent, { node: d.pending.length ? "wait" : "idle" }));
+  },
+};
+
+// --- People (per-person export and erasure, design 13) ------------------------
+
+function personFilename(email) {
+  const slug = String(email || "person").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "person";
+  return `bydel-person-${slug}-${new Date().toISOString().slice(0, 10)}.json`;
+}
+
+function summarizeCounts(counts) {
+  const parts = Object.entries(counts || {})
+    .filter(([, v]) => Number(v) > 0)
+    .map(([k, v]) => `${fmtNum(v)} ${k.replace(/_/g, " ")}`);
+  return parts.length ? parts.join(" · ") : "none";
+}
+
+function renderPersonProject(p) {
+  const sub = p.subscriber;
+  const rows = [];
+  if (sub) {
+    rows.push(["Subscriber status", tag(sub.status || "unknown", sub.status === "subscribed" ? "ok" : sub.status === "pending" ? "wait" : "off")]);
+    if (sub.name) rows.push(["Name", sub.name]);
+    rows.push(["Channel", el("span", { class: "kv-val mono" }, sub.channel || "email")]);
+    const consentParts = [p.consent?.method || sub.consent_method, p.consent?.source || sub.consent_source].filter(Boolean).join(" · ");
+    if (consentParts) rows.push(["Consent", `${consentParts}${p.consent?.at ? ` (${fmtDateTime(p.consent.at)})` : ""}`]);
+    if (sub.created_at) rows.push(["Added", fmtDateTime(sub.created_at)]);
+  }
+  if (p.topics?.length) rows.push(["Opted-out topics", p.topics.map((t) => t.label || t.category_id).join(", ")]);
+  if (p.platforms?.length) rows.push(["Platforms", p.platforms.map((x) => x.platform).join(", ")]);
+  if (p.installs?.length || p.install_events?.length) rows.push(["Installs", `${fmtNum(p.installs?.length || 0)} linked · ${fmtNum(p.install_events?.length || 0)} events`]);
+  rows.push(["Messages", `${fmtNum(p.messages?.length || 0)} sent · ${fmtNum(p.delivery_events?.length || 0)} delivery events`]);
+  if (p.sequence_enrollments?.length) rows.push(["Sequences", p.sequence_enrollments.map((s) => `${s.sequence_name || s.sequence_id} (${s.status || "enrolled"})`).join(", ")]);
+  if (p.sequence_pacing?.length) rows.push(["Sequence pacing", `${fmtNum(p.sequence_pacing.length)} day records`]);
+  if (p.reconfirm_recipients?.length) rows.push(["Re-confirmations", `${fmtNum(p.reconfirm_recipients.length)} records`]);
+  if (p.outbox?.length) rows.push(["Outbox copies", `${fmtNum(p.outbox.length)} captured`]);
+  if (p.suppressions?.length) rows.push(["Project suppressions", p.suppressions.map((s) => `${s.reason} (${fmtWhen(s.created_at)})`).join(", ")]);
+
+  const recentMsgs = (p.messages || []).slice(0, 10);
+  return el("div", { class: "panel stack" },
+    sectionHead(p.project_name, el("span", { class: "section-meta" }, el("span", { class: "mono" }, p.project_id), " · ", tag(p.project_status || "active", p.project_status === "active" ? "ok" : p.project_status === "paused" ? "wait" : "off"))),
+    kvList(rows, "kv-tight"),
+    recentMsgs.length ? dataTable([
+      ["When", false, (m) => el("span", { class: "cell-mono" }, fmtWhen(m.created_at))],
+      ["Subject", false, (m) => m.subject || "(no subject)"],
+      ["Category", false, (m) => el("span", { class: "cell-mono" }, m.category_id || "—")],
+      ["Status", false, (m) => tag(m.status || "unknown", m.status === "delivered" ? "ok" : /bounce|fail|complain/.test(m.status || "") ? "fail" : "wait")],
+    ], recentMsgs, { caption: `Messages in ${p.project_name}` }) : null,
+  );
+}
+
+async function lookupPerson(rawEmail, { preserveErase = false } = {}) {
+  const email = String(rawEmail || "").trim();
+  const prevErase = preserveErase ? state.data.people?.eraseResult || null : null;
+  state.data.people = { query: email, loading: true, error: null, result: null, eraseResult: prevErase };
+  render();
+  try {
+    const res = await api(`/people/export?email=${encodeURIComponent(email)}`);
+    state.data.people = { query: res.email || email, loading: false, error: null, result: res, eraseResult: prevErase };
+    render();
+  } catch (ex) {
+    if (ex.status === 401) return;
+    state.data.people = { query: email, loading: false, error: errText(ex, "Lookup failed"), result: null, eraseResult: prevErase };
+    render();
+  }
+}
+
+export const peopleScreen = {
+  load: async () => {
+    if (!state.data.people) state.data.people = { query: "", loading: false, error: null, result: null, eraseResult: null };
+    render();
+  },
+  title: () => "People",
+  render(canvas) {
+    const d = state.data.people || { query: "", loading: false, error: null, result: null, eraseResult: null };
+    canvas.appendChild(pageHeader(
+      "DATA",
+      "People",
+      el("p", { class: "page-sub" }, "Look up everything Bydel holds about one email address across every project, export it as JSON, or erase it permanently."),
+    ));
+
+    // Lookup form
+    const emailInput = el("input", {
+      id: "pe-email",
+      type: "email",
+      required: true,
+      maxlength: 254,
+      value: d.query || "",
+      placeholder: "person@example.com",
+      autocomplete: "off",
+    });
+    const findErr = formError();
+    const findForm = el("form", { class: "form-grid measure-sm" },
+      el("div", { class: "test-bar" },
+        el("label", { class: "field-label", for: "pe-email" }, "Email address"),
+        emailInput,
+        el("button", { type: "submit", class: "btn btn-primary btn-sm", disabled: d.loading }, d.loading ? "Looking up…" : "Look up"),
+      ),
+      findErr,
+    );
+    findForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      findErr.textContent = "";
+      const val = emailInput.value.trim();
+      if (!val || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+        findErr.textContent = "Enter a valid email address.";
+        emailInput.focus();
+        return;
+      }
+      lookupPerson(val);
+    });
+    canvas.appendChild(row("FIND", findForm, { node: "live" }));
+
+    if (d.loading) { canvas.appendChild(skeletonRows(2)); return; }
+    if (d.error) { canvas.appendChild(errorRow(d.error, "", () => lookupPerson(d.query))); return; }
+
+    if (d.eraseResult) {
+      canvas.appendChild(row("DONE", el("div", { class: "alert is-ok measure", role: "status" },
+        el("div", { class: "stack" },
+          el("p", { class: "alert-title" }, `Erased ${d.eraseResult.email}`),
+          el("p", { class: "prose-note" }, d.eraseResult.note || "All personal data was removed. Only a keyed HMAC-SHA-256 hash remains so this address is never mailed again."),
+          el("p", { class: "result-line" }, `Removed: ${summarizeCounts(d.eraseResult.totals)}`),
+        ),
+      ), { node: "live" }));
+    }
+
+    if (!d.result) {
+      canvas.appendChild(row("INFO", emptyState({
+        figure: "@",
+        title: "Search by email address",
+        body: "Enter an address above to inspect its subscriptions, consent records, messages and suppressions across every project.",
+      })));
+      return;
+    }
+
+    const res = d.result;
+    const projects = res.projects || [];
+    const globalSup = res.global?.suppressions || [];
+    const hashedSup = res.global?.hashed_suppression || null;
+    const hasAny = projects.length > 0 || globalSup.length > 0 || Boolean(hashedSup);
+    const exportCopy = () => {
+      const copy = { ...res };
+      delete copy.ok;
+      return copy;
+    };
+
+    const summaryHead = el("div", { class: "pane-pad stack" },
+      sectionHead(
+        res.email,
+        el("div", { class: "btn-group" },
+          el("span", { class: "section-meta" }, `exported ${fmtDateTime(res.exported_at)}`),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => downloadJson(personFilename(res.email), exportCopy()) }, icon("download"), "Download JSON"),
+        ),
+      ),
+      hashedSup ? el("div", { class: "alert", role: "note" },
+        el("div", {},
+          el("p", { class: "alert-title" }, "Keyed hash suppression on file"),
+          el("p", { class: "prose-note" }, `This address was previously erased (${hashedSup.reason}, ${fmtDateTime(hashedSup.created_at)}). Only a keyed HMAC-SHA-256 hash is kept so it is never mailed again and new signups are silently accepted without storing anything.`),
+        ),
+      ) : null,
+      globalSup.length ? el("div", { class: "stack" },
+        el("h3", { class: "caption" }, "Instance-level suppressions"),
+        dataTable([
+          ["Reason", false, (s) => tag(s.reason, "fail")],
+          ["Added", false, (s) => el("span", { class: "cell-mono" }, fmtDateTime(s.created_at))],
+        ], globalSup, { caption: "Instance-level suppressions" }),
+      ) : null,
+    );
+
+    const figs = el("div", { class: "figures" },
+      figure({ value: fmtNum(res.totals?.projects ?? projects.length), label: "Projects" }),
+      figure({ value: fmtNum(res.totals?.subscribers ?? 0), label: "Subscriptions", tone: (res.totals?.subscribers ?? 0) > 0 ? "ok" : "" }),
+      figure({ value: fmtNum(res.totals?.messages ?? 0), label: "Messages", note: `${fmtNum(res.totals?.delivery_events ?? 0)} delivery events` }),
+      figure({ value: fmtNum((res.totals?.suppressions ?? 0) + globalSup.length), label: "Suppressions", note: hashedSup ? "plus keyed hash" : "plaintext rows" }),
+    );
+
+    canvas.appendChild(row("DATA", el("div", {}, figs, summaryHead), { flush: true, node: hasAny ? "live" : "idle" }));
+
+    if (!hasAny) {
+      canvas.appendChild(row("0", emptyState({
+        title: "No records found",
+        body: `Bydel holds no subscriber rows, messages, or suppressions for ${res.email}.`,
+      })));
+    } else if (projects.length) {
+      canvas.appendChild(row(`${projects.length}`, el("div", { class: "stack" }, projects.map(renderPersonProject))));
+    }
+
+    // Erase person section
+    const confirmInput = el("input", {
+      id: "pe-confirm",
+      type: "email",
+      required: true,
+      maxlength: 254,
+      placeholder: res.email,
+      autocomplete: "off",
+    });
+    const eraseErr = formError();
+    const eraseBtn = el("button", { type: "submit", class: "btn btn-danger", disabled: true }, "Erase permanently");
+    confirmInput.addEventListener("input", () => {
+      eraseBtn.disabled = confirmInput.value.trim().toLowerCase() !== res.email.toLowerCase();
+    });
+    const eraseForm = el("form", { class: "panel stack measure" },
+      sectionHead("Erase this person", el("span", { class: "section-meta" }, "cannot be undone")),
+      el("p", { class: "prose-note" }, "Erasing removes this address across every project: subscriber rows, messages, delivery events, sequence enrollments, outbox copies, and suppressions. Only a keyed HMAC-SHA-256 hash is kept so the address is never mailed again and future signups are silently accepted without storing anything. History records the erasure by hash, never by address."),
+      fieldWrap("pe-confirm", `Type ${res.email} again to confirm`, confirmInput),
+      eraseErr,
+      el("div", { class: "composer-bar" }, eraseBtn),
+    );
+    eraseForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      eraseErr.textContent = "";
+      const typed = confirmInput.value.trim();
+      if (typed.toLowerCase() !== res.email.toLowerCase()) {
+        eraseErr.textContent = "Type the exact email address to confirm erasure.";
+        confirmInput.focus();
+        return;
+      }
+      eraseBtn.disabled = true;
+      try {
+        const delRes = await api("/people/delete", { method: "POST", body: { email: res.email, confirm: typed } });
+        state.data.people.eraseResult = delRes;
+        toast(`Erased ${res.email}. Only a keyed hash remains.`, "success");
+        await lookupPerson(res.email, { preserveErase: true });
+      } catch (ex) {
+        eraseErr.textContent = errText(ex, "Erasure failed");
+        eraseBtn.disabled = false;
+      }
+    });
+    canvas.appendChild(row("ERASE", eraseForm, { node: "error" }));
+  },
+};
