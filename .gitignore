@@ -1,6 +1,7 @@
 node_modules/
 dist/
 clients/typescript/dist/
+clients/cli/dist/
 target/
 *.log
 
