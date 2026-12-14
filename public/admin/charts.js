@@ -365,3 +365,185 @@ export function renderHourlyChart(container, series, { legendEl, readoutEl } = {
     ro.observe(container);
   }
 }
+
+/**
+ * Email volume over time (H18, design 21.2): stacked vertical ticks per bucket (hourly or daily)
+ * by final state (delivered, handed/other, bounced/complained, failed/unknown), with campaign send
+ * markers on the time axis. Marks use CSS classes only (strict CSP, theme-reactive).
+ */
+export function renderEmailVolumeChart(container, series, { granularity = "day", campaigns = [], legendEl, readoutEl } = {}) {
+  const rows = Array.isArray(series) ? series : [];
+  const byBucket = new Map();
+  for (const r of rows) {
+    let b = byBucket.get(r.bucket);
+    if (!b) {
+      b = { bucket: r.bucket, delivered: 0, handed: 0, bounced: 0, failed: 0, total: 0 };
+      byBucket.set(r.bucket, b);
+    }
+    const n = Number(r.count) || 0;
+    if (r.status === "delivered") b.delivered += n;
+    else if (r.status === "bounced" || r.status === "complained") b.bounced += n;
+    else if (r.status === "failed" || r.status === "unknown") b.failed += n;
+    else b.handed += n;
+    b.total += n;
+  }
+  const data = [...byBucket.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
+  const sum = (k) => data.reduce((a, p) => a + p[k], 0);
+  const totals = { delivered: sum("delivered"), handed: sum("handed"), bounced: sum("bounced"), failed: sum("failed"), total: sum("total") };
+
+  const fmtBucket = (b) => (granularity === "hour" ? `${b.slice(5, 10)} ${b.slice(11, 13)}:00` : b.slice(0, 10));
+
+  // Map campaign timestamps onto matching buckets for markers on the time axis.
+  const campaignByBucket = new Map();
+  for (const c of campaigns || []) {
+    const ts = c.queued_at || c.sent_at || c.created_at;
+    if (!ts) continue;
+    const key = granularity === "hour" ? `${String(ts).slice(0, 13)}:00:00Z` : String(ts).slice(0, 10);
+    if (!byBucket.has(key)) continue;
+    const list = campaignByBucket.get(key) || [];
+    list.push(c.subject || c.id);
+    campaignByBucket.set(key, list);
+  }
+
+  if (legendEl) {
+    legendEl.replaceChildren(
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-delivered", "aria-hidden": "true" }), "Delivered ", el("b", {}, fmt(totals.delivered))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "Handed ", el("b", {}, fmt(totals.handed))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-fail", "aria-hidden": "true" }), "Bounced/compl. ", el("b", {}, fmt(totals.bounced))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-failed", "aria-hidden": "true" }), "Failed/unk. ", el("b", {}, fmt(totals.failed))),
+      campaignByBucket.size ? el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-today", "aria-hidden": "true" }), "Campaign") : null,
+    );
+  }
+  const defaultReadout = () => {
+    if (!readoutEl) return;
+    readoutEl.replaceChildren(`${fmt(totals.total)} messages across ${data.length} ${granularity === "hour" ? "hours" : "days"} · `, el("span", {}, "point at a bar for its breakdown"));
+  };
+  defaultReadout();
+
+  if (!data.length) {
+    container.replaceChildren(el("p", { class: "prose-note" }, "No messages in this period for the current filters."));
+    return;
+  }
+
+  let lastWidth = 0;
+  const draw = () => {
+    const width = Math.max(260, Math.round(container.clientWidth || 680));
+    if (Math.abs(width - lastWidth) < 2) return;
+    lastWidth = width;
+    const narrow = width < 520;
+    const height = narrow ? 176 : 216;
+    const padL = 2, padR = 36, padT = 16, padB = 28;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const baseY = padT + plotH;
+    const max = niceMax(Math.max(1, ...data.map((p) => p.total)));
+    const slot = plotW / data.length;
+    const barW = Math.max(2, Math.min(14, slot * 0.56));
+    const xAt = (i) => padL + slot * (i + 0.5);
+    const hOf = (v) => (v / max) * plotH;
+
+    const root = svg("svg", {
+      class: "chart-svg",
+      width,
+      height,
+      viewBox: `0 0 ${width} ${height}`,
+      role: "group",
+      "aria-label": `Email volume over ${data.length} ${granularity === "hour" ? "hours" : "days"}: ${totals.delivered} delivered, ${totals.handed} handed, ${totals.bounced} bounced or complained, ${totals.failed} failed or unknown`,
+    });
+
+    for (const lvl of [max / 2, max]) {
+      const y = Math.round(baseY - hOf(lvl)) + 0.5;
+      root.appendChild(svg("line", { class: "cx-grid", x1: padL, x2: padL + plotW, y1: y, y2: y }));
+      root.appendChild(svg("text", { class: "cx-axis", x: width, y: y + 3.5, "text-anchor": "end" })).textContent = fmt(lvl);
+    }
+    root.appendChild(svg("line", { class: "cx-base", x1: padL, x2: padL + plotW, y1: baseY + 0.5, y2: baseY + 0.5 }));
+    root.appendChild(svg("text", { class: "cx-axis", x: width, y: baseY + 3.5, "text-anchor": "end" })).textContent = "0";
+
+    const groups = [];
+    data.forEach((p, i) => {
+      const x = xAt(i) - barW / 2;
+      const g = svg("g", { class: "cx-vol-col" });
+      let cursorY = baseY;
+      const segs = [
+        ["delivered", "cx-vol-delivered"],
+        ["handed", "cx-vol-handed"],
+        ["failed", "cx-vol-failed"],
+        ["bounced", "cx-vol-bounced"],
+      ];
+      for (const [k, cls] of segs) {
+        if (!p[k]) continue;
+        const sh = Math.max(1.5, hOf(p[k]));
+        cursorY -= sh;
+        g.appendChild(svg("rect", { class: cls, x: x.toFixed(1), y: Math.max(padT, cursorY).toFixed(1), width: barW.toFixed(1), height: sh.toFixed(1), rx: Math.min(2, barW / 2).toFixed(1) }));
+      }
+      if (campaignByBucket.has(p.bucket)) {
+        g.appendChild(svg("circle", { class: "cx-campaign-mark", cx: xAt(i).toFixed(1), cy: (baseY + 5).toFixed(1), r: 3 }));
+      }
+      root.appendChild(g);
+      groups.push(g);
+    });
+
+    const labelIdx = narrow ? [0, data.length - 1] : [0, Math.floor((data.length - 1) / 2), data.length - 1];
+    const seenIdx = new Set();
+    labelIdx.forEach((i, k) => {
+      if (seenIdx.has(i)) return;
+      seenIdx.add(i);
+      const anchor = k === 0 ? "start" : k === labelIdx.length - 1 ? "end" : "middle";
+      const x = k === 0 ? padL : k === labelIdx.length - 1 ? padL + plotW : xAt(i);
+      root.appendChild(svg("text", { class: "cx-axis", x, y: height - 6, "text-anchor": anchor })).textContent = fmtBucket(data[i].bucket);
+    });
+
+    data.forEach((p, i) => {
+      const camps = campaignByBucket.get(p.bucket);
+      const label = `${fmtBucket(p.bucket)}${granularity === "hour" ? " UTC" : ""}: ${p.delivered} delivered, ${p.handed} handed, ${p.bounced} bounced/complained, ${p.failed} failed/unknown${camps ? `, campaign: ${camps.join(", ")}` : ""}`;
+      const hit = svg("rect", {
+        class: "cx-hit",
+        x: padL + slot * i,
+        y: padT - 4,
+        width: Math.max(slot, 1),
+        height: plotH + 12,
+        tabindex: i === data.length - 1 ? "0" : "-1",
+        role: "img",
+        "aria-label": label,
+      });
+      const on = () => {
+        groups.forEach((g, j) => g.classList.toggle("is-hover", j === i));
+        if (readoutEl) {
+          readoutEl.replaceChildren(
+            el("b", {}, `${fmtBucket(p.bucket)}${granularity === "hour" ? " UTC" : ""}`),
+            ` · ${fmt(p.delivered)} delivered · ${fmt(p.handed)} handed · ${fmt(p.bounced)} bounced/compl. · ${fmt(p.failed)} failed/unk.`,
+            camps ? el("span", { class: "is-signal-text" }, ` · campaign: ${camps.join(", ")}`) : null,
+          );
+        }
+      };
+      const off = () => { groups[i].classList.remove("is-hover"); defaultReadout(); };
+      hit.addEventListener("pointerenter", on);
+      hit.addEventListener("pointerleave", off);
+      hit.addEventListener("focus", on);
+      hit.addEventListener("blur", off);
+      hit.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const hits = root.querySelectorAll(".cx-hit");
+        const next = hits[Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowLeft" ? -1 : 1)))];
+        hits.forEach((h) => h.setAttribute("tabindex", "-1"));
+        next.setAttribute("tabindex", "0");
+        next.focus();
+      });
+      root.appendChild(hit);
+    });
+
+    container.replaceChildren(root);
+  };
+
+  draw();
+  if ("ResizeObserver" in window) {
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (!container.isConnected) { ro.disconnect(); return; }
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(draw);
+    });
+    ro.observe(container);
+  }
+}

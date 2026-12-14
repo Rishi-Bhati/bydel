@@ -154,24 +154,29 @@ export function projectMark(project) {
 // #/p/<project>/<section>[/<param>]  project screens
 // #/all, #/connections, #/instance, #/history, #/email, #/new-project  instance screens
 
-export const PROJECT_SECTIONS = ["overview", "subscribers", "campaigns", "templates", "integrate", "security", "senders", "categories", "layouts", "pages", "outbox", "history", "settings"];
+export const PROJECT_SECTIONS = ["overview", "subscribers", "campaigns", "templates", "integrate", "security", "senders", "categories", "layouts", "pages", "email", "outbox", "history", "settings"];
 export const INSTANCE_SECTIONS = ["all", "email", "connections", "instance", "history", "new-project"];
 
 export function parseHash(hash = location.hash) {
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const raw = hash.replace(/^#\/?/, "");
+  const qIdx = raw.indexOf("?");
+  const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  const query = new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : "");
+  const parts = pathPart.split("/").filter(Boolean).map(decodeURIComponent);
   if (parts[0] === "p" && parts[1]) {
     const section = PROJECT_SECTIONS.includes(parts[2]) ? parts[2] : "overview";
-    return { scope: "project", projectId: parts[1], section, param: parts[3] || null };
+    return { scope: "project", projectId: parts[1], section, param: parts[3] || null, query };
   }
-  if (INSTANCE_SECTIONS.includes(parts[0])) return { scope: "instance", section: parts[0], param: parts[1] || null };
+  if (INSTANCE_SECTIONS.includes(parts[0])) return { scope: "instance", section: parts[0], param: parts[1] || null, query };
   // Older single-project hashes (#overview, #campaigns/<id>) keep working.
-  if (PROJECT_SECTIONS.includes(parts[0])) return { scope: "project", projectId: null, section: parts[0], param: parts[1] || null };
-  return { scope: "project", projectId: null, section: "overview", param: null };
+  if (PROJECT_SECTIONS.includes(parts[0])) return { scope: "project", projectId: null, section: parts[0], param: parts[1] || null, query };
+  return { scope: "project", projectId: null, section: "overview", param: null, query };
 }
 
-export const href = (section, param, pid = state.projectId) =>
-  `#/p/${encodeURIComponent(pid)}/${section}${param ? `/${encodeURIComponent(param)}` : ""}`;
-export const ihref = (section, param) => `#/${section}${param ? `/${encodeURIComponent(param)}` : ""}`;
+export const href = (section, param, pid = state.projectId, qs = "") =>
+  `#/p/${encodeURIComponent(pid)}/${section}${param ? `/${encodeURIComponent(param)}` : ""}${qs}`;
+export const ihref = (section, param, qs = "") =>
+  `#/${section}${param ? `/${encodeURIComponent(param)}` : ""}${qs}`;
 
 export function navigate(hash) {
   if (location.hash === hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
