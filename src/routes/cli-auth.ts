@@ -109,40 +109,40 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
   <link rel="stylesheet" href="/admin/admin.css" />
 </head>
 <body>
-  <main class="signin" id="main">
-    <section class="signin-card">
-      <div class="signin-head">
+  <main class="login-wrap" id="main">
+    <section class="login-box">
+      <div class="login-head">
         <h1>Authorize CLI access</h1>
         <p class="muted" id="cli-auth-subtitle">Sign in to ${esc(instName)} to mint a scoped API token for the Bydel CLI.</p>
       </div>
 
-      <div id="cli-auth-status" class="note" hidden></div>
+      <div id="cli-auth-status" class="field-hint" hidden></div>
 
-      <form id="cli-signin-form" hidden>
+      <form id="cli-signin-form" class="login-form" hidden>
         <div class="field">
-          <label for="cli-password">Admin password</label>
+          <label class="field-label" for="cli-password">Admin password</label>
           <input id="cli-password" name="password" type="password" autocomplete="current-password" required />
         </div>
         <div class="field" id="cli-totp-row" hidden>
-          <label for="cli-totp">Two-factor code</label>
+          <label class="field-label" for="cli-totp">Two-factor code</label>
           <input id="cli-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" />
         </div>
-        <div class="signin-actions">
-          <button type="submit" class="btn primary">Sign in</button>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary">Sign in</button>
         </div>
       </form>
 
-      <form id="cli-approve-form" hidden>
+      <form id="cli-approve-form" class="login-form" hidden>
         <div class="field" id="cli-user-code-row" hidden>
-          <label for="cli-user-code">Device verification code</label>
+          <label class="field-label" for="cli-user-code">Device verification code</label>
           <input id="cli-user-code" name="user_code" type="text" value="${userCode}" placeholder="XXXX-XXXX" />
         </div>
         <div class="field">
-          <label for="cli-label">Token label</label>
+          <label class="field-label" for="cli-label">Token label</label>
           <input id="cli-label" name="label" type="text" value="${label}" maxlength="120" required />
         </div>
         <div class="field">
-          <label for="cli-scope">Permission scope</label>
+          <label class="field-label" for="cli-scope">Permission scope</label>
           <select id="cli-scope" name="scope" data-default="${scope}">
             <option value="read">read — read-only configuration, stats, and logs</option>
             <option value="draft" selected>draft — read plus drafts, previews, and test emails (recommended)</option>
@@ -150,13 +150,13 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
           </select>
         </div>
         <div class="field">
-          <label for="cli-project">Project restriction</label>
+          <label class="field-label" for="cli-project">Project restriction</label>
           <select id="cli-project" name="project_id">
             <option value="">All projects</option>
           </select>
         </div>
         <div class="field">
-          <label for="cli-expires">Expiry</label>
+          <label class="field-label" for="cli-expires">Expiry</label>
           <select id="cli-expires" name="expires_in">
             <option value="2592000">30 days</option>
             <option value="7776000" selected>90 days</option>
@@ -164,8 +164,8 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
             <option value="">No expiry</option>
           </select>
         </div>
-        <div class="signin-actions">
-          <button type="submit" class="btn primary" id="cli-approve-btn">Authorize</button>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary" id="cli-approve-btn">Authorize</button>
           <button type="button" class="btn" id="cli-deny-btn">Deny</button>
         </div>
       </form>
