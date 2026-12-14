@@ -370,4 +370,74 @@ describe("22.2 CLI auth flows (approve page, PKCE localhost callback, device-cod
     expect(pollExpired.status).toBe(400);
     expect(((await pollExpired.json()) as { error: string }).error).toBe("expired_token");
   });
+
+  it("lists pending CLI device authorizations for browser sessions only and excludes approved/denied/expired codes", async () => {
+    // Unauthenticated -> 401
+    const unauth = await SELF.fetch("https://example.com/api/admin/cli-auth/pending");
+    expect(unauth.status).toBe(401);
+
+    // Bearer admin token -> 403 session_required
+    const minted = (await (
+      await SELF.fetch("https://example.com/api/admin/tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+        body: JSON.stringify({ label: "Admin Script", scope: "admin" }),
+      })
+    ).json()) as { token: string };
+    const withBearer = await SELF.fetch("https://example.com/api/admin/cli-auth/pending", {
+      headers: { authorization: `Bearer ${minted.token}` },
+    });
+    expect(withBearer.status).toBe(403);
+    expect(((await withBearer.json()) as { error: string }).error).toBe("session_required");
+
+    // Start three device codes: one remains pending, one gets denied, one expires
+    const startPending = (await (
+      await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: "Laptop CLI", scope: "draft", project_id: fx.projectA }),
+      })
+    ).json()) as { user_code: string };
+
+    const startDenied = (await (
+      await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: "Denied CLI" }),
+      })
+    ).json()) as { user_code: string };
+
+    const startExpired = (await (
+      await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: "Old CLI" }),
+      })
+    ).json()) as { user_code: string };
+
+    await SELF.fetch("https://example.com/api/admin/cli-auth/device/deny", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+      body: JSON.stringify({ user_code: startDenied.user_code }),
+    });
+    await env.DB.prepare("UPDATE admin_cli_device_codes SET expires_at = ? WHERE user_code = ?")
+      .bind(Math.floor(Date.now() / 1000) - 5, startExpired.user_code)
+      .run();
+
+    const listRes = await SELF.fetch("https://example.com/api/admin/cli-auth/pending", {
+      headers: { cookie },
+    });
+    expect(listRes.status).toBe(200);
+    const body = (await listRes.json()) as {
+      ok: boolean;
+      pending: { user_code: string; label: string; scope: string; project_id: string | null; device_code_hash?: string }[];
+    };
+    expect(body.ok).toBe(true);
+    expect(body.pending).toHaveLength(1);
+    expect(body.pending[0]!.user_code).toBe(startPending.user_code);
+    expect(body.pending[0]!.label).toBe("Laptop CLI");
+    expect(body.pending[0]!.scope).toBe("draft");
+    expect(body.pending[0]!.project_id).toBe(fx.projectA);
+    expect(body.pending[0]!.device_code_hash).toBeUndefined();
+  });
 });

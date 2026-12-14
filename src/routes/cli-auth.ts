@@ -21,6 +21,7 @@ import {
   getProject,
   insertCliAuthCode,
   insertCliDeviceCode,
+  listPendingCliDeviceCodes,
   recordConfigHistory,
   touchCliDeviceCodePoll,
   type AdminTokenScope,
@@ -395,6 +396,29 @@ export async function handleCliAuthApi(
     });
 
     return json({ ok: true, token: minted.token, record: minted.record });
+  }
+
+  // --- Authenticated browser-session pending list -----------------------
+  if (rest === "/cli-auth/pending" && method === "GET") {
+    const authRes = await authenticateAdmin(request, env);
+    if (!authRes.ok) return authRes.response;
+    if (authRes.principal.kind !== "session") {
+      return fail("session_required", 403);
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rows = await listPendingCliDeviceCodes(env, nowSec);
+    return json({
+      ok: true,
+      pending: rows.map((r) => ({
+        user_code: r.user_code,
+        label: r.label,
+        scope: r.scope,
+        project_id: r.project_id,
+        token_expires_in: r.token_expires_in,
+        created_at: r.created_at,
+        expires_at: r.expires_at,
+      })),
+    });
   }
 
   // --- Authenticated browser-session approval endpoints -----------------

@@ -62,6 +62,8 @@ const INSTANCE_SCREENS = {
   "new-project": { label: "New project", ...inst.newProjectScreen },
   email: { label: "Email", ...emailDash.emailScreen },
   connections: { label: "Connections", ...inst.connectionsScreen },
+  tokens: { label: "API tokens", ...inst.apiTokensScreen },
+  people: { label: "People", ...inst.peopleScreen },
   history: { label: "History", ...config.instanceHistoryScreen },
   instance: { label: "Instance", ...inst.instanceScreen },
 };
@@ -70,7 +72,7 @@ const NAV_PROJECT = [
   ["Set up", ["integrate", "security", "senders", "categories", "layouts", "pages", "settings"]],
   ["Records", ["email", "outbox", "history"]],
 ];
-const NAV_INSTANCE = ["all", "email", "connections", "history", "instance"];
+const NAV_INSTANCE = ["all", "email", "connections", "tokens", "people", "history", "instance"];
 
 function screenFor(route = state.route) {
   return (route.scope === "instance" ? INSTANCE_SCREENS : PROJECT_SCREENS)[route.section] || PROJECT_SCREENS.overview;

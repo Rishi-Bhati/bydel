@@ -155,7 +155,7 @@ export function projectMark(project) {
 // #/all, #/connections, #/instance, #/history, #/email, #/new-project  instance screens
 
 export const PROJECT_SECTIONS = ["overview", "subscribers", "campaigns", "sequences", "templates", "integrate", "security", "senders", "categories", "layouts", "pages", "email", "outbox", "history", "settings"];
-export const INSTANCE_SECTIONS = ["all", "email", "connections", "instance", "history", "new-project"];
+export const INSTANCE_SECTIONS = ["all", "email", "connections", "tokens", "people", "instance", "history", "new-project"];
 
 export function parseHash(hash = location.hash) {
   const raw = hash.replace(/^#\/?/, "");
