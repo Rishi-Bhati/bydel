@@ -1,7 +1,7 @@
 // SMTP delivery adapter (design 7.1, 7.2, 18).
 // Uses Cloudflare Workers TCP sockets (`cloudflare:sockets`, lazily imported) behind `SmtpTransport`.
 
-import { isPrivateAddress } from "../net";
+import { checkOutboundHost, isPrivateAddress } from "../net";
 import type {
   Adapter,
   Capabilities,
@@ -176,6 +176,11 @@ export function validateSmtpConfig(settings: ConnectionSettings, secrets: Connec
       code: "invalid_host",
       message: "SMTP host must be a bare hostname (no protocol, port or path).",
     });
+  } else {
+    const hostErr = checkOutboundHost(rawHost);
+    if (hostErr) {
+      problems.push({ field: "host", code: "private_host", message: hostErr });
+    }
   }
 
   const port = parsePort(settings.port);

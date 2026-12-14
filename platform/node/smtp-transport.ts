@@ -6,11 +6,16 @@ import * as tls from "node:tls";
 import {
   type SmtpConnectOptions,
   type SmtpTransport,
-  type SmtpTransportFactory,
   SmtpTimeoutError,
   SmtpTransportError,
   withTimeout,
 } from "../../src/adapters/smtp/transport";
+import {
+  isIpLiteral,
+  OutboundBlockedError,
+  resolveVettedAddress,
+  type OutboundPolicy,
+} from "./outbound";
 
 const MAX_SERVER_LINE_BYTES = 64 * 1024;
 const decoder = new TextDecoder();
@@ -138,11 +143,12 @@ class NodeSocketTransport implements SmtpTransport {
     this.#detachListeners(plain);
     this.#buffer = Buffer.alloc(0);
 
-    const servername = expectedServerHostname ?? this.#host;
+    const requestedServername = expectedServerHostname ?? this.#host;
+    const servername = isIpLiteral(requestedServername) ? undefined : requestedServername;
     const upgradePromise = new Promise<tls.TLSSocket>((resolve, reject) => {
       const tlsSocket = tls.connect({
         socket: plain,
-        servername,
+        ...(servername ? { servername } : {}),
         rejectUnauthorized: true,
       });
       const onError = (err: Error) => {
@@ -175,20 +181,35 @@ class NodeSocketTransport implements SmtpTransport {
   }
 }
 
-export const createNodeSmtpTransport: SmtpTransportFactory = async (
+export async function createNodeSmtpTransport(
   opts: SmtpConnectOptions,
-): Promise<SmtpTransport> => {
+  policy: OutboundPolicy = {},
+): Promise<SmtpTransport> {
+  // Resolve once and connect to the vetted IP so a rebind between check and connect cannot
+  // point the socket at loopback, a Docker bridge, or a cloud metadata service.
+  let pinned: Awaited<ReturnType<typeof resolveVettedAddress>>;
+  try {
+    pinned = await resolveVettedAddress(opts.host, policy);
+  } catch (err) {
+    if (err instanceof OutboundBlockedError) {
+      throw new SmtpTransportError(`Refusing to connect to ${opts.host}: ${err.message}`);
+    }
+    throw err;
+  }
+  const connectHost = pinned?.address ?? opts.host;
+  const servername = isIpLiteral(opts.host) ? undefined : opts.host;
+
   const connectPromise = new Promise<net.Socket | tls.TLSSocket>((resolve, reject) => {
     const sock =
       opts.tlsMode === "implicit"
         ? tls.connect({
-            host: opts.host,
+            host: connectHost,
             port: opts.port,
-            servername: opts.host,
+            ...(servername ? { servername } : {}),
             rejectUnauthorized: true,
           })
         : net.createConnection({
-            host: opts.host,
+            host: connectHost,
             port: opts.port,
           });
 
@@ -218,4 +239,4 @@ export const createNodeSmtpTransport: SmtpTransportFactory = async (
       `Could not connect to ${opts.host}:${opts.port}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-};
+}

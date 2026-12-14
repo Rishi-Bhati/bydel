@@ -13,6 +13,19 @@ function b64url(buf: Buffer): string {
   return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+/**
+ * Browser-PKCE tests must not depend on the ambient shell. Inside an SSH session the CLI
+ * defaults `login` to the device-code flow, so strip the SSH variables and pass `--browser`
+ * (Finding 10, security audit 3).
+ */
+function loginEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  const env = { ...process.env, ...extra };
+  delete env.SSH_CONNECTION;
+  delete env.SSH_TTY;
+  delete env.SSH_CLIENT;
+  return env;
+}
+
 describe("22.3 bydel CLI", () => {
   let server: Server;
   let baseUrl: string;
@@ -211,10 +224,10 @@ describe("22.3 bydel CLI", () => {
 
   it("logs in via browser PKCE callback and saves credentials with mode 0600", async () => {
     const out: string[] = [];
-    const code = await runCli(["login", baseUrl, "--json"], {
+    const code = await runCli(["login", baseUrl, "--browser", "--json"], {
       stdout: (s) => out.push(s),
       stderr: () => {},
-      env: { ...process.env, BYDEL_CREDENTIALS_PATH: credFile },
+      env: loginEnv({ BYDEL_CREDENTIALS_PATH: credFile }),
       openBrowser: async (authUrl) => {
         const u = new URL(authUrl);
         lastRedirectUri = u.searchParams.get("redirect_uri")!;
@@ -238,6 +251,36 @@ describe("22.3 bydel CLI", () => {
     }
     const saved = loadCredentials(credFile);
     assert.equal(saved?.token, issuedToken);
+  });
+
+  it("Finding 10: --browser forces the browser PKCE flow even inside an SSH session", async () => {
+    const sshCredFile = join(tempDir, "ssh-credentials.json");
+    let opened = false;
+    const code = await runCli(["login", baseUrl, "--browser", "--json"], {
+      stdout: () => {},
+      stderr: () => {},
+      env: {
+        ...process.env,
+        BYDEL_CREDENTIALS_PATH: sshCredFile,
+        SSH_CONNECTION: "203.0.113.5 40000 198.51.100.9 22",
+        SSH_TTY: "/dev/pts/9",
+        SSH_CLIENT: "203.0.113.5 40000 22",
+      },
+      openBrowser: async (authUrl) => {
+        opened = true;
+        const u = new URL(authUrl);
+        lastRedirectUri = u.searchParams.get("redirect_uri")!;
+        lastAuthState = u.searchParams.get("state")!;
+        lastAuthChallenge = u.searchParams.get("code_challenge")!;
+        const res = await fetch(
+          `${lastRedirectUri}?code=one-time-code&state=${encodeURIComponent(lastAuthState)}`,
+        );
+        assert.equal(res.status, 200);
+      },
+    });
+    assert.equal(opened, true);
+    assert.equal(code, 0);
+    assert.equal(loadCredentials(sshCredFile)?.token, issuedToken);
   });
 
   it("logs in via --no-browser device-code flow", async () => {
@@ -458,10 +501,10 @@ describe("22.3 bydel CLI", () => {
   it("Finding 14: stray /callback?state=wrong probe does not abort an in-flight browser login", async () => {
     const strayCredFile = join(tempDir, "stray-credentials.json");
     let strayStatus = 0;
-    const code = await runCli(["login", baseUrl, "--json"], {
+    const code = await runCli(["login", baseUrl, "--browser", "--json"], {
       stdout: () => {},
       stderr: () => {},
-      env: { ...process.env, BYDEL_CREDENTIALS_PATH: strayCredFile },
+      env: loginEnv({ BYDEL_CREDENTIALS_PATH: strayCredFile }),
       openBrowser: async (authUrl) => {
         const u = new URL(authUrl);
         lastAuthChallenge = u.searchParams.get("code_challenge") ?? "";

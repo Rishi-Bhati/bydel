@@ -3,6 +3,7 @@
 // transactional `batch()` and migration runner over `migrations/*.sql`.
 
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
@@ -248,21 +249,31 @@ export interface MigrationResult {
 }
 
 /**
+ * Directories shared by unrelated local users. Tightening one of these to 0700 would break
+ * the machine (for example a database placed directly in `/tmp`), so they are left alone.
+ */
+function isSharedSystemDirectory(dir: string): boolean {
+  const resolved = path.resolve(dir);
+  const shared = new Set(["/", "/tmp", "/var/tmp", "/dev/shm", path.resolve(os.tmpdir())]);
+  return shared.has(resolved);
+}
+
+/**
  * Open a SQLite database file (or `:memory:`) with D1-compatible pragmas.
- * Creates parent directories automatically for file-backed paths.
+ * Creates parent directories automatically for file-backed paths, with mode 0700, and
+ * tightens an existing parent directory that other local users could enumerate.
  */
 export function openSqliteDatabase(dbPath: string): NodeD1Database {
   const isFile = dbPath !== ":memory:";
   const resolvedPath = isFile ? path.resolve(dbPath) : dbPath;
   if (isFile) {
     const dir = path.dirname(resolvedPath);
-    const dirExisted = existsSync(dir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (!dirExisted) {
+    if (!isSharedSystemDirectory(dir)) {
       try {
         chmodSync(dir, 0o700);
       } catch {
-        // Non-POSIX filesystems may not support chmod.
+        // Non-POSIX filesystems, or a directory owned by someone else, may not support chmod.
       }
     }
   }
