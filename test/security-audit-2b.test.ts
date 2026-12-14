@@ -298,4 +298,42 @@ describe("Security audit 2b regressions", () => {
     expect(splitRes.status).toBe(401);
     expect(await isSuppressed(env, "victim-mg-split@example.com")).toBe(false);
   });
+
+  it("Finding 10: legacy POST /api/admin/campaigns/:id/test rejects multi-recipient input and sendImmediateMessage enforces single recipient", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    // Create a campaign on the default project (used by legacy /api/admin/campaigns/:id/test)
+    const defaultDb = scope(env, "default");
+    const campId = "91000000-0000-4000-8000-000000000010";
+    await defaultDb.createCampaign({
+      id: campId,
+      categoryId: "updates",
+      subject: "Legacy Test",
+      preview: "Preview",
+      bodyMd: "Hello",
+      audience: "all",
+      platform: null,
+      at: "2026-12-10T12:00:00.000Z",
+    });
+
+    const res = await ctx.adminFetch(`/api/admin/campaigns/${campId}/test`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ to: "a@example.com, b@example.com" }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { ok: boolean; error?: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toBe("invalid_email");
+
+    // Also verify sendImmediateMessage itself rejects comma-separated recipients on non-transactional ("test") sends
+    const immRes = await sendImmediateMessage(env, {
+      projectId: ctx.fixture.projectA,
+      categoryId: "test",
+      to: "a@example.com, b@example.com",
+      subject: "Test",
+      html: "<p>Hi</p>",
+      text: "Hi",
+    });
+    expect(immRes.ok).toBe(false);
+  });
 });

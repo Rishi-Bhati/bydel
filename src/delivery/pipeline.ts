@@ -190,18 +190,16 @@ export async function sendImmediateMessage(
     };
   }
 
-  // 0b. Rule 11.4.9: transactional mail must target a single recipient per call.
-  if (target.categoryType === "transactional") {
-    const singleErr = checkTransactionalSingleRecipient(input.to);
-    if (singleErr) {
-      return {
-        ok: false,
-        code: singleErr.code,
-        error: singleErr.message,
-        connectionId: target.connectionRow.id,
-        adapterKind: target.adapter.kind,
-      };
-    }
+  // 0b. Rule 11.4.9: every immediate send (including test and system sends) must target a single recipient.
+  const singleErr = checkTransactionalSingleRecipient(input.to);
+  if (singleErr) {
+    return {
+      ok: false,
+      code: singleErr.code,
+      error: singleErr.message,
+      connectionId: target.connectionRow.id,
+      adapterKind: target.adapter.kind,
+    };
   }
 
   // 0c. Rule 11.4.4: system and transactional mail carry only their own message, never promotion or list headers.
