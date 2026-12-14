@@ -93,6 +93,10 @@ function renderLogin() {
   const pwInput = el("input", { id: "login-password", type: "password", autocomplete: "current-password", required: true, "aria-describedby": "login-error" });
   const errEl = el("div", { class: "field-error", id: "login-error", role: "alert" }, state.loginError || "");
   const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Sign in");
+  // Second step when two-factor sign-in is on (S4): a 6-digit app code, or one of the recovery codes.
+  const codeInput = el("input", { id: "login-code", type: "text", inputmode: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false });
+  const codeField = fieldWrap("login-code", "Code from your authenticator app", codeInput, "Or one of your recovery codes.");
+  codeField.hidden = !state.loginNeedsCode;
 
   const form = el(
     "form",
@@ -105,9 +109,12 @@ function renderLogin() {
         errEl.textContent = "";
         pwInput.removeAttribute("aria-invalid");
         try {
-          const res = await api("/login", { method: "POST", body: { password: pwInput.value } });
+          const code = codeInput.value.trim();
+          const second = !state.loginNeedsCode || !code ? {} : /^\d{6}$/.test(code.replace(/\s/g, "")) ? { totp_code: code.replace(/\s/g, "") } : { recovery_code: code };
+          const res = await api("/login", { method: "POST", body: { password: pwInput.value, ...second } });
           state.authed = true;
           state.loginError = "";
+          state.loginNeedsCode = false;
           if (res.must_change_password) {
             state.passwordForm = "required";
             state.defaultPasswordTyped = pwInput.value;
@@ -116,6 +123,16 @@ function renderLogin() {
           }
           await bootstrapAfterLogin();
         } catch (err) {
+          if (err.code === "totp_required" || err.code === "invalid_totp" || err.code === "invalid_recovery_code") {
+            const first = !state.loginNeedsCode;
+            state.loginNeedsCode = true;
+            codeField.hidden = false;
+            errEl.textContent = first ? "Enter the code from your authenticator app." : err.code === "invalid_recovery_code" ? "That recovery code did not work." : "That code did not work. Codes change every 30 seconds.";
+            codeInput.setAttribute("aria-invalid", first ? "false" : "true");
+            codeInput.select();
+            codeInput.focus();
+            return;
+          }
           errEl.textContent = err.status === 401 ? "Wrong password." : err.status === 429 ? "Too many attempts. Try again in 15 minutes." : `Sign in failed (${err.code}).`;
           pwInput.setAttribute("aria-invalid", "true");
           pwInput.select();
@@ -125,6 +142,7 @@ function renderLogin() {
       },
     },
     fieldWrap("login-password", "Password", pwInput),
+    codeField,
     errEl,
     submitBtn,
   );
