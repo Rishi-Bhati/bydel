@@ -1901,5 +1901,171 @@ pre.code {
 
 .rail-foot-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 
+/* --- 18. Email dashboard (H18, design 21) -------------------------------- */
+
+input[type="date"] {
+  width: 100%;
+  min-height: var(--control-h-sm);
+  padding: 4px 8px;
+  border: 1px solid var(--control);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.nav-count.is-fail {
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--fail) 16%, transparent);
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.tab-badge.is-fail {
+  background: color-mix(in srgb, var(--fail) 16%, transparent);
+  color: var(--fail);
+}
+
+.is-fail-text { color: var(--fail); }
+.is-signal-text { color: var(--signal); }
+
+/* Filter bar */
+.email-period-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+.email-date-range {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.email-date-range input[type="date"] { width: auto; }
+.email-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--s-2) var(--s-3);
+  align-items: end;
+}
+.email-search-bar {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) minmax(140px, 1fr) auto;
+  gap: var(--s-2) var(--s-3);
+  align-items: end;
+}
+.email-bar-action { display: flex; align-items: flex-end; }
+
+/* Volume chart */
+.legend-swatch.is-vol-delivered { border-top-color: var(--ok); }
+.legend-swatch.is-vol-failed { border-top-color: var(--wait); }
+.cx-vol-delivered { fill: var(--ok); transition: opacity var(--dur-1) ease; }
+.cx-vol-handed { fill: var(--viz-bar); transition: opacity var(--dur-1) ease; }
+.cx-vol-failed { fill: var(--wait); transition: opacity var(--dur-1) ease; }
+.cx-vol-bounced { fill: var(--fail); transition: opacity var(--dur-1) ease; }
+.cx-vol-col.is-hover rect { opacity: 0.78; stroke: var(--ink); stroke-width: 0.75; }
+.cx-campaign-mark { fill: var(--signal); }
+
+/* Connection health cards */
+.conn-health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--s-4);
+}
+.conn-card {
+  display: grid;
+  gap: var(--s-3);
+  align-content: start;
+  padding: var(--s-4) var(--s-5);
+  border-left: 2px solid var(--line-2);
+}
+.conn-card.is-ok { border-left-color: var(--ok); }
+.conn-card.is-wait { border-left-color: var(--wait); }
+.conn-card.is-fail { border-left-color: var(--fail); }
+.conn-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+/* Message detail timeline */
+.timeline {
+  position: relative;
+  margin: 0;
+  padding: 0 0 0 18px;
+  list-style: none;
+  display: grid;
+  gap: var(--s-3);
+}
+.timeline::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 5px;
+  width: 1px;
+  background: var(--line-2);
+}
+.timeline-item {
+  position: relative;
+  display: grid;
+  gap: 4px;
+}
+.timeline-item::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.timeline-item.is-ok::before { background: var(--ok); }
+.timeline-item.is-wait::before { background: var(--wait); }
+.timeline-item.is-fail::before { background: var(--fail); }
+.timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+.timeline-detail {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .email-search-bar { grid-template-columns: 1fr 1fr; }
+  .email-bar-action { grid-column: 1 / -1; }
+  .conn-health-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .email-search-bar,
+  .email-filter-grid { grid-template-columns: 1fr; }
+  .email-date-range { flex-wrap: wrap; width: 100%; }
+  .email-date-range input[type="date"] { flex: 1; min-width: 120px; }
+}
+
 /* The hidden attribute wins over component display rules. */
 [hidden] { display: none !important; }

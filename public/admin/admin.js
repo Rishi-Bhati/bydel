@@ -34,6 +34,7 @@ import * as mail from "./screens-mail.js";
 import * as config from "./screens-config.js";
 import * as inst from "./screens-instance.js";
 import * as sec from "./screens-security.js";
+import * as emailDash from "./screens-email.js";
 
 const appEl = document.getElementById("app");
 
@@ -49,6 +50,7 @@ const PROJECT_SCREENS = {
   categories: { label: "Categories", ...config.categoriesScreen },
   layouts: { label: "Layouts", ...config.layoutsScreen },
   pages: { label: "Pages", ...config.pagesScreen },
+  email: { label: "Email", ...emailDash.projectEmailScreen },
   outbox: { label: "Outbox", render: mail.renderOutbox, load: mail.loadOutbox, count: "outbox" },
   history: { label: "History", ...config.historyScreen },
   settings: { label: "Settings", ...config.projectSettingsScreen },
@@ -56,7 +58,7 @@ const PROJECT_SCREENS = {
 const INSTANCE_SCREENS = {
   all: { label: "All projects", ...inst.allProjectsScreen },
   "new-project": { label: "New project", ...inst.newProjectScreen },
-  email: { label: "Email", ...inst.emailSlotScreen },
+  email: { label: "Email", ...emailDash.emailScreen },
   connections: { label: "Connections", ...inst.connectionsScreen },
   history: { label: "History", ...config.instanceHistoryScreen },
   instance: { label: "Instance", ...inst.instanceScreen },
@@ -64,7 +66,7 @@ const INSTANCE_SCREENS = {
 const NAV_PROJECT = [
   ["Mail", ["overview", "subscribers", "campaigns", "templates"]],
   ["Set up", ["integrate", "security", "senders", "categories", "layouts", "pages", "settings"]],
-  ["Records", ["outbox", "history"]],
+  ["Records", ["email", "outbox", "history"]],
 ];
 const NAV_INSTANCE = ["all", "email", "connections", "history", "instance"];
 
@@ -308,7 +310,15 @@ function buildRail() {
   const projectNav = pid
     ? NAV_PROJECT.map(([group, ids]) => [
         el("div", { class: "nav-group-label caption" }, group),
-        ids.map((id) => navItem(href(id, null, pid), PROJECT_SCREENS[id].label, scope === "project" && section === id, PROJECT_SCREENS[id].count ? state.counts[PROJECT_SCREENS[id].count] : null)),
+        ids.map((id) => navItem(
+          href(id, null, pid),
+          PROJECT_SCREENS[id].label,
+          scope === "project" && section === id,
+          PROJECT_SCREENS[id].count ? state.counts[PROJECT_SCREENS[id].count] : null,
+          id === "email" && state.counts.emailProblems > 0
+            ? el("span", { class: "nav-count is-fail", "aria-label": `${state.counts.emailProblems} email problems` }, fmtNum(state.counts.emailProblems))
+            : null,
+        )),
       ])
     : [];
   return el("aside", { id: "rail-el", class: `rail${state.menuOpen ? " is-open" : ""}`, "aria-label": "Main" },
@@ -318,7 +328,9 @@ function buildRail() {
       projectNav,
       el("div", { class: "nav-group-label caption" }, "Instance"),
       NAV_INSTANCE.map((id) => navItem(ihref(id), INSTANCE_SCREENS[id].label, scope === "instance" && section === id, null,
-        id === "email" ? el("span", { class: "nav-soon" }, "soon") : id === "all" && state.projects ? el("span", { class: "nav-count" }, fmtNum(state.projects.length)) : null)),
+        id === "email"
+          ? (state.emailProblemsCount > 0 ? el("span", { class: "nav-count is-fail", "aria-label": `${state.emailProblemsCount} email problems` }, fmtNum(state.emailProblemsCount)) : null)
+          : id === "all" && state.projects ? el("span", { class: "nav-count" }, fmtNum(state.projects.length)) : null)),
     ),
     el("div", { class: "rail-foot" },
       el("div", { class: "theme-row" }, el("span", { class: "caption" }, "Theme"), themeSwitch()),
@@ -394,6 +406,7 @@ function switchProject(pid) {
   mail.resetMailScreens();
   config.resetConfigScreens?.();
   sec.resetSecurityScreens?.();
+  emailDash.resetEmailScreens?.();
   loadCounts();
 }
 
@@ -405,6 +418,7 @@ async function loadCounts() {
     api(`${base}/overview?days=7`).then((r) => { if (pid === state.projectId) state.counts.subscribers = r.cards.subscribed; }),
     api(`${base}/campaigns`).then((r) => { if (pid === state.projectId) state.counts.campaigns = r.rows.length; }),
     api(`${base}/outbox`).then((r) => { if (pid === state.projectId) state.counts.outbox = r.rows.length; }),
+    api(`${base}/email/problems`).then((r) => { if (pid === state.projectId) state.counts.emailProblems = r.count || 0; }),
   ]);
   refreshChrome();
 }
@@ -434,7 +448,8 @@ async function onRoute() {
     const pid = pickProject();
     if (!pid) { navigate(ihref("all")); return; }
     if (next.projectId !== pid) {
-      history.replaceState(null, "", href(next.section, next.param, pid));
+      const qs = next.query?.toString() ? `?${next.query.toString()}` : "";
+      history.replaceState(null, "", href(next.section, next.param, pid, qs));
     }
     switchProject(pid);
     next.projectId = pid;
@@ -457,6 +472,7 @@ async function bootstrapAfterLogin() {
     loadProjects(),
     api("/instance").then((r) => { state.instance = r; }),
     api("/connections").then((r) => { state.defaultAdapter = r.rows.find((c) => c.is_default)?.adapter || null; }),
+    api("/email/problems").then((r) => { state.emailProblemsCount = r.count || 0; }),
   ]);
   if (!location.hash) history.replaceState(null, "", "#/p/");
   await onRoute();
