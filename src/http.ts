@@ -1,12 +1,16 @@
+import {
+  ADMIN_CSP,
+  EMAIL_PREVIEW_CSP,
+  withAdminSecurityHeaders,
+  withEmailPreviewHeaders,
+} from "./security-headers";
+
 export type Json = Record<string, unknown>;
 
-/** Strict CSP for admin SPA and /setup (no inline scripts or styles; never framed). */
-export const ADMIN_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
-
-/** Sandboxed CSP for /admin/preview-frame.html: scripts blocked, inline email styles allowed, same-origin framing only. */
-export const EMAIL_PREVIEW_CSP =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+// Admin, setup, and email-preview headers live in ./security-headers.ts so that the same
+// constants can generate public/_headers (see scripts/build-headers.mjs). Re-exported here
+// because most call sites import them from "../http".
+export { ADMIN_CSP, EMAIL_PREVIEW_CSP, withAdminSecurityHeaders, withEmailPreviewHeaders };
 
 /** Strict CSP for hosted public pages (/subscribe, /manage, /unsubscribe); allows Turnstile widget. */
 export const PUBLIC_PAGE_CSP =
@@ -67,38 +71,6 @@ export function html(body: string, status = 200, headers: Record<string, string>
       "content-security-policy": PUBLIC_PAGE_CSP,
       ...headers,
     },
-  });
-}
-
-/** Attach strict admin security headers (CSP, nosniff, referrer-policy, frame denial) to an asset response. */
-export function withAdminSecurityHeaders(response: Response): Response {
-  const headers = new Headers(response.headers);
-  headers.set("content-security-policy", ADMIN_CSP);
-  headers.set("x-content-type-options", "nosniff");
-  headers.set("referrer-policy", "strict-origin-when-cross-origin");
-  headers.set("x-frame-options", "DENY");
-  headers.set("x-robots-tag", "noindex, nofollow");
-  headers.set("cache-control", "no-store");
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-/** Attach sandboxed email preview headers (no scripts, inline styles allowed, same-origin framing only). */
-export function withEmailPreviewHeaders(response: Response): Response {
-  const headers = new Headers(response.headers);
-  headers.set("content-security-policy", EMAIL_PREVIEW_CSP);
-  headers.set("x-content-type-options", "nosniff");
-  headers.set("referrer-policy", "no-referrer");
-  headers.set("x-frame-options", "SAMEORIGIN");
-  headers.set("x-robots-tag", "noindex, nofollow");
-  headers.set("cache-control", "no-store");
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
   });
 }
 
