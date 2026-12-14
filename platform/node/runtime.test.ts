@@ -10,7 +10,7 @@ import { SmtpTimeoutError } from "../../src/adapters/smtp/transport";
 import { createAssetsFetcher } from "./assets";
 import { applyMigrations, openSqliteDatabase } from "./d1";
 import { buildNodeEnv } from "./env";
-import { type RunningNodeServer, startNodeServer } from "./http";
+import { resolveNodeClientIp, type RunningNodeServer, startNodeServer } from "./http";
 import { createNodeSmtpTransport } from "./smtp-transport";
 
 const MIGRATIONS_DIR = path.resolve("migrations");
@@ -446,5 +446,83 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
       .bind("node-user@example.com", "Node Runtime Hello")
       .first<{ subject: string }>();
     expect(campaignMail?.subject).toBe("Node Runtime Hello");
+  });
+});
+
+describe("Node client IP resolution and production rate-limit/lockout isolation", () => {
+  it("resolves socket remote address when trustProxy=false and right-most X-Forwarded-For hop when trustProxy=true", () => {
+    const h = new Headers({
+      "x-forwarded-for": "198.51.100.1, 203.0.113.50",
+      "cf-connecting-ip": "192.0.2.99",
+    });
+
+    // trustProxy=false ignores both forwarded headers and normalizes IPv4-mapped IPv6 remoteAddress
+    expect(resolveNodeClientIp("::ffff:127.0.0.1", h, false)).toBe("127.0.0.1");
+    expect(resolveNodeClientIp(undefined, h, false)).toBeNull();
+
+    // trustProxy=true uses right-most X-Forwarded-For hop (ignoring spoofed left-most XFF and CF-Connecting-IP)
+    expect(resolveNodeClientIp("10.0.0.1", h, true)).toBe("203.0.113.50");
+
+    // trustProxy=true falls back to CF-Connecting-IP when X-Forwarded-For is absent
+    const cfOnly = new Headers({ "cf-connecting-ip": "192.0.2.99" });
+    expect(resolveNodeClientIp("10.0.0.1", cfOnly, true)).toBe("192.0.2.99");
+
+    // trustProxy=true falls back to socket peer when neither header is present
+    expect(resolveNodeClientIp("::ffff:198.51.100.7", new Headers(), true)).toBe("198.51.100.7");
+  });
+
+  it("isolates per-IP admin login lockout in ENVIRONMENT=production with TRUST_PROXY=true and blocks CF-Connecting-IP spoofing", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-ip-test-"));
+    const running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: path.join(tmpDir, "bydel.sqlite"),
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      trustProxy: true,
+      processEnv: {
+        ENVIRONMENT: "production",
+        SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+        MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+        SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+        MAIL_MODE: "outbox",
+        SITE_ORIGIN: "https://mail.example.com",
+      },
+    });
+    try {
+      // Client A sends 5 failed logins while trying to spoof CF-Connecting-IP and left-most X-Forwarded-For
+      let lockedRes: Response | null = null;
+      for (let i = 0; i < 6; i++) {
+        const res = await fetch(`${running.origin}/api/admin/login`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-connecting-ip": `192.0.2.${i + 1}`,
+            "x-forwarded-for": `198.51.100.${i + 10}, 203.0.113.10`,
+          },
+          body: JSON.stringify({ password: "wrong-password" }),
+        });
+        if (res.status === 429) {
+          lockedRes = res;
+          break;
+        }
+      }
+      expect(lockedRes?.status).toBe(429);
+
+      // Client B (distinct right-most X-Forwarded-For) is NOT locked out and can sign in cleanly
+      const clientBRes = await fetch(`${running.origin}/api/admin/login`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "203.0.113.20",
+        },
+        body: JSON.stringify({ password: "bydel" }),
+      });
+      expect(clientBRes.status).toBe(200);
+    } finally {
+      await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

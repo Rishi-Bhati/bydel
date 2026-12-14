@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { requireSecret } from "./env";
 import { ADMIN_HEADER, fail, json } from "./http";
+import { clientIp } from "./ratelimit";
 import {
   clearLoginAttempt,
   DEFAULT_SESSION_ABSOLUTE_SEC,
@@ -194,13 +195,7 @@ export async function signSession(
 
 /** Hash client IP with HMAC-SHA-256 so raw IPs are never stored (design 17.6). */
 export async function requestIpHash(env: Env, request: Request): Promise<string> {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  const isProd = (env.ENVIRONMENT ?? "").trim().toLowerCase() === "production";
-  const ip =
-    cfIp ||
-    (isProd
-      ? "unknown"
-      : request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown");
+  const ip = clientIp(request, env);
   return hmacHex(env.SESSION_SECRET, `bydel:admin-ip:v1:${ip}`);
 }
 

@@ -68,13 +68,26 @@ async function bucketId(env: Env, subject: string, action: string, windowStart: 
   return hmacHex(requireSecret(env.SESSION_SECRET, "SESSION_SECRET"), `${subject}|${action}|${windowStart}`);
 }
 
+const fallbackIpByRequest = new WeakMap<Request, string>();
+
+function perRequestFallbackIp(request: Request): string {
+  let id = fallbackIpByRequest.get(request);
+  if (!id) {
+    id = `unknown:${crypto.randomUUID()}`;
+    fallbackIpByRequest.set(request, id);
+  }
+  return id;
+}
+
 export function clientIp(request: Request, env?: Pick<Env, "ENVIRONMENT">): string {
   const cfIp = request.headers.get("cf-connecting-ip")?.trim();
   if (cfIp) return cfIp;
   // In production behind Cloudflare, never trust spoofable X-Forwarded-For when CF-Connecting-IP is absent.
-  if ((env?.ENVIRONMENT ?? "").trim().toLowerCase() === "production") return "0.0.0.0";
+  if ((env?.ENVIRONMENT ?? "").trim().toLowerCase() === "production") {
+    return perRequestFallbackIp(request);
+  }
   const xff = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return xff || "0.0.0.0";
+  return xff || perRequestFallbackIp(request);
 }
 
 async function checkBucket(
