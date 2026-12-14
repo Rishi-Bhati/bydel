@@ -54,9 +54,9 @@ function field(id, labelText, inputEl, hint = "") {
   return el(
     "div",
     { class: "field" },
-    el("label", { class: "label", for: id }, labelText),
+    el("label", { class: "field-label", for: id }, labelText),
     inputEl,
-    hint ? el("p", { class: "hint" }, hint) : null,
+    hint ? el("p", { class: "field-hint" }, hint) : null,
   );
 }
 
@@ -86,15 +86,15 @@ async function refreshStatus() {
 
 function noticeBlock() {
   const items = [];
-  if (state.error) items.push(el("p", { class: "err", role: "alert" }, state.error));
-  if (state.message) items.push(el("p", { class: "hint" }, state.message));
+  if (state.error) items.push(el("p", { class: "field-error", role: "alert" }, state.error));
+  if (state.message) items.push(el("p", { class: "field-hint" }, state.message));
   return items;
 }
 
 function stepHeader(num, title, subtitle) {
   return el(
     "div",
-    { class: "signin-head" },
+    { class: "login-head" },
     el("p", { class: "eyebrow" }, num ? `Step ${num} of 5 · First-run setup` : "First-run setup"),
     el("h1", {}, title),
     el("p", { class: "muted" }, subtitle),
@@ -112,9 +112,8 @@ function renderAuthStep() {
       placeholder: "Default password is bydel",
       required: true,
     });
-    const form = el(
-      "form",
-      {
+    const form = el("form", {
+      class: "login-form",
         onsubmit: async (e) => {
           e.preventDefault();
           state.error = "";
@@ -136,8 +135,8 @@ function renderAuthStep() {
       ...noticeBlock(),
       el(
         "div",
-        { class: "signin-actions" },
-        el("button", { class: "btn primary", type: "submit", disabled: state.busy }, "Sign in"),
+        { class: "btn-row" },
+        el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Sign in"),
       ),
     );
     return [stepHeader(1, "Sign in to Bydel", "Sign in with the default password to begin setup."), form];
@@ -159,9 +158,8 @@ function renderAuthStep() {
     minlength: 12,
     required: true,
   });
-  const form = el(
-    "form",
-    {
+  const form = el("form", {
+      class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
@@ -192,8 +190,8 @@ function renderAuthStep() {
     ...noticeBlock(),
     el(
       "div",
-      { class: "signin-actions" },
-      el("button", { class: "btn primary", type: "submit", disabled: state.busy }, "Set password & continue"),
+      { class: "btn-row" },
+      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Set password & continue"),
     ),
   );
   return [stepHeader(1, "Set your admin password", "Replace the default password before configuring Bydel."), form];
@@ -209,9 +207,8 @@ function renderInstanceStep() {
     value: inst.public_url === "https://example.com" ? location.origin : inst.public_url,
     required: true,
   });
-  const form = el(
-    "form",
-    {
+  const form = el("form", {
+      class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
@@ -237,8 +234,8 @@ function renderInstanceStep() {
     ...noticeBlock(),
     el(
       "div",
-      { class: "signin-actions" },
-      el("button", { class: "btn primary", type: "submit", disabled: state.busy }, "Save & continue"),
+      { class: "btn-row" },
+      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Save & continue"),
     ),
   );
   return [stepHeader(2, "Instance details", "Name your Bydel instance and set its public URL."), form];
@@ -265,9 +262,8 @@ function renderConnectionStep() {
     placeholder: "Optional base URL (e.g. for Unsent HTTP)",
   });
 
-  const form = el(
-    "form",
-    {
+  const form = el("form", {
+      class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
@@ -300,8 +296,8 @@ function renderConnectionStep() {
     ...noticeBlock(),
     el(
       "div",
-      { class: "signin-actions" },
-      el("button", { class: "btn primary", type: "submit", disabled: state.busy }, "Save & test connection"),
+      { class: "btn-row" },
+      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Save & test connection"),
     ),
   );
   return [stepHeader(3, "First delivery connection", "Choose how Bydel delivers email and run a connection check."), form];
@@ -332,9 +328,8 @@ function renderProjectStep() {
     placeholder: "hello@example.com (optional)",
   });
 
-  const form = el(
-    "form",
-    {
+  const form = el("form", {
+      class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
@@ -373,8 +368,8 @@ function renderProjectStep() {
     ...noticeBlock(),
     el(
       "div",
-      { class: "signin-actions" },
-      el("button", { class: "btn primary", type: "submit", disabled: state.busy }, "Save project & continue"),
+      { class: "btn-row" },
+      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Save project & continue"),
     ),
   );
   return [stepHeader(4, "First project", "Configure your first project and sender address."), form];
@@ -388,9 +383,8 @@ function renderTestAndFinishStep() {
     value: "operator@example.com",
     required: true,
   });
-  const form = el(
-    "form",
-    {
+  const form = el("form", {
+      class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
@@ -413,12 +407,12 @@ function renderTestAndFinishStep() {
     ...noticeBlock(),
     el(
       "div",
-      { class: "signin-actions" },
+      { class: "btn-row" },
       el("button", { class: "btn", type: "submit", disabled: state.busy }, "Send test email"),
       el(
         "button",
         {
-          class: "btn primary",
+          class: "btn btn-primary",
           type: "button",
           disabled: state.busy,
           onclick: async () => {
@@ -448,8 +442,8 @@ function renderDoneStep() {
     stepHeader(0, "Setup complete", "Your Bydel instance is ready and /setup is now locked."),
     el(
       "div",
-      { class: "signin-actions" },
-      el("a", { class: "btn primary", href: "/admin" }, "Open Bydel admin"),
+      { class: "btn-row" },
+      el("a", { class: "btn btn-primary", href: "/admin" }, "Open Bydel admin"),
     ),
   ];
 }
