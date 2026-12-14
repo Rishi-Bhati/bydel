@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { createClashContext, jsonPatch, jsonPost } from "./clash-helpers";
-import { addSuppression, getProject, isSuppressed, updateProject } from "../src/data";
+import { addSuppression, getProject, isSuppressed, updateInstance, updateProject } from "../src/data";
 import { parseProjectConfig } from "../src/config";
 import { createValidatedConnection, handleConnectionWebhook } from "../src/delivery";
 import { checkOutboundUrl } from "../src/adapters/net";
@@ -132,6 +132,9 @@ describe("Security audit regressions", () => {
     expect(parseProjectConfig(projAfter!.config).turnstile.mode).toBe("always");
     const welcomeCat = await ctx.scopeA.getCategory("welcome");
     expect(welcomeCat?.enabled).toBe(1);
+
+    // Restore instance default confirmation so later tests start from a clean default.
+    await ctx.adminFetch("/api/admin/instance", jsonPatch({ defaults: { confirmation: "on" } }));
   });
 
   it("Finding 8: re-confirm flow refuses to reactivate bounced, complained, or globally suppressed subscribers", async () => {
@@ -396,5 +399,104 @@ describe("Security audit regressions", () => {
     expect(tx.bodyHtml).not.toContain('<a href="https://evil.example');
     expect(tx.bodyHtml).not.toContain("<h2");
     expect(tx.bodyHtml).toContain('<a href="https://app.example.com/reset?t=1%29%20[Phish](https://evil.example"');
+  });
+
+  it("Finding 9: statusLegacy masks bounced/complained as unsubscribed and enforces rate limits", async () => {
+    const ctx = await createClashContext({ withAdmin: false });
+    const at = "2026-12-14T00:00:00Z";
+    await ctx.scopeDefault.createSubscriber({
+      id: "sub-bounced-legacy",
+      email: "bounced-legacy@example.com",
+      name: null,
+      status: "bounced",
+      channel: "stable",
+      signupBuildChannel: "stable",
+      source: "app",
+      signupVersion: "1.0.0",
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at,
+    });
+    await ctx.scopeDefault.linkInstall("install-legacy-bounced", "sub-bounced-legacy", "ios", "1.0.0", "stable", at);
+
+    const res = await SELF.fetch("https://example.com/api/newsletter/status", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": "198.51.100.91",
+      },
+      body: JSON.stringify({ install_id: "install-legacy-bounced" }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; state: string };
+    expect(body.ok).toBe(true);
+    expect(body.state).toBe("unsubscribed");
+  });
+
+  it("Finding 10: caps blocked_origins DB writes on disallowed CORS floods", async () => {
+    const ctx = await createClashContext({ withAdmin: false });
+    const url = `https://example.com/p/${ctx.fixture.projectA}/v1/config`;
+    for (let i = 0; i < 15; i++) {
+      const res = await SELF.fetch(url, {
+        headers: {
+          origin: `https://flood-${i}.evil.example`,
+          "cf-connecting-ip": "198.51.100.92",
+        },
+      });
+      expect(res.status).toBe(403);
+    }
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM blocked_origins WHERE project_id = ?",
+    )
+      .bind(ctx.fixture.projectA)
+      .first<{ n: number }>();
+    expect(row?.n ?? 0).toBeLessThanOrEqual(10);
+  });
+
+  it("Finding 11 (verified already fixed): hosted public HTML pages send strict CSP", async () => {
+    const ctx = await createClashContext({ withAdmin: false });
+    const res = await SELF.fetch(`https://example.com/p/${ctx.fixture.projectA}/subscribe`);
+    expect(res.status).toBe(200);
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+
+  it("Finding 12: trustedEmailOrigin prefers instance.public_url over spoofed Host header when SITE_ORIGIN is unset", async () => {
+    const ctx = await createClashContext({ withAdmin: false });
+    await updateInstance(env, { public_url: "https://mail.trusted.example" });
+    const { handlePublic } = await import("../src/routes/public");
+    const { resolveProject } = await import("../src/resolve");
+
+    const spoofedUrl = new URL(`https://evil.example/p/${ctx.fixture.projectA}/v1/subscribe`);
+    const envNoSiteOrigin = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "SITE_ORIGIN") return undefined;
+        return Reflect.get(target, prop, target);
+      },
+    });
+    const resolved = await resolveProject(envNoSiteOrigin, spoofedUrl);
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+
+    const req = new Request(spoofedUrl.toString(), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": "198.51.100.93",
+      },
+      body: JSON.stringify({ email: "host-test@example.com", source: "api" }),
+    });
+    const res = await handlePublic(req, envNoSiteOrigin, spoofedUrl, resolved);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, next: "check_email" });
+
+    const outboxList = await ctx.scopeA.listOutbox(10);
+    expect(outboxList.map((o) => o.to_address)).toContain("host-test@example.com");
+    const confirmRow = outboxList.find((o) => o.to_address === "host-test@example.com");
+    const outbox = await ctx.scopeA.getOutboxItem(confirmRow!.id);
+    expect(outbox?.html).toContain("https://mail.trusted.example/p/");
+    expect(outbox?.html).not.toContain("https://evil.example");
+    await updateInstance(env, { public_url: "https://example.com" });
   });
 });

@@ -12,7 +12,7 @@ import { runCron } from "./cron";
 const APP_VERSION = "0.0.0";
 
 export default {
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -59,14 +59,14 @@ export default {
     if (path === "/p" || path.startsWith("/p/")) {
       const resolved = await resolveProject(env, url);
       if (!resolved.ok) return fail(resolved.error, resolved.status);
-      return handlePublic(request, env, url, resolved);
+      return handlePublic(request, env, url, resolved, ctx);
     }
 
     // Host-mapped custom domains serving /v1/* (strict: no default fallback).
     if (path.startsWith("/v1/")) {
       const resolved = await resolveProject(env, url);
       if (!resolved.ok) return fail(resolved.error, resolved.status);
-      return handlePublic(request, env, url, resolved);
+      return handlePublic(request, env, url, resolved, ctx);
     }
 
     // Public pages, embed script, and legacy unprefixed routes (host-mapped first, fallback to default).
@@ -80,7 +80,7 @@ export default {
     ) {
       const resolved = await resolveProject(env, url, { fallbackToDefault: true });
       if (!resolved.ok) return fail(resolved.error, resolved.status);
-      return handlePublic(request, env, url, resolved);
+      return handlePublic(request, env, url, resolved, ctx);
     }
 
     // Static assets are served before the Worker; anything left is a 404.
