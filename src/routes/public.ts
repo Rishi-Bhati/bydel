@@ -52,6 +52,8 @@ import {
   checkGlobalPublicRateLimit,
   checkPublicRateLimit,
   checkRateLimit,
+  checkRateLimitStatus,
+  refundRateLimitHit,
   checkSubscribeProjectOverallRateLimit,
   checkSubscribeRateLimit,
   clientIp,
@@ -1133,22 +1135,36 @@ async function subscribeV1(
       { ...corsHeaders, "retry-after": String(preGlobalRl.retryAfter) },
     );
   }
-  const hasRawTurnstileToken = Boolean(
-    parsed?.body &&
-      (str(parsed.body.turnstile_token, 2048) || str(parsed.body["cf-turnstile-response"], 2048)),
-  );
+  // Round-4 R4-L2: the pre-validation tier is always the no-token limit. An unverified
+  // turnstile_token must not raise it; a request whose token verifies gets its hit back below.
   const preRlCfg = resolved.config.rate_limits;
   const preWindow = preRlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
-  const preIpLimit = hasRawTurnstileToken
-    ? (preRlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject)
-    : (preRlCfg?.subscribe_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.noTokenPerIpProject);
-  const preIpRl = await checkRateLimit(
+  const preIpLimit = preRlCfg?.subscribe_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.noTokenPerIpProject;
+  const preNowMs = Date.now();
+  let preIpRl = await checkRateLimit(
     env,
     request,
     `${db.projectId}:subscribe:pre`,
     preIpLimit,
     preWindow,
+    preNowMs,
   );
+  const hasRawTurnstileToken = Boolean(
+    parsed?.body &&
+      (str(parsed.body.turnstile_token, 2048) || str(parsed.body["cf-turnstile-response"], 2048)),
+  );
+  if (preIpRl.allowed && hasRawTurnstileToken) {
+    // Read-only: a token request whose verify budget is spent would be refused after Turnstile
+    // anyway, so refuse it before it spends the project-wide budget. It can only lower a limit.
+    preIpRl = await checkRateLimitStatus(
+      env,
+      request,
+      `${db.projectId}:turnstile_verify`,
+      preRlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject,
+      preWindow,
+      preNowMs,
+    );
+  }
   if (!preIpRl.allowed) {
     if (noJsForm) return respondNoJs({ ok: false, error: rateLimitErrorCode, status: 429 });
     const message = lookupSubscribeErrorMessage(rateLimitErrorCode) ?? "Too many requests. Please try again later.";
@@ -1341,6 +1357,9 @@ async function subscribeV1(
       clientIp(request, env),
     );
     turnstileVerified = verification.ok;
+    if (turnstileVerified) {
+      await refundRateLimitHit(env, request, `${db.projectId}:subscribe:pre`, preWindow, preNowMs);
+    }
   }
 
   const rl = await checkSubscribeRateLimit(env, request, db.projectId, {

@@ -21,7 +21,7 @@ import {
 } from "./outbound";
 import { createNodeSmtpTransport } from "./smtp-transport";
 
-const publicLookup = async () => [{ address: "203.0.113.10", family: 4 }];
+const publicLookup = async () => [{ address: "8.8.8.8", family: 4 }];
 const loopbackLookup = async () => [{ address: "127.0.0.1", family: 4 }];
 
 afterEach(() => {
@@ -48,24 +48,24 @@ describe("Node outbound host vetting (security audit 3 #3)", () => {
     await expect(
       resolveVettedAddress("rebind.example.com", {
         lookup: async () => [
-          { address: "203.0.113.10", family: 4 },
+          { address: "8.8.8.8", family: 4 },
           { address: "127.0.0.1", family: 4 },
         ],
       }),
     ).rejects.toBeInstanceOf(OutboundBlockedError);
 
     await expect(resolveVettedAddress("smtp.example.com", { lookup: publicLookup })).resolves.toEqual({
-      address: "203.0.113.10",
+      address: "8.8.8.8",
       family: 4,
     });
     await expect(
       resolveVettedAddress("rebind.example.com", {
         lookup: async () => [
-          { address: "203.0.113.11", family: 4 },
-          { address: "203.0.113.12", family: 4 },
+          { address: "8.8.4.4", family: 4 },
+          { address: "1.1.1.1", family: 4 },
         ],
       }),
-    ).resolves.toEqual({ address: "203.0.113.11", family: 4 });
+    ).resolves.toEqual({ address: "8.8.4.4", family: 4 });
   });
 
   it("keeps pinning for operator opt-in hosts but skips the private-address rejection", async () => {
@@ -85,7 +85,7 @@ describe("Node outbound host vetting (security audit 3 #3)", () => {
     expect(guard("redis")).toMatch(/fully qualified/i);
     expect(guard("metadata")).toMatch(/private|metadata/i);
     expect(guard("smtp.example.com")).toBeNull();
-    expect(guard("203.0.113.10")).toBeNull();
+    expect(guard("8.8.8.8")).toBeNull();
     expect(guard("127.0.0.1")).toMatch(/private|loopback/i);
     expect(guard("localhost")).toMatch(/private|loopback/i);
     expect(guard("127.0.0.1", { allowPrivate: true })).toBeNull();

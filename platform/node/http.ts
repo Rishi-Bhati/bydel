@@ -112,6 +112,14 @@ export function isValidHostHeader(value: string): boolean {
     const port = Number(match[1]);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
   }
+  if (value.startsWith("[")) {
+    try {
+      const parsed = new URL(`http://${value}`);
+      return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
+    } catch {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -141,6 +149,23 @@ function formatBareHost(hostname: string): string {
     ? hostname.slice(1, -1)
     : hostname;
   return clean.includes(":") ? `[${clean}]` : clean;
+}
+
+function isUnspecifiedIpv6(cleanHost: string): boolean {
+  if (!cleanHost.includes(":")) return false;
+  try {
+    return new URL(`http://[${cleanHost}]/`).hostname === "[::]";
+  } catch {
+    return false;
+  }
+}
+
+/** Format a bound Node host for URL origins and fallback Host headers (bracketing IPv6 and mapping wildcards to loopback). */
+export function formatDisplayHost(host: string): string {
+  const clean = host.trim().replace(/^\[|\]$/g, "");
+  if (!clean || clean === "0.0.0.0") return "127.0.0.1";
+  if (isUnspecifiedIpv6(clean)) return "[::1]";
+  return formatBareHost(clean);
 }
 
 /**
@@ -353,7 +378,9 @@ async function writeWebResponse(res: http.ServerResponse, webRes: Response): Pro
 
 export async function startNodeServer(opts: StartNodeServerOptions = {}): Promise<RunningNodeServer> {
   const srcEnv = opts.processEnv ?? process.env;
-  const host = opts.host ?? srcEnv.HOST ?? "0.0.0.0";
+  const rawHost = opts.host ?? srcEnv.HOST ?? "0.0.0.0";
+  const host = rawHost.trim().replace(/^\[|\]$/g, "") || "0.0.0.0";
+  const displayHost = formatDisplayHost(host);
   const port = opts.port ?? Number.parseInt(srcEnv.PORT ?? "8787", 10);
   const dbPath = opts.dbPath ?? srcEnv.BYDEL_DB_PATH ?? "/data/bydel.sqlite";
   const migrationsDir = opts.migrationsDir ?? path.resolve(srcEnv.BYDEL_MIGRATIONS_DIR ?? "migrations");
@@ -455,7 +482,7 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
         return;
       }
       const body = await readIncomingBody(req);
-      const fallbackHost = `${host === "0.0.0.0" ? "127.0.0.1" : host}:${boundPort}`;
+      const fallbackHost = `${displayHost}:${boundPort}`;
       const webReq = await toWebRequest(req, body, trustProxy, fallbackHost, env);
       const webRes = await worker.fetch(webReq, env, makeCtx());
       await writeWebResponse(res, webRes);
@@ -493,7 +520,6 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
 
   const addr = server.address() as AddressInfo | null;
   boundPort = addr?.port ?? port;
-  const displayHost = host === "0.0.0.0" ? "127.0.0.1" : host;
   const origin = `http://${displayHost}:${boundPort}`;
 
   let cronTimer: ReturnType<typeof setInterval> | null = null;

@@ -1,7 +1,12 @@
 // Shared helpers for adapters: outbound URL safety (7.1), small fetch helpers.
 
-/** Hostnames that must never be reached from operator-entered settings. */
-const BLOCKED_HOSTNAMES = new Set(["localhost", "metadata.google.internal", "metadata", "instance-data"]);
+/**
+ * Hostnames that must never be reached from operator-entered settings. Suffixes cover the
+ * IANA special-use names for local networks (RFC 6761 `localhost`, RFC 6762 `.local`,
+ * RFC 8375 `home.arpa`) and the private-use `.internal` TLD.
+ */
+const BLOCKED_HOSTNAMES = new Set(["localhost", "metadata.google.internal", "metadata", "instance-data", "home.arpa"]);
+const BLOCKED_HOST_SUFFIXES = [".localhost", ".internal", ".local", ".home.arpa"];
 
 function ipv4Parts(host: string): [number, number, number, number] | null {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
@@ -10,19 +15,34 @@ function ipv4Parts(host: string): [number, number, number, number] | null {
   return parts.every((p) => p >= 0 && p <= 255) ? (parts as [number, number, number, number]) : null;
 }
 
-function isPrivateIpv4(a: number, b: number): boolean {
+/**
+ * True for every IPv4 block in the IANA IPv4 Special-Purpose Address Registry that is not
+ * globally reachable (plus multicast, 224.0.0.0/4). The few special-purpose blocks the
+ * registry marks globally reachable (192.31.196.0/24 AS112, 192.52.193.0/24 AMT,
+ * 192.175.48.0/24 direct delegation AS112) stay allowed.
+ */
+function isPrivateIpv4(a: number, b: number, c: number): boolean {
   return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 192 && b === 0) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
+    a === 0 || // 0.0.0.0/8 this network
+    a === 10 || // 10.0.0.0/8 private use
+    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 shared address space (CGNAT)
+    a === 127 || // 127.0.0.0/8 loopback
+    (a === 169 && b === 254) || // 169.254.0.0/16 link local (cloud metadata)
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 private use
+    (a === 192 && b === 0 && c === 0) || // 192.0.0.0/24 IETF protocol assignments (DS-Lite, NAT64 discovery)
+    (a === 192 && b === 0 && c === 2) || // 192.0.2.0/24 documentation (TEST-NET-1)
+    (a === 192 && b === 88 && c === 99) || // 192.88.99.0/24 deprecated 6to4 relay anycast
+    (a === 192 && b === 168) || // 192.168.0.0/16 private use
+    (a === 198 && (b === 18 || b === 19)) || // 198.18.0.0/15 benchmarking
+    (a === 198 && b === 51 && c === 100) || // 198.51.100.0/24 documentation (TEST-NET-2)
+    (a === 203 && b === 0 && c === 113) || // 203.0.113.0/24 documentation (TEST-NET-3)
+    a >= 224 // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved, 255.255.255.255/32 limited broadcast
   );
+}
+
+/** Judge an IPv4 address carried in two IPv6 hextets (mapped, NAT64, 6to4). */
+function isPrivateEmbeddedIpv4(hi: number, lo: number): boolean {
+  return isPrivateIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
 }
 
 /** Parse an IPv6 literal (with optional `::` compression and embedded IPv4) into 8 16-bit hextets. */
@@ -65,15 +85,53 @@ function parseIpv6Hextets(raw: string): number[] | null {
   return [...left, ...new Array<number>(missing).fill(0), ...right];
 }
 
-/** True for loopback, private, link-local, CGNAT, unspecified and metadata addresses. */
+/**
+ * IPv6 rules, checked against the IANA IPv6 Special-Purpose Address Registry (design 17.6).
+ * Fail closed: only global unicast (2000::/3) is reachable, apart from the two prefixes that
+ * carry an IPv4 address (IPv4-mapped ::ffff:0:0/96 and NAT64 64:ff9b::/96), which are judged
+ * by that IPv4 address. Everything else outside 2000::/3 is blocked, which covers ::/128,
+ * ::1/128, IPv4-compatible ::/96, SIIT ::ffff:0:0:0/96, NAT64 local-use 64:ff9b:1::/48,
+ * discard-only 100::/64, dummy 100:0:0:1::/64, SRv6 5f00::/16, unique local fc00::/7,
+ * link-local fe80::/10, site-local fec0::/10 and multicast ff00::/8.
+ */
+function isPrivateIpv6(h: number[]): boolean {
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = h as [number, number, number, number, number, number, number, number];
+  // ::ffff:0:0/96 IPv4-mapped IPv6: judge the embedded IPv4 address.
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+    return isPrivateEmbeddedIpv4(h6, h7);
+  }
+  // 64:ff9b::/96 NAT64 well-known prefix (DNS64 answers): judge the embedded IPv4 address.
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return isPrivateEmbeddedIpv4(h6, h7);
+  }
+  // Outside 2000::/3 global unicast: reserved or special-purpose, never a public mail or webhook host.
+  if ((h0 & 0xe000) !== 0x2000) return true;
+  // 2001::/23 IETF protocol assignments: Teredo 2001::/32 (RFC 4380, tunnels to arbitrary IPv4),
+  // benchmarking 2001:2::/48, ORCHID, AMT and anycast service addresses.
+  if (h0 === 0x2001 && h1 < 0x0200) return true;
+  // 2001:db8::/32 documentation.
+  if (h0 === 0x2001 && h1 === 0x0db8) return true;
+  // 2002::/16 6to4 (RFC 3056): judge the IPv4 address in hextets 1-2.
+  if (h0 === 0x2002) return isPrivateEmbeddedIpv4(h1, h2);
+  // 3fff::/20 documentation (RFC 9637).
+  if (h0 === 0x3fff && h1 < 0x1000) return true;
+  // 3ffe::/16 former 6bone test network, returned to IANA.
+  if (h0 === 0x3ffe) return true;
+  return false;
+}
+
+/**
+ * True for loopback, private, link-local, CGNAT, unspecified, metadata, documentation and
+ * other special-purpose addresses that are not globally reachable (IANA registries).
+ */
 export function isPrivateAddress(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (BLOCKED_HOSTNAMES.has(host) || host.endsWith(".localhost") || host.endsWith(".internal") || host.endsWith(".local")) {
+  if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
     return true;
   }
   const v4 = ipv4Parts(host);
   if (v4) {
-    return isPrivateIpv4(v4[0], v4[1]);
+    return isPrivateIpv4(v4[0], v4[1], v4[2]);
   }
   if (host.includes(":") && !host.includes("://") && !host.includes("/")) {
     const h = parseIpv6Hextets(host);
@@ -81,36 +139,13 @@ export function isPrivateAddress(hostname: string): boolean {
       // Unparseable colon literal: fail closed for safety.
       return true;
     }
-    const allZeroPrefix5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
-    // ::/128 (unspecified) and ::1/128 (loopback)
-    if (allZeroPrefix5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
-    // ::ffff:0:0/96 (IPv4-mapped IPv6) and ::/96 (IPv4-compatible IPv6)
-    if (allZeroPrefix5 && (h[5] === 0xffff || h[5] === 0)) {
-      const a = (h[6]! >> 8) & 0xff;
-      const b = h[6]! & 0xff;
-      return isPrivateIpv4(a, b);
-    }
-    // 64:ff9b::/96 (NAT64 well-known prefix)
-    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
-      const a = (h[6]! >> 8) & 0xff;
-      const b = h[6]! & 0xff;
-      return isPrivateIpv4(a, b);
-    }
-    // 100::/64 (discard-only)
-    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
-    // fc00::/7 (unique local)
-    if ((h[0]! & 0xfe00) === 0xfc00) return true;
-    // fe80::/10 (link-local)
-    if ((h[0]! & 0xffc0) === 0xfe80) return true;
-    // ff00::/8 (multicast)
-    if ((h[0]! & 0xff00) === 0xff00) return true;
-    return false;
+    return isPrivateIpv6(h);
   }
   // Canonicalize non-standard IPv4 forms (decimal 2130706433, octal 0177.0.0.1, hex 0x7f000001, short 127.1)
   try {
     const canonical = new URL(`http://${host}/`).hostname.toLowerCase();
     const canonV4 = ipv4Parts(canonical);
-    if (canonV4) return isPrivateIpv4(canonV4[0], canonV4[1]);
+    if (canonV4) return isPrivateIpv4(canonV4[0], canonV4[1], canonV4[2]);
   } catch {
     // Non-URL hostname handled by caller
   }
@@ -133,7 +168,7 @@ export function checkOutboundUrl(raw: string, opts: { allowHttp?: boolean; allow
     return "The URL must start with https://.";
   }
   if (url.username || url.password) return "The URL must not contain a user name or password.";
-  if (!opts.allowPrivate && isPrivateAddress(url.hostname)) {
+  if (!opts.allowPrivate && !isOutboundHostAllowListed(url.hostname) && isPrivateAddress(url.hostname)) {
     return "The URL points to a private, loopback or metadata address.";
   }
   const hostErr = checkOutboundHost(url.hostname, { allowPrivate: opts.allowPrivate });
@@ -147,7 +182,15 @@ export function checkOutboundUrl(raw: string, opts: { allowHttp?: boolean; allow
  * behaviour is unchanged.
  */
 export type OutboundHostPolicy = { allowPrivate?: boolean };
-type OutboundHostGuard = (hostname: string, policy: OutboundHostPolicy) => string | null;
+export interface OutboundHostGuard {
+  (hostname: string, policy?: OutboundHostPolicy): string | null;
+  /**
+   * True when the operator explicitly allowed this host to be private (Node runtime,
+   * BYDEL_ALLOW_PRIVATE_HOSTS). Config validation then skips the private-address rule
+   * for that one host. The Worker runtime installs no guard, so nothing is ever allowed.
+   */
+  isAllowListed?: (hostname: string) => boolean;
+}
 
 let outboundHostGuard: OutboundHostGuard | null = null;
 
@@ -157,6 +200,11 @@ export function setOutboundHostGuard(guard: OutboundHostGuard | null): void {
 
 export function checkOutboundHost(hostname: string, policy: OutboundHostPolicy = {}): string | null {
   return outboundHostGuard ? outboundHostGuard(hostname, policy) : null;
+}
+
+/** Whether the runtime's operator opt-in allows this exact host to be private. Always false on Workers. */
+export function isOutboundHostAllowListed(hostname: string): boolean {
+  return outboundHostGuard?.isAllowListed?.(hostname) ?? false;
 }
 
 type OutboundFetchHook = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

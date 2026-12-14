@@ -12,6 +12,7 @@ import {
   render,
   state,
 } from "./core.js";
+import { secondFactorPayload } from "./auth-code.js";
 import { encodeQr, qrPath } from "./qr.js";
 import {
   confirmButton,
@@ -344,7 +345,7 @@ function disableForm() {
     if (!pw.value) { errEl.textContent = TOTP_ERRORS.password_required; pw.focus(); return; }
     const c = code.value.trim();
     if (!c) { errEl.textContent = TOTP_ERRORS.totp_required; code.focus(); return; }
-    const second = /^\d{6}$/.test(c.replace(/\s/g, "")) ? { code: c.replace(/\s/g, "") } : { recovery_code: c };
+    const second = secondFactorPayload(c, { totpField: "code" });
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
     try {
@@ -393,7 +394,7 @@ function alertsRow(sec) {
     pwInput.value = "";
     const rawCode = codeInput ? codeInput.value.trim() : "";
     if (codeInput) codeInput.value = "";
-    const second = !rawCode ? {} : /^\d{6}$/.test(rawCode.replace(/\s/g, "")) ? { totp_code: rawCode.replace(/\s/g, "") } : { recovery_code: rawCode };
+    const second = secondFactorPayload(rawCode);
     saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
       await api("/security/admin", { method: "PUT", body: { alert_email: email || null, alert_on_signin: draft.on, current_password: currentPassword, ...second } });

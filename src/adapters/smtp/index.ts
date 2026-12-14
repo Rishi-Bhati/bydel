@@ -1,7 +1,7 @@
 // SMTP delivery adapter (design 7.1, 7.2, 18).
 // Uses Cloudflare Workers TCP sockets (`cloudflare:sockets`, lazily imported) behind `SmtpTransport`.
 
-import { checkOutboundHost, isPrivateAddress } from "../net";
+import { checkOutboundHost, isOutboundHostAllowListed, isPrivateAddress } from "../net";
 import type {
   Adapter,
   Capabilities,
@@ -164,7 +164,7 @@ export function validateSmtpConfig(settings: ConnectionSettings, secrets: Connec
   const rawHost = typeof settings.host === "string" ? settings.host.trim() : "";
   if (!rawHost) {
     problems.push({ field: "host", code: "required", message: "SMTP host is required." });
-  } else if (isPrivateAddress(rawHost)) {
+  } else if (!isOutboundHostAllowListed(rawHost) && isPrivateAddress(rawHost)) {
     problems.push({
       field: "host",
       code: "private_host",
