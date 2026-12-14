@@ -162,7 +162,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
   });
 
   it("enrolls once per trigger (confirmed, channel_changed, topic_on, platform_seen, manual) and respects allow_reentry", async () => {
-    const at = "2026-12-14T10:00:00.000Z";
+    const at = new Date(Date.now()).toISOString(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
     const step = {
       delay_minutes: 0,
       category_id: "updates",
@@ -318,7 +318,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
   });
 
   it("evaluates step conditions, skips failing steps, and stops on unsubscribe, suppression, and exit_channels", async () => {
-    const t0 = Date.parse("2026-12-14T10:00:00.000Z");
+    const t0 = Date.now(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
     const t0Iso = new Date(t0).toISOString();
 
     await createValidatedSequence(env, PID, {
@@ -399,7 +399,10 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
   });
 
   it("enforces per-person daily pacing cap and moves deferred steps to the next UTC day", async () => {
-    const day1Ms = Date.parse("2026-12-14T10:00:00.000Z");
+    // Anchor to today (UTC) at 10:00 on the real clock so same-day / next-day
+    // offsets below stay meaningful whenever the suite runs.
+    const dayStartMs = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+    const day1Ms = dayStartMs + 10 * 3_600_000;
     const day1Iso = new Date(day1Ms).toISOString();
 
     await createValidatedSequence(env, PID, {
@@ -426,11 +429,11 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
     expect(rDay1.deferredByPacing).toBe(1);
 
     // Same day later (23:00Z): still capped, nothing sent
-    const rSameDayLate = await runSequencesCron(env, { nowMs: Date.parse("2026-12-14T23:00:00.000Z") });
+    const rSameDayLate = await runSequencesCron(env, { nowMs: dayStartMs + 23 * 3_600_000 });
     expect(rSameDayLate.sent).toBe(0);
 
     // Next UTC day (00:00:00Z): second sequence sends!
-    const rDay2 = await runSequencesCron(env, { nowMs: Date.parse("2026-12-15T00:00:00.000Z") });
+    const rDay2 = await runSequencesCron(env, { nowMs: dayStartMs + 86_400_000 });
     expect(rDay2.sent).toBe(1);
     expect(rDay2.finished).toBe(1);
 
@@ -439,7 +442,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
   });
 
   it("handles pause, resume (recomputing due times from pause length), and delete (finish vs stop)", async () => {
-    const t0 = Date.parse("2026-12-14T10:00:00.000Z");
+    const t0 = Date.now(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
     await createValidatedSequence(env, PID, {
       id: "seq-pause",
       name: "Pause Test",
@@ -563,7 +566,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
   it("bounds cron batches with maxEnrollments and interleaves projects round-robin", async () => {
     const PID2 = "seq-proj-2";
     await seedCleanProject(PID2);
-    const t0 = Date.parse("2026-12-14T10:00:00.000Z");
+    const t0 = Date.now(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
     const t0Iso = new Date(t0).toISOString();
 
     for (const pid of [PID, PID2]) {

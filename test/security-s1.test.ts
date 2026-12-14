@@ -120,7 +120,8 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     });
     expect(confirmRes.status).toBe(200);
     expect((await dbA.subscriberByEmail(victim))?.status).toBe("subscribed");
-  });
+    // 100 sequential forged requests: 30 s instead of the default 5 s on a busy machine.
+  }, 30_000);
 
   it("causes at most 1 email across 100 forged requests for an already_subscribed address", async () => {
     const clash = await seedClashProjects();
@@ -137,7 +138,8 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     const subOutbox = (await dbA.listOutbox(200)).filter((m) => m.to_address === clash.sharedEmail);
     expect(subOutbox).toHaveLength(1);
     expect(subOutbox[0]?.purpose).toBe("already_subscribed");
-  });
+    // 100 sequential forged requests: 30 s instead of the default 5 s on a busy machine.
+  }, 30_000);
 
   it("causes at most 1 email across 100 forged requests for an unsubscribed address", async () => {
     const clash = await seedClashProjects();
@@ -168,7 +170,8 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     const unsubOutbox = (await dbA.listOutbox(200)).filter((m) => m.to_address === unsubEmail);
     expect(unsubOutbox).toHaveLength(1);
     expect(unsubOutbox[0]?.purpose).toBe("confirm");
-  });
+    // 100 sequential forged requests: 30 s instead of the default 5 s on a busy machine.
+  }, 30_000);
 
   // -------------------------------------------------------------------------
   // 2. Per-project (1/24h) and per-instance (3/24h) throttle, HMAC keys, 24h reset

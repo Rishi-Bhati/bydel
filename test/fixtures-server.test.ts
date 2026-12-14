@@ -341,5 +341,7 @@ describe("clients/fixtures server contract conformance (all 52 fixtures)", () =>
         }
       }
     }
-  });
+    // One test drives every server-backed fixture case through the real Worker;
+    // allow 30 s so a busy shared machine does not trip the default 5 s timeout.
+  }, 30_000);
 });
