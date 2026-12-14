@@ -104,12 +104,15 @@ describe("0002_multi_project migration from single-project 0001_init", () => {
     expect(adminPw.hash).toBe("pbkdf2$100000$salt$hash");
     expect(adminPw.setAt).toBe(1700000000);
 
-    // The scoped data layer reads the columns added by 0020 (source_url, idempotency_key), so apply it
-    // before using scope() here. The 0002 assertion above still checks the migration this test covers.
-    const m0020 = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0020_"));
-    expect(m0020).toBeDefined();
-    for (const stmt of m0020!.queries) {
-      await env.DB.prepare(stmt).run();
+    // The scoped data layer reads campaign columns added by later migrations (0018 scheduled_at,
+    // 0020 source_url/idempotency_key), so apply those before using scope() here. The 0002 assertion
+    // above still checks the migration this test covers.
+    for (const prefix of ["0018_", "0020_"]) {
+      const m = env.TEST_MIGRATIONS.find((x) => x.name.startsWith(prefix));
+      expect(m).toBeDefined();
+      for (const stmt of m!.queries) {
+        await env.DB.prepare(stmt).run();
+      }
     }
 
     const def = scope(env, "default");
