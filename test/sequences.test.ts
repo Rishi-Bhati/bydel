@@ -553,7 +553,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
 
     // Full runCron with staleMs: 0 recovers 'sending' -> 'unknown'; since outbox supports idempotency,
     // retry completes cleanly with the same idempotency_key (1 outbox entry for sub-c2, never 2).
-    const fullCron = await runCron(env, { staleMs: 0, nowMs: t0 + 10 * 60_000 });
+    const fullCron = await runCron(env, { staleMs: 0, nowMs: Date.now() + 10 * 60_000 });
     expect(fullCron.recoveredUnknown).toBeGreaterThanOrEqual(1);
     expect((await getMessageByIdempotencyKey(env, key2))?.status).toBe("outbox");
     expect(fullCron.sequences.sent).toBe(1);
@@ -665,5 +665,101 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
     const outbox = await scope(env, PID).listOutbox(10);
     const recipients = outbox.map((o) => o.to_address).sort();
     expect(recipients).toEqual(["beta@example.com", "rec@example.com", "wel@example.com"]);
+  });
+
+  it("Q2 admin helpers: step preview, ordered test-run outbox inspection, and enrollment search filter", async () => {
+    const adminFetch = await signInAdmin();
+    await copyPresetToProject(env, PID, "welcome", { id: "q2-welcome", status: "active" });
+
+    // 1. Step preview renders HTML, plain text, and resolved delivery metadata
+    const prevRes = await adminFetch(`/api/admin/projects/${PID}/sequences/preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        category_id: "updates",
+        subject: "Day 2 tip",
+        preheader: "One small shortcut",
+        body_md: "Use **keyboard shortcuts** every day.",
+      }),
+    });
+    expect(prevRes.status).toBe(200);
+    const prevJson = (await prevRes.json()) as {
+      ok: boolean;
+      subject: string;
+      preheader: string;
+      html: string;
+      text: string;
+      resolved: { sender: { value: { from_address: string } | null }; layout: { value: { id: string } } };
+    };
+    expect(prevJson.subject).toBe("Day 2 tip");
+    expect(prevJson.preheader).toBe("One small shortcut");
+    expect(prevJson.html).toContain("Hi Alex,");
+    expect(prevJson.html).toContain("<strong>keyboard shortcuts</strong>");
+    expect(prevJson.text).toContain("keyboard shortcuts");
+    expect(prevJson.resolved.sender.value?.from_address).toBe("news@example.com");
+    expect(prevJson.resolved.layout.value.id).toBe("default");
+
+    // Rejects unknown or non-topic/important categories
+    const badCat = await adminFetch(`/api/admin/projects/${PID}/sequences/preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ category_id: "confirm", subject: "Nope", body_md: "Nope" }),
+    });
+    expect(badCat.status).toBe(400);
+
+    // 2. Test-run delivers all 4 steps in strict order and each outbox item is readable via /outbox/:id
+    await scope(env, PID).clearOutbox();
+    const trRes = await adminFetch(`/api/admin/projects/${PID}/sequences/q2-welcome/test-run`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ to: "q2-check@example.com" }),
+    });
+    expect(trRes.status).toBe(200);
+    const trJson = (await trRes.json()) as {
+      ok: boolean;
+      sent: number;
+      outbox_ids: string[];
+      items: { id: string; position: number; subject: string; created_at: string }[];
+    };
+    expect(trJson.sent).toBe(4);
+    expect(trJson.outbox_ids).toHaveLength(4);
+    expect(trJson.items.map((x) => x.position)).toEqual([1, 2, 3, 4]);
+    expect(trJson.items.map((x) => x.subject.startsWith(`[Step ${x.position}]`))).toEqual([true, true, true, true]);
+    for (let i = 1; i < trJson.items.length; i += 1) {
+      expect(Date.parse(trJson.items[i]!.created_at)).toBeGreaterThan(Date.parse(trJson.items[i - 1]!.created_at));
+    }
+
+    // Verify Outbox GET endpoint reads seq-test-* items cleanly
+    for (const item of trJson.items) {
+      const obRes = await adminFetch(`/api/admin/projects/${PID}/outbox/${item.id}`);
+      expect(obRes.status).toBe(200);
+      const obJson = (await obRes.json()) as { ok: boolean; subject: string; html: string };
+      expect(obJson.subject).toBe(item.subject);
+      expect(obJson.html).toContain("Hi Test Subscriber,");
+    }
+
+    // 3. Enrollment search query filter
+    await seedSubscriber(PID, { id: "sub-q1", email: "alpha.person@example.com", name: "Alpha Person" });
+    await seedSubscriber(PID, { id: "sub-q2", email: "beta.person@example.com", name: "Beta Person" });
+    await onSubscriberConfirmed(env, PID, "sub-q1", "2026-12-14T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-q2", "2026-12-14T10:00:00.000Z");
+
+    const enrAll = await adminFetch(`/api/admin/projects/${PID}/sequences/q2-welcome/enrollments`);
+    expect(((await enrAll.json()) as { total: number }).total).toBe(2);
+
+    const enrQuery = await adminFetch(`/api/admin/projects/${PID}/sequences/q2-welcome/enrollments?query=alpha`);
+    const enrQueryJson = (await enrQuery.json()) as { total: number; rows: { email: string }[] };
+    expect(enrQueryJson.total).toBe(1);
+    expect(enrQueryJson.rows[0]?.email).toBe("alpha.person@example.com");
+
+    // 4. Reserved sequence IDs ('new', 'presets', 'preview') cannot collide with routes
+    for (const reservedId of ["new", "presets", "preview"]) {
+      const badIdRes = await adminFetch(`/api/admin/projects/${PID}/sequences`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: reservedId, name: "Reserved", trigger: "manual", steps: [] }),
+      });
+      expect(badIdRes.status).toBe(400);
+    }
   });
 });

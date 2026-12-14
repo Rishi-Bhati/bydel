@@ -35,6 +35,7 @@ import * as config from "./screens-config.js";
 import * as inst from "./screens-instance.js";
 import * as sec from "./screens-security.js";
 import * as emailDash from "./screens-email.js";
+import * as seq from "./screens-sequences.js";
 
 const appEl = document.getElementById("app");
 
@@ -43,6 +44,7 @@ const PROJECT_SCREENS = {
   overview: { label: "Overview", render: mail.renderOverview, load: mail.loadOverview },
   subscribers: { label: "Subscribers", render: mail.renderSubscribers, load: async () => { render(); await mail.loadSubscribers(); }, count: "subscribers" },
   campaigns: { label: "Campaigns", render: (c) => (state.route.param ? mail.renderCampaignComposer : mail.renderCampaignsList)(c), load: (p) => (p ? mail.loadCampaignDetail(p) : mail.loadCampaigns()), count: "campaigns", title: () => (state.route.param === "new" ? "New campaign" : state.route.param ? "Campaign" : "Campaigns") },
+  sequences: { label: "Sequences", render: (c) => (state.route.param ? seq.renderSequenceDetail : seq.renderSequencesList)(c), load: (p) => (p ? seq.loadSequenceDetail(p) : seq.loadSequences()), count: "sequences", title: () => (state.route.param === "new" ? "New sequence" : state.route.param ? "Sequence" : "Sequences") },
   templates: { label: "Templates", ...config.templatesScreen },
   integrate: { label: "Integrate", ...sec.integrateScreen },
   security: { label: "Security", ...sec.securityScreen },
@@ -64,7 +66,7 @@ const INSTANCE_SCREENS = {
   instance: { label: "Instance", ...inst.instanceScreen },
 };
 const NAV_PROJECT = [
-  ["Mail", ["overview", "subscribers", "campaigns", "templates"]],
+  ["Mail", ["overview", "subscribers", "campaigns", "sequences", "templates"]],
   ["Set up", ["integrate", "security", "senders", "categories", "layouts", "pages", "settings"]],
   ["Records", ["email", "outbox", "history"]],
 ];
@@ -407,6 +409,7 @@ function switchProject(pid) {
   config.resetConfigScreens?.();
   sec.resetSecurityScreens?.();
   emailDash.resetEmailScreens?.();
+  seq.resetSequencesScreens?.();
   loadCounts();
 }
 
@@ -417,6 +420,7 @@ async function loadCounts() {
   await Promise.allSettled([
     api(`${base}/overview?days=7`).then((r) => { if (pid === state.projectId) state.counts.subscribers = r.cards.subscribed; }),
     api(`${base}/campaigns`).then((r) => { if (pid === state.projectId) state.counts.campaigns = r.rows.length; }),
+    api(`${base}/sequences`).then((r) => { if (pid === state.projectId) state.counts.sequences = r.rows.filter((s) => s.status !== "archived").length; }),
     api(`${base}/outbox`).then((r) => { if (pid === state.projectId) state.counts.outbox = r.rows.length; }),
     api(`${base}/email/problems`).then((r) => { if (pid === state.projectId) state.counts.emailProblems = r.count || 0; }),
   ]);

@@ -35,6 +35,7 @@ export interface SequenceEnrollmentView extends SequenceEnrollmentRow {
 export interface SequenceSummaryRow extends SequenceRow {
   step_count: number;
   active_enrollments: number;
+  paused_enrollments: number;
   finished_enrollments: number;
   exited_enrollments: number;
 }
@@ -84,6 +85,8 @@ export function sequenceScope(env: Env, projectId: string) {
                  WHERE st.project_id = s.project_id AND st.sequence_id = s.id) AS step_count,
                 (SELECT COUNT(*) FROM sequence_enrollments e
                  WHERE e.project_id = s.project_id AND e.sequence_id = s.id AND e.status = 'active') AS active_enrollments,
+                (SELECT COUNT(*) FROM sequence_enrollments e
+                 WHERE e.project_id = s.project_id AND e.sequence_id = s.id AND e.status = 'paused') AS paused_enrollments,
                 (SELECT COUNT(*) FROM sequence_enrollments e
                  WHERE e.project_id = s.project_id AND e.sequence_id = s.id AND e.status = 'finished') AS finished_enrollments,
                 (SELECT COUNT(*) FROM sequence_enrollments e
@@ -296,7 +299,7 @@ export function sequenceScope(env: Env, projectId: string) {
 
     async listEnrollments(
       sequenceId: string,
-      opts: { status?: SequenceEnrollmentStatus; limit?: number; offset?: number } = {},
+      opts: { status?: SequenceEnrollmentStatus; query?: string; limit?: number; offset?: number } = {},
     ): Promise<{ rows: SequenceEnrollmentView[]; total: number }> {
       const where = ["e.project_id = ?", "e.sequence_id = ?"];
       const args: unknown[] = [projectId, sequenceId];
@@ -304,12 +307,20 @@ export function sequenceScope(env: Env, projectId: string) {
         where.push("e.status = ?");
         args.push(opts.status);
       }
+      if (opts.query && opts.query.trim()) {
+        const needle = `%${opts.query.trim().toLowerCase()}%`;
+        where.push("(LOWER(s.email) LIKE ? OR LOWER(COALESCE(s.name, '')) LIKE ?)");
+        args.push(needle, needle);
+      }
       const clause = where.join(" AND ");
       const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
       const offset = Math.max(opts.offset ?? 0, 0);
 
       const totalRow = await one<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM sequence_enrollments e WHERE ${clause}`,
+        `SELECT COUNT(*) AS n
+         FROM sequence_enrollments e
+         JOIN subscribers s ON s.project_id = e.project_id AND s.id = e.subscriber_id
+         WHERE ${clause}`,
         ...args,
       );
       const rows = await all<SequenceEnrollmentView>(

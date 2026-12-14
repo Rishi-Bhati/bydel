@@ -70,6 +70,7 @@ import {
   renderTemplate,
   resolveEmailConfig,
   resumeImportantCategory,
+  summarizeResolvedConfig,
   updateValidatedCategory,
   updateValidatedLayout,
   updateValidatedSender,
@@ -120,46 +121,6 @@ function subscriberFilter(url: URL): SubscriberFilterInput {
   if (["stable", "beta", "unknown"].includes(currentBuild)) filter.currentBuild = currentBuild;
 
   return filter;
-}
-
-function summarizeResolvedConfig(resolved: Awaited<ReturnType<typeof resolveEmailConfig>>) {
-  return {
-    category_id: resolved.categoryId,
-    category_type: resolved.categoryType,
-    priority: resolved.categoryPriority,
-    sender: {
-      value: resolved.sender.value
-        ? {
-            id: resolved.sender.value.id,
-            label: resolved.sender.value.label,
-            from_name: resolved.sender.value.from_name,
-            from_address: resolved.sender.value.from_address,
-            check_status: resolved.sender.value.check_status,
-          }
-        : null,
-      source: resolved.sender.source,
-    },
-    reply_to: {
-      value: resolved.replyTo.value,
-      effective_value: resolved.replyTo.effectiveValue,
-      source: resolved.replyTo.source,
-      dropped_by_capability: resolved.replyTo.droppedByCapability,
-    },
-    connection: {
-      value: {
-        id: resolved.connection.value.id,
-        adapter: resolved.connection.value.adapter,
-        label: resolved.connection.value.label,
-        capabilities: resolved.adapter.capabilities,
-      },
-      source: resolved.connection.source,
-    },
-    route: resolved.route,
-    layout: {
-      value: { id: resolved.layout.value.id, name: resolved.layout.value.name },
-      source: resolved.layout.source,
-    },
-  };
 }
 
 export async function handleProjectAdmin(
@@ -406,7 +367,7 @@ export async function handleProjectAdmin(
       return ok({ cleared: true });
     }
   }
-  const outboxMatch = /^\/outbox\/([a-f0-9-]{36})$/.exec(subPath);
+  const outboxMatch = /^\/outbox\/([a-zA-Z0-9_-]{1,64})$/.exec(subPath);
   if (outboxMatch && method === "GET") {
     const row = await db.getOutboxItem(outboxMatch[1]!);
     if (!row) return fail("not_found", 404);

@@ -5,6 +5,7 @@
 import type { Env } from "../env";
 import { now } from "../env";
 import {
+  LIMITS,
   normalizeEmail,
   sequenceScope,
   type ManualEnrollmentFilter,
@@ -20,6 +21,7 @@ import {
   listSequencePresets,
   manualEnrollSubscribers,
   pauseSequence,
+  previewSequenceStep,
   resumeSequence,
   testRunSequence,
   updateValidatedSequence,
@@ -70,6 +72,28 @@ export async function handleSequencesAdmin(
       return json({ ok: true, presets: listSequencePresets() });
     }
     return fail("method_not_allowed", 405);
+  }
+
+  // POST /sequences/preview
+  if (subPath === "/sequences/preview") {
+    if (method !== "POST") return fail("method_not_allowed", 405);
+    const body = (await readJson(request)) ?? {};
+    const res = await previewSequenceStep(env, project.id, {
+      categoryId: str(body.category_id, 64),
+      subject: typeof body.subject === "string" ? body.subject.slice(0, LIMITS.subject) : undefined,
+      preheader: typeof body.preheader === "string" ? body.preheader.slice(0, LIMITS.preview) : undefined,
+      bodyMd: typeof body.body_md === "string" ? body.body_md.slice(0, LIMITS.body) : undefined,
+      subscriberName: typeof body.name === "string" ? str(body.name, LIMITS.name) : undefined,
+    });
+    if (!res.ok) return fail(res.code, res.status);
+    return json({
+      ok: true,
+      subject: res.subject,
+      preheader: res.preheader,
+      html: res.html,
+      text: res.text,
+      resolved: res.resolved,
+    });
   }
 
   // POST /sequences/presets/:presetId/copy
@@ -188,7 +212,7 @@ export async function handleSequencesAdmin(
     if (!to) return fail("invalid_email", 400);
     const res = await testRunSequence(env, project.id, seqId, to);
     if (!res.ok) return fail(res.code, res.status);
-    return json({ ok: true, sent: res.sent, outbox_ids: res.outboxIds });
+    return json({ ok: true, sent: res.sent, outbox_ids: res.outboxIds, items: res.items });
   }
 
   if (action === "enrollments") {
@@ -199,10 +223,11 @@ export async function handleSequencesAdmin(
       const status = ENROLLMENT_STATUSES.has(statusRaw as SequenceEnrollmentStatus)
         ? (statusRaw as SequenceEnrollmentStatus)
         : undefined;
+      const query = str(url.searchParams.get("query"), 120) || undefined;
       const limit = Math.min(Math.max(int(url.searchParams.get("limit"), 50), 1), 200);
       const page = Math.max(int(url.searchParams.get("page"), 1), 1);
       const offset = (page - 1) * limit;
-      const { rows, total } = await seqDb.listEnrollments(seqId, { status, limit, offset });
+      const { rows, total } = await seqDb.listEnrollments(seqId, { status, query, limit, offset });
       return json({ ok: true, rows, total, page, limit });
     }
 

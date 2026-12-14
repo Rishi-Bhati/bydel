@@ -56,6 +56,9 @@ function classifyProjectSubpath(method: string, subPath: string): {
   // Sequences
   if (subPath === "/sequences" || subPath.startsWith("/sequences/")) {
     if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (subPath === "/sequences/preview" && m === "POST") {
+      return { requiredScope: "draft" };
+    }
     if (subPath === "/sequences" && m === "POST") {
       return { requiredScope: "draft", bodyGuard: "sequence_create" };
     }

@@ -11,6 +11,7 @@ import {
   getInstance,
   getProject,
   isSuppressed,
+  LIMITS,
   listDueSequenceEnrollments,
   recordConfigHistory,
   scope,
@@ -27,6 +28,7 @@ import { oneLine, renderMarkdown, renderText } from "../markdown";
 import {
   getImportantComplaintStatus,
   renderLayout,
+  summarizeResolvedConfig,
   validateLayoutForCategoryType,
 } from "../email-config";
 import { linkToken } from "../tokens";
@@ -82,6 +84,8 @@ export interface CreateSequenceInput {
   steps?: unknown[];
 }
 
+const RESERVED_SEQUENCE_IDS = new Set(["new", "presets", "preview"]);
+
 export async function createValidatedSequence(
   env: Env,
   projectId: string,
@@ -97,6 +101,8 @@ export async function createValidatedSequence(
   const id = input.id !== undefined ? input.id.trim().toLowerCase() : `seq-${uuid().slice(0, 12)}`;
   if (!SEQUENCE_ID_RE.test(id)) {
     problems.push({ field: "id", message: "must match /^[a-z0-9][a-z0-9_-]{0,63}$/" });
+  } else if (RESERVED_SEQUENCE_IDS.has(id)) {
+    problems.push({ field: "id", message: `sequence id '${id}' is reserved` });
   } else if (await seqDb.getSequence(id)) {
     problems.push({ field: "id", message: `sequence '${id}' already exists in this project` });
   }
@@ -669,7 +675,7 @@ async function renderSequenceStepEmail(
   env: Env,
   projectId: string,
   subscriber: { id: string; email: string; name: string | null },
-  step: SequenceStepRow,
+  step: Pick<SequenceStepRow, "category_id" | "subject" | "preheader" | "body_md">,
   target: Awaited<ReturnType<typeof resolveDeliveryTarget>>,
 ): Promise<{ subject: string; html: string; text: string; headers: Record<string, string> }> {
   const origin = siteOrigin(env);
@@ -720,8 +726,68 @@ async function renderSequenceStepEmail(
 }
 
 // ---------------------------------------------------------------------------
-// Outbox Test Run (19.7)
+// Step Preview & Outbox Test Run (19.7)
 // ---------------------------------------------------------------------------
+
+export async function previewSequenceStep(
+  env: Env,
+  projectId: string,
+  input: {
+    categoryId: string;
+    subject?: string;
+    preheader?: string;
+    bodyMd?: string;
+    subscriberName?: string;
+  },
+): Promise<
+  | {
+      ok: true;
+      subject: string;
+      preheader: string;
+      html: string;
+      text: string;
+      resolved: ReturnType<typeof summarizeResolvedConfig>;
+    }
+  | { ok: false; code: string; status: number }
+> {
+  const categoryId = input.categoryId.trim();
+  if (!categoryId) return { ok: false, code: "category_required", status: 400 };
+  const projDb = scope(env, projectId);
+  const cat = await projDb.getCategory(categoryId);
+  if (!cat) return { ok: false, code: "category_not_found", status: 404 };
+  if (cat.type !== "topic" && cat.type !== "important") {
+    return { ok: false, code: "invalid_category_type", status: 400 };
+  }
+
+  const target = await resolveDeliveryTarget(env, projectId, cat.id);
+  const subject = oneLine(input.subject?.trim() || `${cat.label} preview`, LIMITS.subject);
+  const preheader = oneLine(input.preheader ?? "", LIMITS.preview);
+  const bodyMd = input.bodyMd?.trim() ? input.bodyMd.slice(0, LIMITS.body) : "_Nothing written yet._";
+  const rendered = await renderSequenceStepEmail(
+    env,
+    projectId,
+    { id: "preview", email: "alex@example.com", name: input.subscriberName?.trim() || "Alex" },
+    { category_id: cat.id, subject, preheader, body_md: bodyMd },
+    target,
+  );
+
+  return {
+    ok: true,
+    subject: rendered.subject,
+    preheader,
+    html: rendered.html,
+    text: rendered.text,
+    resolved: summarizeResolvedConfig(target.emailConfig),
+  };
+}
+
+export interface SequenceTestRunItem {
+  id: string;
+  position: number;
+  category_id: string;
+  subject: string;
+  created_at: string;
+}
 
 export async function testRunSequence(
   env: Env,
@@ -730,7 +796,7 @@ export async function testRunSequence(
   toEmail: string,
   at = now(),
 ): Promise<
-  | { ok: true; sent: number; outboxIds: string[] }
+  | { ok: true; sent: number; outboxIds: string[]; items: SequenceTestRunItem[] }
   | { ok: false; code: string; status: number }
 > {
   const seqDb = sequenceScope(env, projectId);
@@ -742,10 +808,13 @@ export async function testRunSequence(
   if (!steps.length) return { ok: false, code: "no_steps", status: 400 };
 
   const to = toEmail.trim().toLowerCase();
+  const baseMs = Number.isFinite(Date.parse(at)) ? Date.parse(at) : Date.now();
   const outboxEntries: OutboxInsert[] = [];
   const outboxIds: string[] = [];
+  const items: SequenceTestRunItem[] = [];
 
-  for (const step of steps) {
+  for (let idx = 0; idx < steps.length; idx += 1) {
+    const step = steps[idx]!;
     const target = await resolveDeliveryTarget(env, projectId, step.category_id);
     const rendered = await renderSequenceStepEmail(
       env,
@@ -755,6 +824,8 @@ export async function testRunSequence(
       target,
     );
     const outId = `seq-test-${uuid().slice(0, 12)}`;
+    const stepAt = new Date(baseMs + idx).toISOString();
+    const subject = `[Step ${step.position}] ${rendered.subject}`;
     outboxIds.push(outId);
     outboxEntries.push({
       id: outId,
@@ -762,16 +833,23 @@ export async function testRunSequence(
       to,
       from: target.from,
       replyTo: target.replyTo ?? null,
-      subject: `[Step ${step.position}] ${rendered.subject}`,
+      subject,
       headers: rendered.headers,
       html: rendered.html,
       text: rendered.text,
-      createdAt: at,
+      createdAt: stepAt,
+    });
+    items.push({
+      id: outId,
+      position: step.position,
+      category_id: step.category_id,
+      subject,
+      created_at: stepAt,
     });
   }
 
   await projDb.insertOutbox(outboxEntries);
-  return { ok: true, sent: outboxEntries.length, outboxIds };
+  return { ok: true, sent: outboxEntries.length, outboxIds, items };
 }
 
 // ---------------------------------------------------------------------------
