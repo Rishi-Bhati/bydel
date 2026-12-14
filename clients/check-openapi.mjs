@@ -53,6 +53,7 @@ for (const [, name] of refMatches) {
 const expectedErrors = [
   "invalid_body",
   "invalid_email",
+  "disposable_email",
   "invalid_install_id",
   "invalid_event",
   "invalid_channel",
@@ -97,6 +98,7 @@ for (const field of [
   "retry_after",
   "hosted_subscribe_url",
   "turnstile_token",
+  "attack_mode",
   "build_channel",
   "occurred_at",
 ]) {

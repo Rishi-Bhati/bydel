@@ -164,11 +164,11 @@ afterAll(async () => {
 
 const suites = loadSuites();
 
-describe("Bydel conformance fixtures (50 shared cases)", () => {
-  it("loads all 50 conformance cases across 7 suites", () => {
+describe("Bydel conformance fixtures (52 shared cases)", () => {
+  it("loads all 52 conformance cases across 7 suites", () => {
     const total = suites.reduce((sum, s) => sum + s.cases.length, 0);
     expect(suites.length).toBe(7);
-    expect(total).toBe(50);
+    expect(total).toBe(52);
   });
 
   for (const suite of suites) {

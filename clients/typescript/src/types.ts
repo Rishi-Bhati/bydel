@@ -64,6 +64,7 @@ export interface ProjectConfig {
   prompt_policy: PromptPolicy;
   confirmation: ConfirmationConfig;
   turnstile: TurnstileConfig;
+  attack_mode?: boolean;
   texts: Record<string, string>;
   hosted_subscribe_url: string;
 }

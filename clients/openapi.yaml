@@ -117,7 +117,7 @@ paths:
                 type: string
                 format: uri
         "400":
-          description: Validation error (`invalid_body`, `invalid_email`, `invalid_channel`, `invalid_topics`, `invalid_install_id`, `invalid_platform`)
+          description: Validation error (`invalid_body`, `invalid_email`, `disposable_email`, `invalid_channel`, `invalid_topics`, `invalid_install_id`, `invalid_platform`)
           content:
             application/json:
               schema:
@@ -282,6 +282,7 @@ components:
       enum:
         - invalid_body
         - invalid_email
+        - disposable_email
         - invalid_install_id
         - invalid_event
         - invalid_channel
@@ -436,6 +437,8 @@ components:
           $ref: "#/components/schemas/ConfirmationConfig"
         turnstile:
           $ref: "#/components/schemas/TurnstileConfig"
+        attack_mode:
+          type: boolean
         texts:
           type: object
           additionalProperties:
