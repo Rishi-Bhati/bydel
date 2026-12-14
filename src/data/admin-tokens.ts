@@ -254,6 +254,20 @@ export async function getCliDeviceCodeByUserCode(env: Env, userCode: string): Pr
   );
 }
 
+export async function listPendingCliDeviceCodes(env: Env, nowSec: number): Promise<CliDeviceCodeRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT device_code_hash, user_code, status, label, scope, project_id, token_expires_in,
+            created_at, expires_at, interval_sec, last_polled_at, approved_at, consumed_at
+     FROM admin_cli_device_codes
+     WHERE status = 'pending' AND expires_at > ?
+     ORDER BY created_at DESC
+     LIMIT 50`,
+  )
+    .bind(nowSec)
+    .all<CliDeviceCodeRow>();
+  return results ?? [];
+}
+
 export async function approveCliDeviceCode(
   env: Env,
   userCode: string,
