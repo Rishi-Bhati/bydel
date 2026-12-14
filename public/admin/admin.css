@@ -1818,7 +1818,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--signal); width
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3) var(--s-5);
-  padding: 16px 18px;
+  padding: 10px 12px 10px 16px;
   border: 1px solid var(--line-2);
   border-left: 2px solid var(--signal);
   border-radius: var(--r-md);
@@ -1826,10 +1826,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--signal); width
 }
 .url-hero-value {
   min-width: 0;
-  font-family: var(--font-display);
-  font-size: clamp(18px, 2.6vw, 28px);
-  font-weight: 300;
-  letter-spacing: -0.02em;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 400;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
