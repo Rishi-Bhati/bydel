@@ -43,6 +43,7 @@ import {
   fail,
   html,
   isHttpUrl,
+  JSON_BODY_SMALL_MAX_BYTES,
   json,
   nonCanonicalPathResponse,
   readJson,
@@ -259,7 +260,7 @@ export async function handleSetupApi(
 
   // Step 2: Instance name and public URL.
   if (rest === "/setup/instance" && method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
     const name = str(body.name, 120);
     const rawPublicUrl = str(body.public_url, 250);
@@ -280,7 +281,7 @@ export async function handleSetupApi(
 
   // Step 3: First delivery connection + optional immediate Test.
   if (rest === "/setup/connection" && method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
     const adapter = str(body.adapter, 40).toLowerCase();
     if (!adapter) return fail("adapter_required", 400);
@@ -338,7 +339,7 @@ export async function handleSetupApi(
 
   // Step 4: First project from preset (or configure default project) + sender.
   if (rest === "/setup/project" && method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
 
     const projectId = str(body.id, 32).toLowerCase() || DEFAULT_PROJECT_ID;
@@ -450,7 +451,7 @@ export async function handleSetupApi(
 
   // Step 5: Send a test email through the configured delivery connection.
   if (rest === "/setup/test-email" && method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
     const to = normalizeEmail(str(body.to, 254));
     if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {

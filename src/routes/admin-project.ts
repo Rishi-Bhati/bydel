@@ -12,6 +12,7 @@ import { effectivePublicOrigin, now, siteOrigin, uuid } from "../env";
 import {
   DEFAULT_PROJECT_ID,
   addProjectHost,
+  finalizeProjectPersonErasure,
   getInstance,
   getInstanceDefault,
   getProjectHost,
@@ -45,7 +46,18 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, normalizeBareHostname, ok, readJson, str } from "../http";
+import {
+  CSV_SECURITY_HEADERS,
+  csvCell,
+  fail,
+  int,
+  json,
+  JSON_BODY_CONTENT_MAX_BYTES,
+  normalizeBareHostname,
+  ok,
+  readJson,
+  str,
+} from "../http";
 import {
   enforceQueuedCampaignScope,
   projectConfigChangesRequireAdmin,
@@ -203,7 +215,8 @@ export async function handleProjectAdmin(
     const id = decodeURIComponent(subMatch[1]!);
     if (method === "PATCH") return patchProjectSubscriber(request, env, db, id);
     if (method === "DELETE") {
-      await db.deleteSubscriber(id);
+      const email = await db.deleteSubscriber(id);
+      if (email) await finalizeProjectPersonErasure(env, project.id, email);
       return ok({ id, deleted: true });
     }
   }
@@ -1159,7 +1172,7 @@ async function updateCategoryRoute(
 // --- layouts -------------------------------------------------------------
 
 async function createLayoutRoute(request: Request, env: Env, projectId: string): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const res = await createValidatedLayout(env, projectId, {
     ...body,
@@ -1174,7 +1187,7 @@ async function createLayoutRoute(request: Request, env: Env, projectId: string):
 }
 
 async function updateLayoutRoute(request: Request, env: Env, projectId: string, id: string): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const res = await updateValidatedLayout(env, projectId, id, {
     ...body,
@@ -1199,7 +1212,7 @@ async function previewLayoutRoute(
 ): Promise<Response> {
   const layout = await db.getLayout(id);
   if (!layout) return fail("not_found", 404);
-  const body = (await readJson(request)) ?? {};
+  const body = (await readJson(request, JSON_BODY_CONTENT_MAX_BYTES)) ?? {};
   const cfg = parseProjectConfig(project.config);
   const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const sampleMd = typeof body.body_md === "string" && body.body_md.trim() ? body.body_md : "Hello from **preview**.";
@@ -1241,7 +1254,7 @@ async function upsertTemplateRoute(
   projectId: string,
   categoryId: string,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const res = await upsertValidatedTemplate(env, projectId, {
     ...body,
@@ -1279,7 +1292,7 @@ async function previewTemplateRoute(
   const cat = await db.getCategory(categoryId);
   if (!cat) return fail("not_found", 404);
   const tpl = await db.getTemplate(categoryId);
-  const body = (await readJson(request)) ?? {};
+  const body = (await readJson(request, JSON_BODY_CONTENT_MAX_BYTES)) ?? {};
   const resolved = await resolveEmailConfig(env, project.id, categoryId);
   const cfg = resolved.projectConfig;
   const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
@@ -1360,7 +1373,7 @@ async function testTemplateRoute(
   db: ProjectScope,
   categoryId: string,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   const to = normalizeEmail(body?.to);
   if (!to) return fail("invalid_email", 400);
   const cat = await db.getCategory(categoryId);
@@ -1530,7 +1543,7 @@ async function projectCampaignList(env: Env, db: ProjectScope, url: URL): Promis
 }
 
 async function createProjectCampaign(request: Request, db: ProjectScope): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
 
   const categoryId = str(body.category_id, 64) || "updates";
@@ -1606,7 +1619,7 @@ async function patchProjectCampaign(
   id: string,
   principal: AdminPrincipal,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const existing = await db.getCampaign(id);
   if (!existing) return fail("not_found", 404);
@@ -1699,7 +1712,7 @@ async function previewProjectCampaign(
   db: ProjectScope,
   id: string,
 ): Promise<Response> {
-  const body = (await readJson(request)) ?? {};
+  const body = (await readJson(request, JSON_BODY_CONTENT_MAX_BYTES)) ?? {};
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
@@ -1764,7 +1777,7 @@ async function testProjectCampaign(
   db: ProjectScope,
   id: string,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   const to = normalizeEmail(body?.to);
   if (!to) return fail("invalid_email", 400);
   const row = await db.getCampaign(id);
@@ -1874,7 +1887,7 @@ async function createReconfirmCampaignRoute(
   project: ProjectRow,
   db: ProjectScope,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
 
   const cfg = parseProjectConfig(project.config);

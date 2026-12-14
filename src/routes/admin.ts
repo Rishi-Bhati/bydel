@@ -10,6 +10,7 @@ import {
   createProject,
   DEFAULT_PROJECT_ID,
   deleteInstanceDefault,
+  finalizeProjectPersonErasure,
   getConfigHistoryById,
   getConnection,
   getInstance,
@@ -70,9 +71,15 @@ import {
   csvCell,
   fail,
   int,
+  isPayloadTooLargeError,
+  JSON_BODY_CONTENT_MAX_BYTES,
+  JSON_BODY_LARGE_MAX_BYTES,
+  JSON_BODY_MAX_BYTES,
+  JSON_BODY_SMALL_MAX_BYTES,
   json,
   normalizeBareHostname,
   ok,
+  payloadTooLarge,
   readJson,
   str,
 } from "../http";
@@ -103,6 +110,7 @@ import {
   scopeSatisfies,
   shouldRedactEmailTokens,
   type AdminPrincipal,
+  type BodyGuardKind,
 } from "../admin-scopes";
 import { decryptString } from "../delivery/secrets";
 import { hashRecoveryCode, normalizeRecoveryCode, verifyTotpCode } from "../totp";
@@ -167,6 +175,14 @@ const SUB_STATUSES: SubscriberStatus[] = [
 
 const DAY_MS = 86_400_000;
 
+/** Body caps for the scope-guard peek, matching each guarded handler's own readJson cap. */
+const BODY_GUARD_MAX_BYTES: Record<BodyGuardKind, number> = {
+  config_import: JSON_BODY_LARGE_MAX_BYTES,
+  sequence_create: JSON_BODY_LARGE_MAX_BYTES,
+  campaign_draft: JSON_BODY_CONTENT_MAX_BYTES,
+  project_patch: JSON_BODY_MAX_BYTES,
+};
+
 export async function handleAdmin(
   request: Request,
   env: Env,
@@ -176,6 +192,7 @@ export async function handleAdmin(
   try {
     return await dispatchAdmin(request, env, url, projectId);
   } catch (err) {
+    if (isPayloadTooLargeError(err)) return payloadTooLarge();
     console.error("admin_unhandled_error", err instanceof Error ? err.message : String(err));
     return fail("internal_error", 500);
   }
@@ -250,7 +267,8 @@ async function dispatchAdmin(
   if (policyDenied) return policyDenied;
 
   if (policy.bodyGuard && (!scopeSatisfies(principal.scope, "admin") || principal.projectId !== null)) {
-    const peekBody = await readJson(request.clone());
+    // Same cap as the handler that reads the body afterwards (security audit 4, F3).
+    const peekBody = await readJson(request.clone(), BODY_GUARD_MAX_BYTES[policy.bodyGuard]);
     const guardDenied = enforceBodyGuard(principal, policy.bodyGuard, peekBody);
     if (guardDenied) return guardDenied;
   }
@@ -385,7 +403,7 @@ async function dispatchAdmin(
     return patchSubscriber(request, db, rest.slice("/subscribers/".length));
   }
   if (rest.startsWith("/subscribers/") && method === "DELETE") {
-    return deleteSubscriber(db, rest.slice("/subscribers/".length));
+    return deleteSubscriber(env, db, rest.slice("/subscribers/".length));
   }
 
   // --- campaigns --------------------------------------------------------
@@ -531,7 +549,7 @@ async function login(request: Request, env: Env): Promise<Response> {
       { "retry-after": String(loginRl.retryAfter) },
     );
   }
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
   const password = str(body?.password, 200);
   if (!password) return fail("password_required", 400);
   const state = await adminPasswordState(env);
@@ -641,7 +659,7 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
       { "retry-after": String(pwRl.retryAfter) },
     );
   }
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
   const current = typeof body?.current_password === "string" ? body.current_password : "";
   const next = typeof body?.new_password === "string" ? body.new_password : "";
   if (!(await checkAdminPassword(state, current))) {
@@ -873,8 +891,9 @@ async function patchSubscriber(request: Request, db: ProjectScope, id: string): 
   return ok({ id });
 }
 
-async function deleteSubscriber(db: ProjectScope, id: string): Promise<Response> {
-  await db.deleteSubscriber(id);
+async function deleteSubscriber(env: Env, db: ProjectScope, id: string): Promise<Response> {
+  const email = await db.deleteSubscriber(id);
+  if (email) await finalizeProjectPersonErasure(env, db.projectId, email);
   return ok({ id, deleted: true });
 }
 
@@ -937,7 +956,7 @@ function campaignFields(body: Record<string, unknown>): { sets: string[]; args: 
 }
 
 async function createCampaign(request: Request, db: ProjectScope): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const subject = str(body.subject, LIMITS.subject).replace(/[\r\n]+/g, " ") || "Untitled";
   const preview = str(body.preview, LIMITS.preview).replace(/[\r\n]+/g, " ");
@@ -973,7 +992,7 @@ async function patchCampaign(
   id: string,
   principal: AdminPrincipal,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const existing = await db.getCampaign(id);
   if (!existing) return fail("not_found", 404);
@@ -1009,7 +1028,7 @@ async function previewCampaign(
   db: ProjectScope,
   id: string,
 ): Promise<Response> {
-  const body = (await readJson(request)) ?? {};
+  const body = (await readJson(request, JSON_BODY_CONTENT_MAX_BYTES)) ?? {};
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
@@ -1037,7 +1056,7 @@ async function testCampaign(
   db: ProjectScope,
   id: string,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   const to = normalizeEmail(body?.to);
   if (!to) return fail("invalid_email");
   const row = await db.getCampaign(id);
@@ -2033,7 +2052,7 @@ async function exportConfigRoute(env: Env, url: URL): Promise<Response> {
 }
 
 async function importConfigRoute(request: Request, env: Env): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_LARGE_MAX_BYTES);
   if (!body) return fail("invalid_body");
   const dryRun = body.dry_run === true;
   const payload = body.config && typeof body.config === "object" ? body.config : body;

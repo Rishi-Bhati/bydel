@@ -71,6 +71,63 @@ function strongestReason(reasons: SuppressionReason[]): SuppressionReason {
   return "manual";
 }
 
+/**
+ * Finish a single-project "delete subscriber for good" (admin delete, and the 7-day pending
+ * clean-up) after `scope(env, projectId).deleteSubscriber()` / `cleanupExpiredPending()` removed
+ * every project-scoped row: subscriber, platforms, installs, install events, topics, messages and
+ * their delivery events, outbox bodies, campaign/re-confirm recipients, sequence rows, and this
+ * project's suppression audit entries.
+ *
+ * What is left is the global suppression row (rule 5.10: one row per address, attributed to the
+ * project that caused it). Only a row attributed to this project is touched; instance-level rows
+ * (`project_id IS NULL`) and rows owned by another project are that owner's record and stay.
+ *
+ * - Another project still has this address as a subscriber: the row is detached
+ *   (`project_id = NULL`), so it keeps protecting that project in plain text, but it no longer
+ *   belongs to (or exports from) the project that deleted the person.
+ * - No other project has the address: the row is deleted and replaced by a keyed HMAC-SHA-256
+ *   hash in `suppression_hashes`, the same residue `peopleAcrossProjects().erase()` leaves, so
+ *   the address is never mailed again but is no longer stored (design 13, 17.2).
+ */
+export async function finalizeProjectPersonErasure(
+  env: Env,
+  projectId: string,
+  emails: string | string[],
+): Promise<void> {
+  const list = [...new Set((Array.isArray(emails) ? emails : [emails]).map((e) => e.trim().toLowerCase()))].filter(
+    Boolean,
+  );
+  for (const normalized of list) {
+    const owned = await env.DB.prepare("SELECT reason FROM suppressions WHERE email = ? AND project_id = ?")
+      .bind(normalized, projectId)
+      .first<{ reason: SuppressionReason }>();
+    if (!owned) continue;
+
+    const otherProject = await env.DB.prepare(
+      "SELECT 1 AS hit FROM subscribers WHERE email = ? AND project_id != ? LIMIT 1",
+    )
+      .bind(normalized, projectId)
+      .first<{ hit: number }>();
+    if (otherProject?.hit === 1) {
+      await env.DB.prepare("UPDATE suppressions SET project_id = NULL WHERE email = ? AND project_id = ?")
+        .bind(normalized, projectId)
+        .run();
+      continue;
+    }
+
+    // Hash first, then delete, so the address is never unsuppressed in between.
+    await env.DB.prepare(
+      `INSERT INTO suppression_hashes (email_hash, reason, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(email_hash) DO NOTHING`,
+    )
+      .bind(await hashPersonEmail(env, normalized), strongestReason([owned.reason]), now())
+      .run();
+    await env.DB.prepare("DELETE FROM suppressions WHERE email = ? AND project_id = ?")
+      .bind(normalized, projectId)
+      .run();
+  }
+}
+
 function addCounts(total: PersonDeleteCounts, counts: PersonDeleteCounts): void {
   for (const [table, n] of Object.entries(counts)) {
     total[table] = (total[table] ?? 0) + n;

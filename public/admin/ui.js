@@ -2,6 +2,8 @@
 // Plain DOM helpers with no state about any one screen, so the multi-project admin can reuse them.
 // Every visual decision lives in admin.css tokens; nothing here sets a colour.
 
+import { sanitizePreviewAttributes, sanitizePreviewTree } from "./preview-sanitize.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 // --- DOM -----------------------------------------------------------------
@@ -472,8 +474,8 @@ function applyEmailPreviewHtml(frame, rawHtml) {
   const doc = frame.contentDocument;
   if (!doc || !doc.body || !doc.head) return;
   const parsed = new DOMParser().parseFromString(rawHtml || "", "text/html");
-  // Strip any script nodes as defense-in-depth (sandbox + script-src 'none' already block execution).
-  for (const s of parsed.querySelectorAll("script")) s.remove();
+  // Strip active elements and URL/value attributes from the whole parsed tree before importing it.
+  sanitizePreviewTree(parsed.documentElement || parsed);
 
   // Keep only <style> nodes from the parsed <head>; preserve the frame's charset/viewport meta tags.
   for (const existing of [...doc.head.querySelectorAll("style")]) existing.remove();
@@ -484,11 +486,8 @@ function applyEmailPreviewHtml(frame, rawHtml) {
   // Copy <body> attributes (such as style/bgcolor) and child nodes without calling document.open(),
   // so the iframe keeps its own EMAIL_PREVIEW_CSP instead of inheriting the admin page's style-src 'self'.
   for (const attr of [...doc.body.attributes]) doc.body.removeAttribute(attr.name);
-  for (const attr of [...parsed.body.attributes]) {
-    if (!attr.name.toLowerCase().startsWith("on")) {
-      doc.body.setAttribute(attr.name, attr.value);
-    }
-  }
+  sanitizePreviewAttributes(parsed.body);
+  for (const attr of [...parsed.body.attributes]) doc.body.setAttribute(attr.name, attr.value);
   doc.body.replaceChildren(...[...parsed.body.childNodes].map((node) => doc.importNode(node, true)));
 }
 

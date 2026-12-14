@@ -24,7 +24,7 @@ import {
   renderTemplate,
   resolveEmailConfig,
 } from "./email-config";
-import { fail, json, readJson } from "./http";
+import { fail, json, JSON_BODY_CONTENT_MAX_BYTES, readJson } from "./http";
 import { oneLine, renderText } from "./markdown";
 import { mailConfig } from "./settings";
 import { checkRateLimit, checkRateLimitStatus, clearRateLimit } from "./ratelimit";
@@ -497,7 +497,7 @@ export async function handleProjectSend(
   }
   await clearRateLimit(env, request, authFailAction, SEND_AUTH_FAIL_WINDOW_SECONDS);
 
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) {
     return fail("invalid_body", 400);
   }

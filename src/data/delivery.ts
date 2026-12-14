@@ -1492,13 +1492,19 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
 }
 
 /**
- * Retention (21.9): delete messages and delivery_events older than retention_days
- * (default 90) in small batches. Rollups (message_stats/message_latency) are kept.
+ * Retention (21.9): delete messages, delivery_events and stored outbox bodies older than
+ * retention_days (default 90) in small batches. Rollups (message_stats/message_latency) are kept.
  */
 export async function runDashboardRetention(
   env: Env,
   opts: { nowIso?: string; maxBatches?: number; batchSize?: number } = {},
-): Promise<{ retention_days: number; cutoff: string; messages_deleted: number; events_deleted: number }> {
+): Promise<{
+  retention_days: number;
+  cutoff: string;
+  messages_deleted: number;
+  events_deleted: number;
+  outbox_deleted: number;
+}> {
   const nowIso = opts.nowIso ?? now();
   const row = await env.DB.prepare("SELECT value FROM instance_defaults WHERE key = 'retention_days'").first<{ value: string }>();
   const parsed = row?.value ? Number.parseInt(row.value, 10) : 90;
@@ -1508,6 +1514,7 @@ export async function runDashboardRetention(
   const maxBatches = Math.min(Math.max(opts.maxBatches ?? 20, 1), 100);
   let messagesDeleted = 0;
   let eventsDeleted = 0;
+  let outboxDeleted = 0;
   for (let i = 0; i < maxBatches; i++) {
     const res = await env.DB.prepare(
       "DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE created_at < ? LIMIT ?)",
@@ -1524,7 +1531,23 @@ export async function runDashboardRetention(
     eventsDeleted += n;
     if (n < batchSize) break;
   }
-  return { retention_days: retentionDays, cutoff, messages_deleted: messagesDeleted, events_deleted: eventsDeleted };
+  // Outbox rows hold full HTML/text bodies, including live manage/unsubscribe tokens, so they
+  // share the same retention window as the matching messages row.
+  for (let i = 0; i < maxBatches; i++) {
+    const res = await env.DB.prepare(
+      "DELETE FROM mail_outbox WHERE id IN (SELECT id FROM mail_outbox WHERE created_at < ? LIMIT ?)",
+    ).bind(cutoff, batchSize).run();
+    const n = (res.meta.changes as number) ?? 0;
+    outboxDeleted += n;
+    if (n < batchSize) break;
+  }
+  return {
+    retention_days: retentionDays,
+    cutoff,
+    messages_deleted: messagesDeleted,
+    events_deleted: eventsDeleted,
+    outbox_deleted: outboxDeleted,
+  };
 }
 
 /** Reset a campaign recipient to queued so the next cron batch resends it (21.4 resend). */
