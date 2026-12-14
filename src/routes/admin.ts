@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { now, uuid, siteOrigin } from "../env";
 import {
+  ADMIN_SETTING_KEYS,
   addProjectHost,
   addSuppression,
   allProjectsOverviewStats,
@@ -23,13 +24,16 @@ import {
   listSuppressions,
   normalizeEmail,
   normalizeName,
+  readAdminSecuritySettings,
   readLegacySettings,
   recordConfigHistory,
   removeSuppression,
+  revokeAdminSession,
   scope,
   setInstanceDefault,
   updateInstance,
   updateProject,
+  writeAdminSettings,
   writeLegacySettings,
   type CampaignRow,
   type ProjectScope,
@@ -63,15 +67,24 @@ import { fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
   checkAdminPassword,
+  checkLoginLockout,
   clearCookie,
+  clearLoginFailures,
+  decodeVerifiedPayload,
   isAdmin,
+  issueAdminSession,
   jsonWithCookie,
   newPasswordProblem,
+  recordLoginFailure,
   requireAdmin,
   sessionCookie,
+  sessionToken,
   setAdminPassword,
-  signSession,
 } from "../auth";
+import { decryptString } from "../delivery/secrets";
+import { matchRecoveryCode, verifyTotpCode } from "../totp";
+import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
+import { handleSetupApi } from "./setup";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
 import { sendMessage, sentToday } from "../mail";
@@ -139,6 +152,10 @@ export async function handleAdmin(
   // --- auth -------------------------------------------------------------
   if (rest === "/login" && method === "POST") return login(request, env);
   if (rest === "/logout" && method === "POST") {
+    const payload = await decodeVerifiedPayload(env, sessionToken(request));
+    if (payload) {
+      await revokeAdminSession(env, payload.jti, Math.floor(Date.now() / 1000));
+    }
     return json({ ok: true }, 200, { "set-cookie": clearCookie() });
   }
   if (rest === "/session" && method === "GET") {
@@ -148,8 +165,18 @@ export async function handleAdmin(
   }
   if (rest === "/password" && method === "POST") return changePassword(request, env);
 
+  // --- first-run setup API (H11; /setup/status allows default password) ---
+  if (rest === "/setup" || rest.startsWith("/setup/")) {
+    const setupHandled = await handleSetupApi(request, env, url, rest, method);
+    if (setupHandled) return setupHandled;
+  }
+
   const denied = await requireAdmin(request, env);
   if (denied) return denied;
+
+  // --- admin hardening: sessions, TOTP, timeouts, sign-in alerts (S4) ---
+  const secHandled = await handleAdminSecurityRoutes(request, env, rest, method);
+  if (secHandled) return secHandled;
 
   const db = scope(env, projectId);
 
@@ -360,6 +387,14 @@ export async function handleAdmin(
 }
 
 async function login(request: Request, env: Env): Promise<Response> {
+  const lock = await checkLoginLockout(env, request);
+  if (lock.locked) {
+    return json(
+      { ok: false, error: "account_locked", retry_after: lock.retryAfter },
+      429,
+      { "retry-after": String(lock.retryAfter) },
+    );
+  }
   if (!(await allow(env, request, "admin_login", 20, 900))) {
     return fail("too_many_attempts", 429);
   }
@@ -368,10 +403,73 @@ async function login(request: Request, env: Env): Promise<Response> {
   if (!password) return fail("password_required", 400);
   const state = await adminPasswordState(env);
   if (!(await checkAdminPassword(state, password))) {
+    const rec = await recordLoginFailure(env, request);
+    if (rec.locked) {
+      return json(
+        { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+        429,
+        { "retry-after": String(rec.retryAfter) },
+      );
+    }
     return fail("invalid_password", 401);
   }
-  const token = await signSession(env, state.generation);
-  return jsonWithCookie({ ok: true, admin: true, must_change_password: state.isDefault }, sessionCookie(token));
+
+  const sec = await readAdminSecuritySettings(env);
+  if (sec.totpEnabled && sec.totpSecretEnc) {
+    const totpCode = str(body?.totp_code, 32);
+    const recoveryCode = str(body?.recovery_code, 32);
+    if (!totpCode && !recoveryCode) {
+      return fail("totp_required", 401, { totp_required: true });
+    }
+    if (totpCode) {
+      const secret = await decryptString(env, sec.totpSecretEnc);
+      const check = await verifyTotpCode(secret, totpCode, { lastAcceptedStep: sec.totpLastStep });
+      if (!check.valid || check.step === undefined) {
+        const rec = await recordLoginFailure(env, request);
+        if (rec.locked) {
+          return json(
+            { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+            429,
+            { "retry-after": String(rec.retryAfter) },
+          );
+        }
+        return fail("invalid_totp", 401);
+      }
+      await writeAdminSettings(env, [[ADMIN_SETTING_KEYS.totpLastStep, String(check.step)]]);
+    } else {
+      const idx = await matchRecoveryCode(recoveryCode, sec.totpRecoveryHashes);
+      if (idx < 0) {
+        const rec = await recordLoginFailure(env, request);
+        if (rec.locked) {
+          return json(
+            { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+            429,
+            { "retry-after": String(rec.retryAfter) },
+          );
+        }
+        return fail("invalid_recovery_code", 401);
+      }
+      const remaining = sec.totpRecoveryHashes.filter((_, i) => i !== idx);
+      await writeAdminSettings(env, [
+        [ADMIN_SETTING_KEYS.totpRecoveryHashes, JSON.stringify(remaining)],
+      ]);
+    }
+  }
+
+  await clearLoginFailures(env, request);
+  const issued = await issueAdminSession(env, request, state.generation);
+  if (sec.alertEmail && sec.alertOnSignin) {
+    await sendSigninAlertEmail(env, request, sec.alertEmail);
+  }
+  return jsonWithCookie(
+    {
+      ok: true,
+      admin: true,
+      must_change_password: state.isDefault,
+      session_expires_at: issued.expiresAt,
+    },
+    sessionCookie(issued.token, issued.maxAgeSec),
+  );
 }
 
 async function changePassword(request: Request, env: Env): Promise<Response> {
@@ -388,8 +486,11 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
   const problem = newPasswordProblem(next, current);
   if (problem) return fail(problem, 400);
   const generation = await setAdminPassword(env, state, next);
-  const token = await signSession(env, generation);
-  return jsonWithCookie({ ok: true, admin: true, must_change_password: false }, sessionCookie(token));
+  const issued = await issueAdminSession(env, request, generation);
+  return jsonWithCookie(
+    { ok: true, admin: true, must_change_password: false, session_expires_at: issued.expiresAt },
+    sessionCookie(issued.token, issued.maxAgeSec),
+  );
 }
 
 function paging(url: URL): { limit: number; offset: number; page: number } {

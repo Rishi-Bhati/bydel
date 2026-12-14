@@ -676,13 +676,26 @@ export async function addSuppression(
   reason: "failed" | "bounce" | "complaint" | "manual",
   projectId: string | null = null,
 ): Promise<void> {
-  await env.DB.prepare(
-    `INSERT INTO suppressions (email, reason, project_id, created_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(email) DO UPDATE SET reason = excluded.reason`,
-  )
-    .bind(email.toLowerCase(), reason, projectId, now())
-    .run();
+  const normalized = email.trim().toLowerCase();
+  const at = now();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO suppressions (email, reason, project_id, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(email) DO UPDATE SET reason = excluded.reason`,
+    ).bind(normalized, reason, projectId, at),
+    env.DB.prepare(
+      `UPDATE sequence_enrollments
+       SET status = 'exited', next_due_at = NULL, ended_at = ?, end_reason = 'suppressed'
+       WHERE status IN ('active', 'paused')
+         AND EXISTS (
+           SELECT 1 FROM subscribers s
+           WHERE s.project_id = sequence_enrollments.project_id
+             AND s.id = sequence_enrollments.subscriber_id
+             AND s.email = ?
+         )`,
+    ).bind(at, normalized),
+  ]);
 }
 
 export async function isSuppressed(env: Env, email: string): Promise<boolean> {

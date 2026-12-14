@@ -13,4 +13,4 @@ CREATE TABLE public_request_hourly (
 );
 CREATE INDEX public_request_hourly_hour_idx ON public_request_hourly(hour);
 
-UPDATE instance SET schema_version = 10;
+UPDATE instance SET schema_version = 12;

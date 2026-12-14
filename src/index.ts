@@ -1,10 +1,11 @@
 import type { Env } from "./env";
 import { checkHealth } from "./data";
-import { fail, html, json } from "./http";
+import { fail, html, json, withAdminSecurityHeaders } from "./http";
 import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
 import { handlePublic } from "./routes/public";
+import { handleSetupPage } from "./routes/setup";
 import { handleWebhook } from "./routes/webhook";
 import { runCron } from "./cron";
 
@@ -17,7 +18,13 @@ export default {
 
     // Admin UI: hash-routed single page, no server rendering.
     if (path === "/admin" || path === "/admin/") {
-      return env.ASSETS.fetch(new Request(new URL("/admin/index.html", url), request));
+      const res = await env.ASSETS.fetch(new Request(new URL("/admin/", url), request));
+      return withAdminSecurityHeaders(res);
+    }
+
+    // First-run setup page (H11, design/14-self-hosting.md 14.3, 17.6).
+    if (path === "/setup") {
+      return handleSetupPage(request, env, url);
     }
 
     if (

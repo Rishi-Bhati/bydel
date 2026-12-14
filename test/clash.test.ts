@@ -1134,6 +1134,12 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeB.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([]);
   },
 
+  async listSubscriberPlatforms({ fixture, scopeA, scopeB }) {
+    await scopeA.touchSeenPlatform(fixture.sharedSubscriberId, "android", "1.0.0", "stable", T1);
+    expect(await scopeA.listSubscriberPlatforms(fixture.sharedSubscriberId)).toContain("android");
+    expect(await scopeB.listSubscriberPlatforms(fixture.sharedSubscriberId)).not.toContain("android");
+  },
+
   async setSubscriberOptedOutTopics({ fixture, scopeA, scopeB }) {
     await scopeA.setSubscriberOptedOutTopics(fixture.sharedSubscriberId, [fixture.sharedCategoryId], T1);
     expect(await scopeA.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([fixture.sharedCategoryId]);
@@ -3729,4 +3735,42 @@ describe("H10/S5 admin monitoring and page texts clash", () => {
     },
     { withAdmin: true },
   );
+});
+
+describe("H11 clash suite: /setup project and test-email isolation", () => {
+  it("POST /api/admin/setup/project and /setup/test-email target only the named project without touching clashing projects", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    // Ensure setup_done_at is NULL so setup routes are active.
+    await env.DB.prepare("UPDATE instance SET setup_done_at = NULL").run();
+
+    const updateA = await ctx.adminFetch(
+      "/api/admin/setup/project",
+      jsonPost({
+        id: ctx.fixture.projectA,
+        name: "Alpha Updated",
+        preset: "newsletter",
+        from_name: "Alpha Setup",
+        from_address: "setup-alpha@example.com",
+      }),
+    );
+    expect(updateA.status).toBe(200);
+
+    // Project B's sender and name must remain untouched.
+    const senderB = await ctx.scopeB.getSender(ctx.fixture.sharedSenderId);
+    expect(senderB?.from_address).toBe(ctx.fixture.sharedSenderAddress);
+
+    // Sending a setup test email to the shared address under project A must only write to project A's outbox.
+    const mailA = await ctx.adminFetch(
+      "/api/admin/setup/test-email",
+      jsonPost({ to: ctx.fixture.sharedEmail, project_id: ctx.fixture.projectA }),
+    );
+    expect(mailA.status).toBe(200);
+
+    const outA = await ctx.scopeA.listOutbox(20);
+    const outB = await ctx.scopeB.listOutbox(20);
+    expect(outA.some((m) => m.to_address === ctx.fixture.sharedEmail && m.subject.includes("Setup test email"))).toBe(
+      true,
+    );
+    expect(outB.some((m) => m.subject.includes("Setup test email"))).toBe(false);
+  });
 });

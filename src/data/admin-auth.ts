@@ -2,22 +2,45 @@ import type { Env } from "../env";
 
 const KEY_HASH = "admin_password_hash";
 const KEY_SET_AT = "admin_password_set_at";
+const KEY_SESSION_GEN = "admin_session_generation";
+
+export const ADMIN_SETTING_KEYS = {
+  totpEnabled: "admin_totp_enabled",
+  totpSecretEnc: "admin_totp_secret_enc",
+  totpPendingEnc: "admin_totp_pending_enc",
+  totpLastStep: "admin_totp_last_step",
+  totpRecoveryHashes: "admin_totp_recovery_hashes",
+  alertEmail: "admin_alert_email",
+  alertOnSignin: "admin_alert_on_signin",
+  sessionIdleSec: "admin_session_idle_sec",
+  sessionAbsoluteSec: "admin_session_absolute_sec",
+  setupTokenHash: "admin_setup_token_hash",
+  setupTokenExpiresAt: "admin_setup_token_expires_at",
+} as const;
+
+export const DEFAULT_SESSION_IDLE_SEC = 86_400; // 24 hours
+export const DEFAULT_SESSION_ABSOLUTE_SEC = 604_800; // 7 days
 
 /** The admin password as stored. `hash` is null until the operator replaces the default password. */
 export interface StoredAdminPassword {
   hash: string | null;
   /** Unix seconds of the last change; 0 while the default password is in use. */
   setAt: number;
+  /** Session generation (max of password setAt and explicit revoke-all generation). */
+  sessionGeneration: number;
 }
 
 export async function readAdminPassword(env: Env): Promise<StoredAdminPassword> {
-  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN (?, ?)")
-    .bind(KEY_HASH, KEY_SET_AT)
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN (?, ?, ?)")
+    .bind(KEY_HASH, KEY_SET_AT, KEY_SESSION_GEN)
     .all<{ key: string; value: string }>();
   const values = new Map((results ?? []).map((row) => [row.key, row.value]));
   const hash = values.get(KEY_HASH) || null;
-  const setAt = Number.parseInt(values.get(KEY_SET_AT) ?? "0", 10);
-  return { hash, setAt: hash && Number.isFinite(setAt) ? setAt : 0 };
+  const setAtRaw = Number.parseInt(values.get(KEY_SET_AT) ?? "0", 10);
+  const setAt = hash && Number.isFinite(setAtRaw) ? setAtRaw : 0;
+  const genRaw = Number.parseInt(values.get(KEY_SESSION_GEN) ?? "0", 10);
+  const sessionGeneration = Math.max(setAt, Number.isFinite(genRaw) ? genRaw : 0);
+  return { hash, setAt, sessionGeneration };
 }
 
 export async function writeAdminPassword(env: Env, hash: string, setAt: number): Promise<void> {
@@ -25,5 +48,211 @@ export async function writeAdminPassword(env: Env, hash: string, setAt: number):
   await env.DB.batch([
     env.DB.prepare(upsert).bind(KEY_HASH, hash),
     env.DB.prepare(upsert).bind(KEY_SET_AT, String(setAt)),
+    env.DB.prepare(upsert).bind(KEY_SESSION_GEN, String(setAt)),
   ]);
+}
+
+export async function writeAdminSessionGeneration(env: Env, generation: number): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  )
+    .bind(KEY_SESSION_GEN, String(generation))
+    .run();
+}
+
+export interface AdminSessionRow {
+  jti: string;
+  generation: number;
+  created_at: number;
+  last_seen: number;
+  expires_at: number;
+  revoked_at: number | null;
+  user_agent: string | null;
+  ip_hash: string | null;
+}
+
+export async function insertAdminSession(
+  env: Env,
+  row: Omit<AdminSessionRow, "revoked_at">,
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO admin_sessions (jti, generation, created_at, last_seen, expires_at, revoked_at, user_agent, ip_hash)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+  )
+    .bind(row.jti, row.generation, row.created_at, row.last_seen, row.expires_at, row.user_agent, row.ip_hash)
+    .run();
+}
+
+export async function getAdminSession(env: Env, jti: string): Promise<AdminSessionRow | null> {
+  return (
+    (await env.DB.prepare(
+      `SELECT jti, generation, created_at, last_seen, expires_at, revoked_at, user_agent, ip_hash
+       FROM admin_sessions WHERE jti = ?`,
+    )
+      .bind(jti)
+      .first<AdminSessionRow>()) ?? null
+  );
+}
+
+export async function touchAdminSession(env: Env, jti: string, lastSeenSec: number): Promise<void> {
+  await env.DB.prepare("UPDATE admin_sessions SET last_seen = ? WHERE jti = ? AND revoked_at IS NULL")
+    .bind(lastSeenSec, jti)
+    .run();
+}
+
+export async function revokeAdminSession(env: Env, jti: string, revokedAtSec: number): Promise<boolean> {
+  const res = await env.DB.prepare(
+    "UPDATE admin_sessions SET revoked_at = ? WHERE jti = ? AND revoked_at IS NULL",
+  )
+    .bind(revokedAtSec, jti)
+    .run();
+  return (res.meta?.changes ?? 0) > 0;
+}
+
+export async function revokeAllAdminSessions(env: Env, revokedAtSec: number): Promise<number> {
+  const res = await env.DB.prepare(
+    "UPDATE admin_sessions SET revoked_at = ? WHERE revoked_at IS NULL",
+  )
+    .bind(revokedAtSec)
+    .run();
+  return res.meta?.changes ?? 0;
+}
+
+export async function listActiveAdminSessions(env: Env, nowSec: number): Promise<AdminSessionRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT jti, generation, created_at, last_seen, expires_at, revoked_at, user_agent, ip_hash
+     FROM admin_sessions
+     WHERE revoked_at IS NULL AND expires_at > ?
+     ORDER BY last_seen DESC
+     LIMIT 100`,
+  )
+    .bind(nowSec)
+    .all<AdminSessionRow>();
+  return results ?? [];
+}
+
+export async function pruneAdminSessions(env: Env, cutoffSec: number): Promise<number> {
+  const res = await env.DB.prepare(
+    "DELETE FROM admin_sessions WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)",
+  )
+    .bind(cutoffSec, cutoffSec)
+    .run();
+  return res.meta?.changes ?? 0;
+}
+
+export interface LoginAttemptRow {
+  key: string;
+  failures: number;
+  first_fail_at: number;
+  locked_until: number;
+  updated_at: number;
+}
+
+export async function getLoginAttempt(env: Env, key: string): Promise<LoginAttemptRow | null> {
+  return (
+    (await env.DB.prepare(
+      "SELECT key, failures, first_fail_at, locked_until, updated_at FROM admin_login_attempts WHERE key = ?",
+    )
+      .bind(key)
+      .first<LoginAttemptRow>()) ?? null
+  );
+}
+
+export async function upsertLoginAttempt(env: Env, row: LoginAttemptRow): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO admin_login_attempts (key, failures, first_fail_at, locked_until, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       failures = excluded.failures,
+       first_fail_at = excluded.first_fail_at,
+       locked_until = excluded.locked_until,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(row.key, row.failures, row.first_fail_at, row.locked_until, row.updated_at)
+    .run();
+}
+
+export async function clearLoginAttempt(env: Env, key: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM admin_login_attempts WHERE key = ?").bind(key).run();
+}
+
+export async function pruneLoginAttempts(env: Env, cutoffSec: number): Promise<number> {
+  const res = await env.DB.prepare(
+    "DELETE FROM admin_login_attempts WHERE updated_at < ? AND locked_until < ?",
+  )
+    .bind(cutoffSec, cutoffSec)
+    .run();
+  return res.meta?.changes ?? 0;
+}
+
+export interface StoredAdminSecuritySettings {
+  totpEnabled: boolean;
+  totpSecretEnc: string | null;
+  totpPendingEnc: string | null;
+  totpLastStep: number;
+  totpRecoveryHashes: string[];
+  alertEmail: string | null;
+  alertOnSignin: boolean;
+  sessionIdleSec: number;
+  sessionAbsoluteSec: number;
+  setupTokenHash: string | null;
+  setupTokenExpiresAt: number;
+}
+
+export async function readAdminSecuritySettings(env: Env): Promise<StoredAdminSecuritySettings> {
+  const keys = Object.values(ADMIN_SETTING_KEYS);
+  const placeholders = keys.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .all<{ key: string; value: string }>();
+  const map = new Map((results ?? []).map((r) => [r.key, r.value]));
+
+  let recoveryHashes: string[] = [];
+  const rawHashes = map.get(ADMIN_SETTING_KEYS.totpRecoveryHashes);
+  if (rawHashes) {
+    try {
+      const parsed = JSON.parse(rawHashes) as unknown;
+      if (Array.isArray(parsed)) {
+        recoveryHashes = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+      }
+    } catch {
+      recoveryHashes = [];
+    }
+  }
+
+  const idleRaw = Number.parseInt(map.get(ADMIN_SETTING_KEYS.sessionIdleSec) ?? "", 10);
+  const absRaw = Number.parseInt(map.get(ADMIN_SETTING_KEYS.sessionAbsoluteSec) ?? "", 10);
+  const lastStepRaw = Number.parseInt(map.get(ADMIN_SETTING_KEYS.totpLastStep) ?? "-1", 10);
+  const setupExpRaw = Number.parseInt(map.get(ADMIN_SETTING_KEYS.setupTokenExpiresAt) ?? "0", 10);
+  const alertEmailRaw = (map.get(ADMIN_SETTING_KEYS.alertEmail) ?? "").trim();
+
+  return {
+    totpEnabled: map.get(ADMIN_SETTING_KEYS.totpEnabled) === "1" && Boolean(map.get(ADMIN_SETTING_KEYS.totpSecretEnc)),
+    totpSecretEnc: map.get(ADMIN_SETTING_KEYS.totpSecretEnc) || null,
+    totpPendingEnc: map.get(ADMIN_SETTING_KEYS.totpPendingEnc) || null,
+    totpLastStep: Number.isFinite(lastStepRaw) ? lastStepRaw : -1,
+    totpRecoveryHashes: recoveryHashes,
+    alertEmail: alertEmailRaw || null,
+    alertOnSignin: map.get(ADMIN_SETTING_KEYS.alertOnSignin) !== "0",
+    sessionIdleSec: Number.isFinite(idleRaw) && idleRaw > 0 ? idleRaw : DEFAULT_SESSION_IDLE_SEC,
+    sessionAbsoluteSec: Number.isFinite(absRaw) && absRaw > 0 ? absRaw : DEFAULT_SESSION_ABSOLUTE_SEC,
+    setupTokenHash: map.get(ADMIN_SETTING_KEYS.setupTokenHash) || null,
+    setupTokenExpiresAt: Number.isFinite(setupExpRaw) ? setupExpRaw : 0,
+  };
+}
+
+export async function writeAdminSettings(env: Env, entries: [string, string][]): Promise<void> {
+  if (!entries.length) return;
+  const stmt = env.DB.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+  await env.DB.batch(entries.map(([k, v]) => stmt.bind(k, v)));
+}
+
+export async function deleteAdminSettings(env: Env, keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  const placeholders = keys.map(() => "?").join(", ");
+  await env.DB.prepare(`DELETE FROM settings WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .run();
 }

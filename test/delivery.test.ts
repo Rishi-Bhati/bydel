@@ -31,6 +31,7 @@ import {
   decryptSecrets,
   encryptSecrets,
   handleConnectionWebhook,
+  loadRuntimeConnection,
   pollPendingStatuses,
   recoverStaleSending,
   resolveConnectionRow,
@@ -829,5 +830,39 @@ describe("H3 delivery core", () => {
     expect(fourth.suppressed).toBe(true);
 
     await assertRollupMatchesMessages();
+  });
+
+  it("populates conn.binding in loadRuntimeConnection from env according to settings.binding_name", async () => {
+    await createValidatedConnection(env, {
+      id: "conn-binding",
+      adapter: "outbox",
+      label: "Binding test",
+      settings: { binding_name: "UNSENT" },
+    });
+    const row = await getConnection(env, "conn-binding");
+    expect(row).not.toBeNull();
+
+    const fakeBinding = {
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    };
+    const envWithBinding = { ...env, UNSENT: fakeBinding };
+
+    const withBinding = await loadRuntimeConnection(envWithBinding, row!);
+    expect(withBinding.binding).toBe(fakeBinding);
+
+    // Missing binding on env leaves conn.binding undefined
+    const withoutBinding = await loadRuntimeConnection(env, row!);
+    expect(withoutBinding.binding).toBeUndefined();
+
+    // Reserved/non-service bindings (DB, ASSETS) are never exposed as conn.binding
+    await createValidatedConnection(env, {
+      id: "conn-reserved-binding",
+      adapter: "outbox",
+      label: "Reserved binding test",
+      settings: { binding_name: "ASSETS" },
+    });
+    const reservedRow = await getConnection(env, "conn-reserved-binding");
+    const reservedConn = await loadRuntimeConnection(env, reservedRow!);
+    expect(reservedConn.binding).toBeUndefined();
   });
 });

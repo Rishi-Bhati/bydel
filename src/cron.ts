@@ -5,6 +5,8 @@ import {
   listDueAutoUnsubscribeReconfirmCampaigns,
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
+  pruneAdminSessions,
+  pruneLoginAttempts,
   runDashboardRetention,
   scope,
   type PendingCampaignItem,
@@ -20,6 +22,7 @@ import {
   type PipelineOptions,
 } from "./delivery";
 import { sweepAttackMode } from "./attack-mode";
+import { runSequencesCron, type SequencesCronResult } from "./sequences";
 
 /**
  * Interleave campaigns round-robin by project within each priority tier (`immediate` -> `normal` -> `bulk`).
@@ -64,6 +67,7 @@ export interface CronRunResult {
   recoveredUnknown: number;
   deletedPending: number;
   outcomes: CampaignBatchOutcome[];
+  sequences: SequencesCronResult;
   polled: number;
   pollUpdated: number;
   attackModeChecked: number;
@@ -80,11 +84,18 @@ export interface CronRunResult {
  * 2. Delete pending subscribers unconfirmed after 7 days (17.2).
  * 3. Advance queued/sending campaigns round-robin across projects, `normal` before `bulk`,
  *    respecting each connection's `max_per_minute`, `queue_high_water`, and daily caps.
- * 4. Poll `status()` for recent `handed` messages on adapters with statusLookup and no webhooks (7.7).
+ * 4. Advance due sequence enrollments in bounded batches, sharing per-connection rate budgets (19.3).
+ * 5. Poll `status()` for recent `handed` messages on adapters with statusLookup and no webhooks (7.7).
  */
 export async function runCron(
   env: Env,
-  opts: PipelineOptions & { staleMs?: number; maxCampaigns?: number; nowMs?: number } = {},
+  opts: PipelineOptions & {
+    staleMs?: number;
+    maxCampaigns?: number;
+    maxSequenceEnrollments?: number;
+    nowMs?: number;
+    simulateCrashBeforeAdvance?: boolean;
+  } = {},
 ): Promise<CronRunResult> {
   // 1. Stale sending recovery (7.6)
   const { recovered } = await recoverStaleSending(env, { staleMs: opts.staleMs, nowMs: opts.nowMs });
@@ -129,6 +140,13 @@ export async function runCron(
     }
   }
 
+  // 3b. Advance due sequence enrollments in bounded batches, sharing connection per-minute budgets (19.3)
+  const sequences = await runSequencesCron(env, {
+    ...opts,
+    maxEnrollments: opts.maxSequenceEnrollments,
+    usedPerConnection,
+  });
+
   // 4. Poll status() for adapters with statusLookup and no webhooks (7.7)
   const poll = await pollPendingStatuses(env, { fetch: opts.fetch });
 
@@ -152,12 +170,17 @@ export async function runCron(
   // 7. Dashboard retention: delete old messages/events in batches, keep rollups (21.9, H17)
   const retention = await runDashboardRetention(env, { nowIso });
 
+  // 8. Prune stale admin sessions and login lockout buckets (S4)
+  await pruneAdminSessions(env, nowSec - 7 * 86_400);
+  await pruneLoginAttempts(env, nowSec - 86_400);
+
   return {
     retentionMessagesDeleted: retention.messages_deleted,
     retentionEventsDeleted: retention.events_deleted,
     recoveredUnknown: recovered.length,
     deletedPending,
     outcomes,
+    sequences,
     polled: poll.polled,
     pollUpdated: poll.updated,
     attackModeChecked: attackSweep.checked,

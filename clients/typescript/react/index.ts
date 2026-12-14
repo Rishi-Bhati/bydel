@@ -114,6 +114,8 @@ function errorMessage(error: string): string {
   switch (error) {
     case "invalid_email":
       return "Please enter a valid email address.";
+    case "disposable_email":
+      return "Please use a permanent email address rather than a disposable one.";
     case "signup_closed":
       return "Signups are currently closed for this project.";
     case "challenge_required":

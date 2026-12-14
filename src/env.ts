@@ -8,6 +8,8 @@ export interface Env {
   MANAGE_SECRET: string;
   /** Optional 32-byte secret used to encrypt delivery connection secrets at rest (AES-256-GCM). */
   SECRETS_KEY?: string;
+  /** Alias for SECRETS_KEY (design/14-self-hosting.md 14.3). */
+  BYDEL_ENCRYPTION_KEY?: string;
 
   /** Resend is used when MAIL_MODE is "resend" and a key is present. */
   MAIL_MODE?: "resend" | "outbox";
