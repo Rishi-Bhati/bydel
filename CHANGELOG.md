@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Expanded `clients/admin-openapi.yaml` and its validation script to cover missing Admin API routes (people export/erase, send keys, senders/categories/layouts/templates/pages/subscribers/outbox, sequences lifecycle, reconfirm, history revert, attack mode, and email dashboard endpoints), and updated API/CLI guides to match live behaviour (`started_at`, `/v1/send`, `/health`, Turnstile, and `config export -p`).
 - Projects created from presets or imported config no longer point `defaults.sender_id` at a missing `"default"` sender; adding a sender to a project with no valid default makes it the default, failed confirmation sends no longer consume the 24-hour resend throttle and are logged in config history and request logs, and project Overview/Integrate screens warn when no sender is configured.
 - Emailed confirmation/manage links and connection webhook URLs now prefer the operator-configured instance `public_url` over `SITE_ORIGIN`.
 - CLI `sequences create` now defaults `--trigger` to `confirmed`, validates trigger names, and requires at least one step (via `--subject`/`--body` or `--steps-file`).
