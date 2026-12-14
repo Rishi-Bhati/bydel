@@ -418,22 +418,87 @@ async function isSignupOpen(env: Env, resolved: ResolvedProject): Promise<boolea
   return true;
 }
 
+const PUBLIC_BODY_MAX_BYTES = 16 * 1024;
+
 interface ParsedBody {
   body: Json;
   isForm: boolean;
   topicsMulti?: string[];
+  tooLarge?: false;
 }
 
-async function parsePublicBody(request: Request): Promise<ParsedBody | null> {
-  const type = (request.headers.get("content-type") ?? "").toLowerCase();
+type PublicBodyResult = ParsedBody | { tooLarge: true } | null;
+
+async function readBoundedBytes(request: Request, maxBytes: number): Promise<Uint8Array | "too_large"> {
+  const lenHeader = request.headers.get("content-length");
+  if (lenHeader !== null) {
+    const parsedLen = Number.parseInt(lenHeader.trim(), 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return "too_large";
+    }
+  }
+  const stream = request.body;
+  if (!stream) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return "too_large";
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+async function parsePublicBody(request: Request): Promise<PublicBodyResult> {
+  const rawType = request.headers.get("content-type") ?? "";
+  const type = rawType.toLowerCase();
+  const raw = await readBoundedBytes(request, PUBLIC_BODY_MAX_BYTES);
+  if (raw === "too_large") return { tooLarge: true };
   try {
     if (type.includes("application/json")) {
-      const value = await request.json();
+      const text = new TextDecoder().decode(raw);
+      const value = JSON.parse(text);
       if (!value || typeof value !== "object" || Array.isArray(value)) return null;
       return { body: value as Json, isForm: false };
     }
-    if (type.includes("application/x-www-form-urlencoded") || type.includes("multipart/form-data")) {
-      const form = await request.formData();
+    if (type.includes("application/x-www-form-urlencoded")) {
+      const text = new TextDecoder().decode(raw);
+      const params = new URLSearchParams(text);
+      const out: Json = {};
+      const topicsMulti: string[] = [];
+      let hasTopicsField = false;
+      for (const [k, v] of params.entries()) {
+        if (k === "topics") {
+          hasTopicsField = true;
+          topicsMulti.push(v);
+        } else {
+          out[k] = v;
+        }
+      }
+      if (hasTopicsField || out.topics_present === "1") {
+        out.topics = topicsMulti;
+      }
+      return { body: out, isForm: true, ...(hasTopicsField ? { topicsMulti } : {}) };
+    }
+    if (type.includes("multipart/form-data")) {
+      const form = await new Response(raw, { headers: { "content-type": rawType } }).formData();
       const out: Json = {};
       const topicsMulti: string[] = [];
       let hasTopicsField = false;
@@ -452,7 +517,7 @@ async function parsePublicBody(request: Request): Promise<ParsedBody | null> {
       return { body: out, isForm: true, ...(hasTopicsField ? { topicsMulti } : {}) };
     }
     // Try JSON fallback when Content-Type was omitted.
-    const text = await request.text();
+    const text = new TextDecoder().decode(raw);
     if (!text.trim()) return null;
     const value = JSON.parse(text);
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -918,6 +983,9 @@ async function subscribeV1(
   execCtx?: ExecutionContext,
 ): Promise<Response> {
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) {
+    return json({ ok: false, error: "payload_too_large" }, 413, corsHeaders);
+  }
   const noJsForm = parsed ? isNoJsFormRequest(request, parsed.isForm) : false;
 
   const respondNoJs = async (
@@ -1379,6 +1447,10 @@ async function recordEventV1(
   }
 
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) {
+    await db.recordPublicRequest({ endpoint: "events", result: "payload_too_large" });
+    return json({ ok: false, error: "payload_too_large" }, 413, corsHeaders);
+  }
   if (!parsed) {
     await db.recordPublicRequest({ endpoint: "events", result: "invalid_body" });
     return json({ ok: false, error: "invalid_body" }, 400, corsHeaders);
@@ -1450,6 +1522,10 @@ async function statusV1(
   }
 
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) {
+    await db.recordPublicRequest({ endpoint: "status", result: "payload_too_large" });
+    return json({ ok: false, error: "payload_too_large" }, 413, corsHeaders);
+  }
   if (!parsed) {
     await db.recordPublicRequest({ endpoint: "status", result: "invalid_body" });
     return json({ ok: false, error: "invalid_body" }, 400, corsHeaders);
@@ -1528,6 +1604,7 @@ async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): 
   const rl = await checkPublicRateLimit(env, request, db.projectId, "events", 120, 600);
   if (!rl.allowed) return rateLimitedResponse(rl.retryAfter, {}, "too_many_requests");
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return fail("payload_too_large", 413);
   if (!parsed) return fail("invalid_body");
   const body = parsed.body;
 
@@ -1571,6 +1648,7 @@ async function statusLegacy(request: Request, env: Env, db: ProjectScope): Promi
   }
 
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return fail("payload_too_large", 413);
   const body = parsed?.body ?? {};
   const installId = validInstallId(body.install_id);
   if (!installId) return ok({ state: "not_asked" });
@@ -1707,6 +1785,7 @@ async function confirmPost(
 ): Promise<Response> {
   const ctx = await loadPageContext(env, url, db, resolved);
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return fail("payload_too_large", 413);
   const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const wantsResend = formValue(body, url, "resend") === "1";
@@ -1851,6 +1930,7 @@ async function reconfirmPost(
 ): Promise<Response> {
   const ctx = await loadPageContext(env, url, db, resolved);
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return fail("payload_too_large", 413);
   const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const lookup = await lookupReconfirm(env, db, token);
@@ -1977,6 +2057,7 @@ async function unsubscribePost(
 ): Promise<Response> {
   const ctx = await loadPageContext(env, url, db, resolved);
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return fail("payload_too_large", 413);
   const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const subscriber = await subscriberForLink(env, db, token, "unsubscribe");
@@ -2051,6 +2132,7 @@ async function managePost(
 ): Promise<Response> {
   const ctx = await loadPageContext(env, url, db, resolved);
   const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return fail("payload_too_large", 413);
   const body = parsed?.body ?? null;
   const token = formValue(body, url, "t");
   const subscriber = await subscriberForLink(env, db, token, "manage");
