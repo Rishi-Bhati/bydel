@@ -753,6 +753,20 @@ export async function applyBounceOrComplaintForProject(
     );
   }
 
+  stmts.push(
+    env.DB.prepare(
+      `UPDATE sequence_enrollments
+       SET status = 'exited', next_due_at = NULL, ended_at = ?, end_reason = 'suppressed'
+       WHERE status IN ('active', 'paused')
+         AND EXISTS (
+           SELECT 1 FROM subscribers s
+           WHERE s.project_id = sequence_enrollments.project_id
+             AND s.id = sequence_enrollments.subscriber_id
+             AND s.email = ?
+         )`,
+    ).bind(at, normalized),
+  );
+
   await env.DB.batch(stmts);
 }
 

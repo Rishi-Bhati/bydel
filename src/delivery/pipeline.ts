@@ -143,6 +143,8 @@ export interface SendImmediateInput {
   messageId?: string;
   /** Explicit promotional flag rejected for system/transactional categories (rule 11.4.4). */
   promotional?: boolean;
+  /** Optional priority override (e.g., sequences always run at normal/bulk, never immediate). */
+  priorityOverride?: "normal" | "bulk";
 }
 
 export interface SendImmediateOutcome {
@@ -329,11 +331,12 @@ export async function sendImmediateMessage(
   }
 
   // 4. Check daily caps (immediate can use the immediate reserve)
+  const effectivePriority = input.priorityOverride ?? target.categoryPriority;
   const quota = await computeSendQuota(env, {
     projectId: input.projectId,
     categoryId: input.categoryId,
     connectionId: target.connectionRow.id,
-    priority: target.categoryPriority,
+    priority: effectivePriority,
     connectionDailyCap: target.connectionRow.daily_cap,
     projectDailyShare: target.projectConfig.daily_share,
     categoryDailyShare: target.categoryDailyShare,

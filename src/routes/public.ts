@@ -3,6 +3,13 @@ import { now, siteOrigin, uuid } from "../env";
 import type { ProjectConfig } from "../config";
 import { computeConsentTextVersion, resolveConfirmationForSource } from "../confirmation";
 import {
+  onSubscriberChannelChanged,
+  onSubscriberConfirmed,
+  onSubscriberPlatformSeen,
+  onSubscriberTopicsChanged,
+  onSubscriberUnsubscribed,
+} from "../sequences";
+import {
   buildChannelFromVersion,
   DEFAULT_PROJECT_ID,
   getInstanceDefaults,
@@ -179,7 +186,7 @@ export async function handlePublic(
 
   if (path === "/api/newsletter/status") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
-    return statusLegacy(request, db);
+    return statusLegacy(request, env, db);
   }
 
   // --- Public Pages -------------------------------------------------------
@@ -1147,6 +1154,7 @@ async function subscribeV1(
         if (installId) {
           await db.linkInstall(installId, existing.id, platform, version, observed, at);
         }
+        await onSubscriberConfirmed(env, resolved.project.id, existing.id, at);
         next = "done";
       } else if (existing.status === "subscribed") {
         // Section 11.5: confirmation off + already subscribed -> nothing changes, no email
@@ -1217,6 +1225,9 @@ async function subscribeV1(
     }
     if (installId) {
       await db.linkInstall(installId, subscriberId, platform, version, observed, at);
+    }
+    if (!confirmRequired) {
+      await onSubscriberConfirmed(env, resolved.project.id, subscriberId, at);
     }
   }
 
@@ -1406,7 +1417,10 @@ async function statusV1(
     if (subscriber) {
       const at = now();
       if (platform) {
-        await db.touchSeenPlatform(subscriber.id, platform, version, buildChannel, at);
+        const seen = await db.touchSeenPlatform(subscriber.id, platform, version, buildChannel, at);
+        if (seen.inserted) {
+          await onSubscriberPlatformSeen(env, db.projectId, subscriber.id, platform, true, at);
+        }
       }
       await db.touchSubscriberLastSeen(subscriber.id, at);
 
@@ -1473,7 +1487,7 @@ async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): 
   return ok();
 }
 
-async function statusLegacy(request: Request, db: ProjectScope): Promise<Response> {
+async function statusLegacy(request: Request, env: Env, db: ProjectScope): Promise<Response> {
   const parsed = await parsePublicBody(request);
   const body = parsed?.body ?? {};
   const installId = validInstallId(body.install_id);
@@ -1490,7 +1504,10 @@ async function statusLegacy(request: Request, db: ProjectScope): Promise<Respons
   const version = str(body.version, LIMITS.version);
   const buildChannel = optionalObservedBuild(body.build_channel, version);
   if (PLATFORM_RE.test(p)) {
-    await db.touchSeenPlatform(subscriber.id, p, version || null, buildChannel, at);
+    const seen = await db.touchSeenPlatform(subscriber.id, p, version || null, buildChannel, at);
+    if (seen.inserted) {
+      await onSubscriberPlatformSeen(env, db.projectId, subscriber.id, p, true, at);
+    }
   }
   await db.touchSubscriberLastSeen(subscriber.id, at);
 
@@ -1644,7 +1661,9 @@ async function confirmPost(
     return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
   }
 
-  await db.confirmSubscriber(lookup.subscriber.id, now());
+  const confirmedAt = now();
+  await db.confirmSubscriber(lookup.subscriber.id, confirmedAt);
+  await onSubscriberConfirmed(env, resolved.project.id, lookup.subscriber.id, confirmedAt);
 
   const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
     env,
@@ -1854,7 +1873,9 @@ async function unsubscribePost(
       400,
     );
   }
-  await db.unsubscribeSubscriber(subscriber.id, now());
+  const unsubAt = now();
+  await db.unsubscribeSubscriber(subscriber.id, unsubAt);
+  await onSubscriberUnsubscribed(env, db.projectId, subscriber.id, unsubAt);
   return pageResponse(unsubscribedPage({ ctx }));
 }
 
@@ -1928,7 +1949,9 @@ async function managePost(
   }
 
   if (str(body?.action, 20) === "unsubscribe") {
-    await db.unsubscribeSubscriber(subscriber.id, now());
+    const unsubAt = now();
+    await db.unsubscribeSubscriber(subscriber.id, unsubAt);
+    await onSubscriberUnsubscribed(env, db.projectId, subscriber.id, unsubAt);
     return pageResponse(unsubscribedPage({ ctx }));
   }
 
@@ -1938,7 +1961,14 @@ async function managePost(
   const requestedChannel = str(body?.channel, 64).toLowerCase();
   const channel = validChannelIds.has(requestedChannel) ? requestedChannel : subscriber.channel;
 
+  const previousOptedOut =
+    body && Array.isArray(body.topics) ? await db.listSubscriberOptedOutTopics(subscriber.id) : null;
+
   await db.updateSubscriberPreferences(subscriber.id, name, channel, at);
+
+  if (channel !== subscriber.channel) {
+    await onSubscriberChannelChanged(env, db.projectId, subscriber.id, subscriber.channel, channel, at);
+  }
 
   if (body && Array.isArray(body.topics)) {
     const categories = await db.listCategories();
@@ -1946,6 +1976,13 @@ async function managePost(
     const chosen = new Set(body.topics.filter((x): x is string => typeof x === "string"));
     const optedOut = enabledTopicIds.filter((id) => !chosen.has(id));
     await db.setSubscriberOptedOutTopics(subscriber.id, optedOut, at);
+    if (previousOptedOut && previousOptedOut.length > 0) {
+      const optedOutSet = new Set(optedOut);
+      const newlyTurnedOn = previousOptedOut.filter((id) => !optedOutSet.has(id));
+      if (newlyTurnedOn.length > 0) {
+        await onSubscriberTopicsChanged(env, db.projectId, subscriber.id, newlyTurnedOn, at);
+      }
+    }
   }
 
   const channelLabel = resolved.config.channels.find((c) => c.id === channel)?.label ?? "";
