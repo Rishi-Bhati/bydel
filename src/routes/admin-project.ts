@@ -8,10 +8,11 @@ import type { Env } from "../env";
 import { handleEmailAdmin } from "./admin-email";
 import { handleSequencesAdmin } from "./admin-sequences";
 import { onSubscriberChannelChanged, onSubscriberUnsubscribed } from "../sequences";
-import { now, siteOrigin, uuid } from "../env";
+import { effectivePublicOrigin, now, siteOrigin, uuid } from "../env";
 import {
   DEFAULT_PROJECT_ID,
   addProjectHost,
+  getInstance,
   getInstanceDefault,
   getProjectHost,
   LIMITS,
@@ -1096,7 +1097,7 @@ async function previewLayoutRoute(
   if (!layout) return fail("not_found", 404);
   const body = (await readJson(request)) ?? {};
   const cfg = parseProjectConfig(project.config);
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const sampleMd = typeof body.body_md === "string" && body.body_md.trim() ? body.body_md : "Hello from **preview**.";
   const rendered = renderLayout(
     {
@@ -1177,7 +1178,7 @@ async function previewTemplateRoute(
   const body = (await readJson(request)) ?? {};
   const resolved = await resolveEmailConfig(env, project.id, categoryId);
   const cfg = resolved.projectConfig;
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const allowVars = cat.type === "transactional";
   const previewVars = allowVars ? (extractPreviewVars(body.vars) ?? {}) : undefined;
 
@@ -1263,7 +1264,7 @@ async function testTemplateRoute(
   const tpl = await db.getTemplate(categoryId);
   const resolved = await resolveEmailConfig(env, project.id, categoryId);
   const cfg = resolved.projectConfig;
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
 
   const allowVars = cat.type === "transactional";
   const testVars = allowVars ? (extractPreviewVars(body?.vars) ?? {}) : undefined;
@@ -1604,7 +1605,7 @@ async function previewProjectCampaign(
   const layoutId = body.layout_id !== undefined ? (body.layout_id ? str(body.layout_id, 64) : null) : row.layout_id;
 
   const resolved = await resolveEmailConfig(env, project.id, row.category_id, { campaignLayoutId: layoutId });
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const cfg = resolved.projectConfig;
   const rendered =
     resolved.layout.source === "builtin"
@@ -1665,7 +1666,7 @@ async function testProjectCampaign(
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const cfg = parseProjectConfig(project.config);
   const rendered = renderEmail({
     subject: `[TEST] ${row.subject}`,
@@ -1814,7 +1815,7 @@ async function createReconfirmCampaignRoute(
     issued.map((r) => ({ subscriberId: r.subscriberId, email: r.email, tokenHash: r.tokenHash })),
   );
 
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const basePath = project.id === DEFAULT_PROJECT_ID ? "" : `/p/${project.id}`;
   const footerAddress = cfg.brand.footer_address || (await mailConfig(env)).footerAddress;
 

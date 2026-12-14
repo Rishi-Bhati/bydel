@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { now, uuid, siteOrigin } from "../env";
+import { effectivePublicOrigin, now, uuid, siteOrigin } from "../env";
 import {
   ADMIN_SETTING_KEYS,
   addProjectHost,
@@ -393,8 +393,8 @@ async function dispatchAdmin(
 
   // --- connections (masked; secrets never returned) ---------------------
   if (rest === "/connections" && method === "GET") {
-    const rows = await listMaskedConnections(env);
-    return json({ ok: true, rows: rows.map((c) => withWebhookUrl(env, c)) });
+    const [rows, origin] = await Promise.all([listMaskedConnections(env), resolveAdminOrigin(env)]);
+    return json({ ok: true, rows: rows.map((c) => withWebhookUrl(origin, c)) });
   }
   if (rest === "/connections" && method === "POST") return createConnectionRoute(request, env);
   const connMatch = /^\/connections\/([a-zA-Z0-9_-]{1,64})(\/test|\/default|\/events)?$/.exec(rest);
@@ -402,8 +402,8 @@ async function dispatchAdmin(
     const connId = connMatch[1]!;
     const action = connMatch[2] ?? "";
     if (action === "" && method === "GET") {
-      const conn = await getMaskedConnection(env, connId);
-      return conn ? json({ ok: true, connection: withWebhookUrl(env, conn) }) : fail("not_found", 404);
+      const [conn, origin] = await Promise.all([getMaskedConnection(env, connId), resolveAdminOrigin(env)]);
+      return conn ? json({ ok: true, connection: withWebhookUrl(origin, conn) }) : fail("not_found", 404);
     }
     if (action === "" && method === "PATCH") return updateConnectionRoute(request, env, connId);
     if (action === "" && method === "DELETE") {
@@ -435,7 +435,7 @@ async function dispatchAdmin(
         before,
         after,
       });
-      return json({ ok: true, connection: after ? withWebhookUrl(env, after) : null });
+      return json({ ok: true, connection: after ? withWebhookUrl(await resolveAdminOrigin(env), after) : null });
     }
     if (action === "/events" && method === "GET") {
       const conn = await getConnection(env, connId);
@@ -1096,11 +1096,16 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function withWebhookUrl(env: Env, conn: MaskedConnection) {
+function withWebhookUrl(origin: string, conn: MaskedConnection) {
   return {
     ...conn,
-    webhook_url: `${siteOrigin(env)}/api/webhooks/${conn.id}`,
+    webhook_url: `${origin}/api/webhooks/${conn.id}`,
   };
+}
+
+async function resolveAdminOrigin(env: Env): Promise<string> {
+  const inst = await getInstance(env);
+  return effectivePublicOrigin(env, inst?.public_url);
 }
 
 async function createConnectionRoute(request: Request, env: Env): Promise<Response> {
@@ -1134,7 +1139,7 @@ async function createConnectionRoute(request: Request, env: Env): Promise<Respon
     before: null,
     after: res.connection,
   });
-  return json({ ok: true, connection: withWebhookUrl(env, res.connection) }, 201);
+  return json({ ok: true, connection: withWebhookUrl(await resolveAdminOrigin(env), res.connection) }, 201);
 }
 
 async function updateConnectionRoute(request: Request, env: Env, id: string): Promise<Response> {
@@ -1178,7 +1183,7 @@ async function updateConnectionRoute(request: Request, env: Env, id: string): Pr
     before,
     after: res.connection,
   });
-  return json({ ok: true, connection: withWebhookUrl(env, res.connection) });
+  return json({ ok: true, connection: withWebhookUrl(await resolveAdminOrigin(env), res.connection) });
 }
 
 // --- security (S3: attack mode + disposable-domain list) -----------------

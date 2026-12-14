@@ -687,12 +687,12 @@ async function issueConfirmation(env: Env, projectId: string, subscriberId: stri
 
 async function trustedEmailOrigin(env: Env, url: URL, resolved: ResolvedProject): Promise<string> {
   if (resolved.via === "host") return url.origin || siteOrigin(env);
-  if (env.SITE_ORIGIN?.trim()) return siteOrigin(env);
   const inst = await getInstance(env);
   const pub = inst?.public_url?.trim().replace(/\/+$/, "");
   if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
     return pub;
   }
+  if (env.SITE_ORIGIN?.trim()) return siteOrigin(env);
   const hosts = await scope(env, resolved.project.id).listHosts();
   const primary = hosts[0];
   if (primary) {
