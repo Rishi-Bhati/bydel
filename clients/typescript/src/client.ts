@@ -109,13 +109,17 @@ function isPromiseLike<T>(v: T | Promise<T>): v is Promise<T> {
   return v !== null && typeof v === "object" && typeof (v as PromiseLike<T>).then === "function";
 }
 
-function isSafeChallengeUrl(raw: string): boolean {
+function isSafeChallengeUrl(raw: string, projectUrl: string): boolean {
   let parsed: URL;
+  let base: URL;
   try {
     parsed = new URL(raw);
+    base = new URL(projectUrl);
   } catch {
     return false;
   }
+  if (parsed.username || parsed.password) return false;
+  if (parsed.origin !== base.origin) return false;
   if (parsed.protocol === "https:") return true;
   if (parsed.protocol === "http:") {
     const h = parsed.hostname.toLowerCase();
@@ -483,7 +487,8 @@ export class Bydel {
       this.data.challenge_pending = true;
       await this.persistAsync();
       const rawChallengeUrl = typeof res.body?.challenge_url === "string" ? res.body.challenge_url : undefined;
-      const challengeUrl = rawChallengeUrl && isSafeChallengeUrl(rawChallengeUrl) ? rawChallengeUrl : undefined;
+      const challengeUrl =
+        rawChallengeUrl && isSafeChallengeUrl(rawChallengeUrl, this.projectUrl) ? rawChallengeUrl : undefined;
       if (challengeUrl && this.openUrl) {
         await this.openUrl(challengeUrl);
       }

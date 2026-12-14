@@ -41,6 +41,17 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Connections that use a Worker service binding now receive it at send time.
 
 ### Security
+- Round-3d security hardening (Muse Ember full audit):
+  - Tightened `normalizeEmail` to RFC 5322 dot-atom local parts and added single-recipient enforcement in `sendCampaignBatch`, `sendImmediateMessage`, and every mail adapter map so comma/malformed addresses can never trigger multi-recipient delivery (#1).
+  - Redacted bearer query tokens (`t=` / `token=`) in email HTML, text, and stored headers across project outbox detail, instance email dashboard detail, and people export for non-admin token principals while preserving full bodies for sessions and `admin` tokens (#2).
+  - Restricted `topic` -> `important` category retypes to `admin` principals (`403 insufficient_scope` for `draft` tokens even with `confirm_type_change: true`) (#3).
+  - Changed `GET /api/admin/instance` to `projectAccess: "instance"` so project-restricted tokens cannot read instance configuration or `alert_email` (#5).
+  - Required a valid project API key for `source: "app"` / `"api"` to use single opt-in when effective `website` confirmation is `"on"`; unauthenticated callers transparently receive `200 { ok: true, next: "check_email" }` (#6).
+  - Restricted confirmation resend (`POST /subscribe/confirm` with `resend=1`) to the current `confirm_hash`, rejecting superseded tokens (#7).
+  - Applied pre-validation IP rate limiting on `POST /v1/subscribe` before D1 request logging (#8) and checked `subscribe_per_project` before Turnstile `siteverify` so 429 rejections do not burn valid Turnstile tokens (#11).
+  - Enforced a 1 MB (`1_000_000` bytes) body cap returning `413 payload_too_large` across all webhook adapters (#10).
+  - Throttled repeated invalid API-key attempts on `POST /v1/send` (`429 rate_limited` + `Retry-After`) (#12).
+  - Pinned `challenge_url` to the configured Bydel `projectUrl` origin (HTTPS or loopback HTTP only when `projectUrl` is loopback, no userinfo) across TypeScript, Rust, Kotlin, Android helper, and the embed script (#13).
 
 - Node/Docker runtime: outbound HTTP (all adapters, webhooks and connection checks) and SMTP now resolve every operator-entered host once, reject single-label/internal names and any result in loopback, private, link-local, CGNAT, multicast, unspecified, ULA, IPv4-mapped/compatible or NAT64 space, and then connect to the vetted IP while keeping SNI and `Host` as the original name, so DNS rebinding cannot redirect a connection. Self-hosters whose relay or Unsent instance is on a private network can opt in per host with `BYDEL_ALLOW_PRIVATE_HOSTS` (still resolved and pinned). The Cloudflare Worker keeps its platform-sandboxed behaviour.
 - Node/Docker runtime: in production with neither `SITE_ORIGIN` nor `instance.public_url` configured, generated links use the loopback origin and a setup warning is logged instead of trusting an arbitrary `Host` header.

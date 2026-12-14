@@ -253,4 +253,56 @@ class UnitTest {
         assertTrue(sync.synced)
         assertEquals("ex", client.config()?.project?.id)
     }
+
+    @Test
+    fun `challenge_url is pinned to configured projectUrl origin`() {
+        val cases = listOf(
+            Triple("https://news.example.com", "https://news.example.com/subscribe?from=app", true),
+            Triple("https://news.example.com/p/alpha", "https://news.example.com/p/alpha/subscribe?from=app", true),
+            Triple("https://news.example.com", "https://evil.example/phish", false),
+            Triple("https://news.example.com", "https://news.example.com:8443/subscribe", false),
+            Triple("https://news.example.com", "https://user:pass@news.example.com/subscribe", false),
+            Triple("https://news.example.com", "http://127.0.0.1:8787/subscribe?from=app", false),
+            Triple("http://127.0.0.1:8787", "http://127.0.0.1:8787/subscribe?from=app", true),
+            Triple("http://localhost:8787", "http://localhost:8787/subscribe?from=app", true),
+            Triple("http://[::1]:8787", "http://[::1]:8787/subscribe?from=app", true),
+            Triple("http://127.0.0.1:8787", "http://localhost:8787/subscribe?from=app", false),
+            Triple("https://news.example.com", "http://news.example.com/subscribe?from=app", false),
+            Triple("https://news.example.com", "javascript:alert(1)", false),
+            Triple("https://news.example.com", "file:///etc/passwd", false),
+            Triple("https://news.example.com", "myapp://evil/deep-link", false),
+        )
+        for ((projectUrl, url, allowed) in cases) {
+            assertEquals(allowed, Bydel.isSafeChallengeUrl(url, projectUrl), "projectUrl=$projectUrl url=$url")
+            val opened = mutableListOf<String>()
+            val client = Bydel(
+                BydelConfig(
+                    projectUrl = projectUrl,
+                    platform = "android",
+                    storage = MemoryStorage(),
+                    openUrl = { opened.add(it) },
+                    http = BydelHttpClient {
+                        BydelHttpResponse(
+                            status = 403,
+                            bodyText = """{"ok":false,"error":"challenge_required","challenge_url":"$url"}""",
+                        )
+                    },
+                    clock = { 1_780_315_200_000L },
+                ),
+            )
+            val res = client.prompt.subscribe(email = "user@example.com")
+            if (allowed) {
+                assertEquals(SubscribeResult.ChallengeRequired(url), res, "expected allowed for $url")
+                assertEquals(listOf(url), opened)
+            } else {
+                assertEquals(SubscribeResult.ChallengeRequired(null), res, "expected rejected for $url")
+                assertTrue(opened.isEmpty(), "should not open $url")
+            }
+        }
+        // Standalone helper validation (projectUrl == null) still rejects unsafe schemes and userinfo
+        assertTrue(Bydel.isSafeChallengeUrl("https://news.example.com/subscribe"))
+        assertFalse(Bydel.isSafeChallengeUrl("javascript:alert(1)"))
+        assertFalse(Bydel.isSafeChallengeUrl("http://news.example.com/subscribe"))
+        assertFalse(Bydel.isSafeChallengeUrl("https://user:pass@news.example.com/subscribe"))
+    }
 }

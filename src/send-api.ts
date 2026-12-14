@@ -27,6 +27,10 @@ import {
 import { fail, json, readJson } from "./http";
 import { oneLine, renderText } from "./markdown";
 import { mailConfig } from "./settings";
+import { checkRateLimit, checkRateLimitStatus, clearRateLimit } from "./ratelimit";
+
+const SEND_AUTH_FAIL_LIMIT = 30;
+const SEND_AUTH_FAIL_WINDOW_SECONDS = 600;
 
 const KEY_PREFIX = "bydel_sk_";
 const MAX_LABEL_LEN = 100;
@@ -457,10 +461,41 @@ export async function handleProjectSend(
   resolved: ResolvedProject,
 ): Promise<Response> {
   const projectId = resolved.project.id;
+  const authFailAction = `${projectId}:send_auth_fail`;
+  const preStatus = await checkRateLimitStatus(
+    env,
+    request,
+    authFailAction,
+    SEND_AUTH_FAIL_LIMIT,
+    SEND_AUTH_FAIL_WINDOW_SECONDS,
+  );
+  if (!preStatus.allowed) {
+    return json(
+      { ok: false, error: "rate_limited", retry_after: preStatus.retryAfter },
+      429,
+      { "retry-after": String(preStatus.retryAfter) },
+    );
+  }
+
   const auth = await authenticateSendApiKey(env, projectId, request);
   if (!auth.ok) {
+    const rl = await checkRateLimit(
+      env,
+      request,
+      authFailAction,
+      SEND_AUTH_FAIL_LIMIT,
+      SEND_AUTH_FAIL_WINDOW_SECONDS,
+    );
+    if (!rl.allowed) {
+      return json(
+        { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
+        429,
+        { "retry-after": String(rl.retryAfter) },
+      );
+    }
     return fail(auth.error, 401);
   }
+  await clearRateLimit(env, request, authFailAction, SEND_AUTH_FAIL_WINDOW_SECONDS);
 
   const body = await readJson(request);
   if (!body) {

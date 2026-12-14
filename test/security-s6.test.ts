@@ -9,6 +9,7 @@ import {
 } from "../src/confirmation";
 import { DEFAULT_PROJECT_CONFIG, type ConfirmationChoice } from "../src/config";
 import { addSuppression, getProject, scope, setInstanceDefault, updateProject } from "../src/data";
+import { hashApiKey } from "../src/send-api";
 import { setManualAttackMode } from "../src/attack-mode";
 import { runCron } from "../src/cron";
 import {
@@ -157,13 +158,30 @@ describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-se
     };
     expect(cfg.confirmation).toEqual({ app: false, website: true, hosted_page: false });
 
-    // App signup subscribes at once ("done"), website signup requires confirmation ("check_email")
+    // Authenticated app signup (with project API key) subscribes at once ("done"),
+    // unauthenticated source:"app" cannot downgrade website:"on", and website signup requires confirmation ("check_email")
+    const rawAppKey = "bydel_sk_test_s6_app_single_opt_in";
+    await ctx.scopeA.createApiKey({
+      id: "k-s6-app",
+      label: "S6 App Key",
+      keyPrefix: rawAppKey.slice(0, 16),
+      keyHash: await hashApiKey(rawAppKey),
+      categories: [],
+    });
     const appSub = await subscribeJson(
       `/p/${ctx.fixture.projectA}/v1/subscribe`,
       { email: "app-user@example.com", source: "app", platform: "android" },
       "198.51.100.20",
+      { authorization: `Bearer ${rawAppKey}` },
     );
     expect(await appSub.json()).toEqual({ ok: true, next: "done" });
+
+    const spoofSub = await subscribeJson(
+      `/p/${ctx.fixture.projectA}/v1/subscribe`,
+      { email: "spoof-user@example.com", source: "app", platform: "android" },
+      "198.51.100.22",
+    );
+    expect(await spoofSub.json()).toEqual({ ok: true, next: "check_email" });
 
     const webSub = await subscribeJson(
       `/p/${ctx.fixture.projectA}/v1/subscribe`,

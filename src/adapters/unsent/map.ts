@@ -1,4 +1,4 @@
-import { isRetryableStatus } from "../net";
+import { assertSingleRecipientAddress, isRetryableStatus } from "../net";
 import type { MessageState, OutgoingMessage, Priority, SendResult } from "../types";
 
 export interface UnsentFrom {
@@ -167,7 +167,8 @@ export function mapUnsentHeaders(headers: Record<string, string> | undefined): R
 /** Map a Bydel OutgoingMessage to an Unsent `POST /api/send` JSON payload (U1, U3, U5). */
 export function mapUnsentEmail(msg: OutgoingMessage): UnsentSendPayload {
   const from = parseAddress(msg.from);
-  const to = [parseAddress(msg.to).email];
+  const safeTo = assertSingleRecipientAddress(msg.to);
+  const to = [parseAddress(safeTo).email];
 
   // Per sdk/SPEC.md §3, Unsent requires `html`; derive it when only `text` is provided.
   const html =

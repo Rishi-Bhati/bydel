@@ -634,10 +634,11 @@ impl Bydel {
     }
 
     fn handle_challenge(&mut self, response: &HttpResponse) -> SubscribeResult {
+        let project_url = self.project_url.clone();
         let challenge_url = response.json().and_then(|body| {
             body.get("challenge_url")
                 .and_then(Value::as_str)
-                .filter(|u| is_safe_challenge_url(u))
+                .filter(|u| is_safe_challenge_url(u, &project_url))
                 .map(str::to_owned)
         });
         self.data.challenge_pending = true;
@@ -1117,35 +1118,66 @@ fn normalize_email(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_lowercase())
 }
 
-fn is_safe_challenge_url(raw: &str) -> bool {
+fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control() || b == b' ') {
-        return false;
+        return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("https://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        return !authority.is_empty();
+    let (scheme, default_port, rest) = if let Some(r) = lower.strip_prefix("https://") {
+        ("https", 443u16, r)
+    } else {
+        ("http", 80u16, lower.strip_prefix("http://")?)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return None;
     }
-    if let Some(rest) = lower.strip_prefix("http://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.contains('@') {
-            return false;
+    let (host, port_str) = if let Some(after_open) = authority.strip_prefix('[') {
+        let (ipv6, port_part) = after_open.split_once(']')?;
+        if ipv6.is_empty() {
+            return None;
         }
-        let host = if let Some(after_open) = authority.strip_prefix('[') {
-            match after_open.split_once(']') {
-                Some((ipv6, port_part)) => {
-                    if !port_part.is_empty() && !port_part.starts_with(':') {
-                        return false;
-                    }
-                    ipv6
-                }
-                None => return false,
-            }
+        let port_str = if port_part.is_empty() {
+            None
         } else {
-            authority.split(':').next().unwrap_or("")
+            Some(port_part.strip_prefix(':')?)
         };
-        return matches!(host, "localhost" | "127.0.0.1" | "::1");
+        (format!("[{ipv6}]"), port_str)
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => (h.to_owned(), Some(p)),
+            None => (authority.to_owned(), None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port_str {
+        None => default_port,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            p.parse::<u16>().ok().filter(|&n| n > 0)?
+        }
+        Some(_) => return None,
+    };
+    Some((scheme.to_owned(), host, port))
+}
+
+fn is_safe_challenge_url(raw: &str, project_url: &str) -> bool {
+    let Some((scheme, host, port)) = parse_origin(raw) else {
+        return false;
+    };
+    let Some((base_scheme, base_host, base_port)) = parse_origin(project_url) else {
+        return false;
+    };
+    if scheme != base_scheme || host != base_host || port != base_port {
+        return false;
+    }
+    if scheme == "https" {
+        return true;
+    }
+    if scheme == "http" {
+        return matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
     }
     false
 }
@@ -1366,17 +1398,67 @@ mod tests {
     fn open_url_rejects_unsafe_challenge_urls() {
         let now = time::parse("2026-06-01T12:00:00.000Z").unwrap();
         let cases = [
-            ("https://news.example.com/subscribe?from=app", true),
-            ("http://127.0.0.1:8787/subscribe?from=app", true),
-            ("http://localhost:8787/subscribe?from=app", true),
-            ("http://[::1]:8787/subscribe?from=app", true),
-            ("http://news.example.com/subscribe?from=app", false),
-            ("javascript:alert(1)", false),
-            ("file:///etc/passwd", false),
-            ("myapp://evil/deep-link", false),
+            (
+                "https://news.example.com",
+                "https://news.example.com/subscribe?from=app",
+                true,
+            ),
+            (
+                "https://news.example.com/p/alpha",
+                "https://news.example.com/p/alpha/subscribe?from=app",
+                true,
+            ),
+            (
+                "https://news.example.com",
+                "https://evil.example/phish",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "https://news.example.com:8443/subscribe",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "https://user:pass@news.example.com/subscribe",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "http://127.0.0.1:8787/subscribe?from=app",
+                false,
+            ),
+            (
+                "http://127.0.0.1:8787",
+                "http://127.0.0.1:8787/subscribe?from=app",
+                true,
+            ),
+            (
+                "http://localhost:8787",
+                "http://localhost:8787/subscribe?from=app",
+                true,
+            ),
+            (
+                "http://[::1]:8787",
+                "http://[::1]:8787/subscribe?from=app",
+                true,
+            ),
+            (
+                "http://127.0.0.1:8787",
+                "http://localhost:8787/subscribe?from=app",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "http://news.example.com/subscribe?from=app",
+                false,
+            ),
+            ("https://news.example.com", "javascript:alert(1)", false),
+            ("https://news.example.com", "file:///etc/passwd", false),
+            ("https://news.example.com", "myapp://evil/deep-link", false),
         ];
 
-        for (url, allowed) in cases {
+        for (project_url, url, allowed) in cases {
             let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let sink = Arc::clone(&opened);
             let http = RecordingHttp::new(vec![HttpResponse {
@@ -1392,7 +1474,7 @@ mod tests {
                 ),
             }]);
             let mut bydel = Bydel::new(BydelConfig {
-                project_url: "https://news.example.com".to_owned(),
+                project_url: project_url.to_owned(),
                 platform: "linux".to_owned(),
                 storage: Arc::new(MemoryStorage::new()),
                 http: Some(Arc::new(http)),

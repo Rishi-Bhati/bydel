@@ -34,6 +34,65 @@ import {
 import { ensureEnvResendConnection, loadRuntimeConnection } from "./connections";
 
 const POLL_WINDOW_MS = 7 * 24 * 60 * 60_000;
+/** Shared maximum inbound webhook payload size (1 MB, matching SES SNS cap). */
+export const MAX_WEBHOOK_BODY_BYTES = 1_000_000;
+
+async function readBoundedWebhookRequest(
+  request: Request,
+  maxBytes = MAX_WEBHOOK_BODY_BYTES,
+): Promise<{ ok: true; request: Request } | { ok: false; status: 413; error: "payload_too_large" }> {
+  const cl = request.headers.get("content-length");
+  if (cl !== null && /^\d+$/.test(cl.trim())) {
+    if (Number.parseInt(cl.trim(), 10) > maxBytes) {
+      return { ok: false, status: 413, error: "payload_too_large" };
+    }
+  }
+
+  let bodyBytes: Uint8Array;
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel error
+          }
+          return { ok: false, status: 413, error: "payload_too_large" };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    bodyBytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bodyBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  } else {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      return { ok: false, status: 413, error: "payload_too_large" };
+    }
+    bodyBytes = new Uint8Array(buf);
+  }
+
+  const bounded = new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: bodyBytes.byteLength > 0 ? bodyBytes : undefined,
+  });
+  return { ok: true, request: bounded };
+}
 
 export interface WebhookHandleResult {
   ok: boolean;
@@ -161,6 +220,12 @@ export async function handleConnectionWebhook(
   request: Request,
   opts: { fetch?: typeof fetch } = {},
 ): Promise<WebhookHandleResult> {
+  const bounded = await readBoundedWebhookRequest(request);
+  if (!bounded.ok) {
+    return { ok: false, status: bounded.status, error: bounded.error };
+  }
+  const safeRequest = bounded.request;
+
   let connRow = await getConnection(env, connectionId);
   if (!connRow && connectionId === "resend" && env.RESEND_API_KEY) {
     connRow = await ensureEnvResendConnection(env);
@@ -177,11 +242,11 @@ export async function handleConnectionWebhook(
   const runtimeConn = await loadRuntimeConnection(env, connRow, { fetch: opts.fetch });
   // Clone Mailgun webhook request so we can enforce single-use replay protection on signature.token
   // after HMAC verification succeeds (Mailgun's HMAC covers timestamp+token, not event-data).
-  const mailgunClone = connRow.adapter === "mailgun" ? request.clone() : null;
+  const mailgunClone = connRow.adapter === "mailgun" ? safeRequest.clone() : null;
 
   let events: DeliveryEvent[];
   try {
-    events = await adapter.parseWebhook(runtimeConn, request);
+    events = await adapter.parseWebhook(runtimeConn, safeRequest);
   } catch (err) {
     if (err instanceof WebhookSignatureError || (err as { code?: string })?.code === "bad_signature") {
       return { ok: false, status: 401, error: "invalid_signature" };

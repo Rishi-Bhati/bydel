@@ -515,6 +515,50 @@
         "challenge_pending": true,
         "queue_length": 0
       }
+    },
+    {
+      "id": "ec-13-challenge-url-cross-origin-rejected",
+      "description": "403 challenge_required with a cross-origin challenge_url drops challengeUrl and never calls openUrl.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "events": true,
+        "rng": 0.5,
+        "generatedInstallId": "44444444-4444-4444-8444-444444444413"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 403,
+          "body": {
+            "ok": false,
+            "error": "challenge_required",
+            "challenge_url": "https://evil.example/subscribe?email=user%40example.com&from=app"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": {
+            "ok": false,
+            "error": "challenge_required"
+          }
+        }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" }
+      ],
+      "expectOpenUrls": [],
+      "expectFinalStorage": {
+        "state": "not_asked",
+        "challenge_pending": true,
+        "queue_length": 0
+      }
     }
   ]
 }

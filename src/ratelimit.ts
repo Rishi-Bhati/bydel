@@ -3,7 +3,9 @@ import { requireSecret } from "./env";
 import type { ProjectConfig } from "./config";
 import {
   cleanupRateLimits,
+  clearRateLimitBucket,
   consumeRollingThrottleBuckets,
+  getRateLimitHitCount,
   recordRateLimitHit,
   releaseRollingThrottleBuckets,
   type ConfirmationThrottleCheck,
@@ -133,6 +135,40 @@ export async function checkRateLimit(
 }
 
 /**
+ * Non-incrementing read of a fixed-window rate-limit bucket (used for failure-only throttles
+ * so valid requests do not consume the failure budget).
+ */
+export async function checkRateLimitStatus(
+  env: Env,
+  request: Request,
+  action: string,
+  limit: number,
+  windowSeconds: number,
+  nowMs = Date.now(),
+): Promise<RateLimitResult> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
+  const retryAfter = Math.max(1, windowStart + windowSeconds - nowSec);
+  const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
+  const count = await getRateLimitHitCount(env, bucket);
+  return { allowed: count < limit, retryAfter };
+}
+
+/** Clear a fixed-window rate-limit bucket (e.g. after a successful authenticated request). */
+export async function clearRateLimit(
+  env: Env,
+  request: Request,
+  action: string,
+  windowSeconds: number,
+  nowMs = Date.now(),
+): Promise<void> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
+  const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
+  await clearRateLimitBucket(env, bucket);
+}
+
+/**
  * Boolean wrapper for callers that only need an allow/deny decision (e.g. admin routes).
  */
 export async function allow(
@@ -207,6 +243,60 @@ export interface SubscribeRateLimitOptions {
   globalLimit?: number;
   globalWindowSeconds?: number;
   nowMs?: number;
+  /** Skip the `global:public` check when the caller already enforced it earlier in the request. */
+  skipGlobalIp?: boolean;
+  /** Skip the `${projectId}:subscribe:overall` check when the caller already enforced it before Turnstile verification. */
+  skipProjectOverall?: boolean;
+}
+
+/** Check only the instance-wide per-IP public bucket (`global:public`). */
+export async function checkGlobalPublicRateLimit(
+  env: Env,
+  request: Request,
+  opts: { globalLimit?: number; globalWindowSeconds?: number; nowMs?: number } = {},
+): Promise<RateLimitResult> {
+  const globalLimit = opts.globalLimit ?? DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit;
+  const globalWindowSeconds = opts.globalWindowSeconds ?? DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds;
+  const nowMs = opts.nowMs ?? Date.now();
+  const globalCheck = await checkBucket(
+    env,
+    clientIp(request, env),
+    "global:public",
+    globalLimit,
+    globalWindowSeconds,
+    nowMs,
+  );
+  if (!globalCheck.allowed) return { ...globalCheck, tier: "global_ip" };
+  return { allowed: true, retryAfter: globalCheck.retryAfter };
+}
+
+/** Check only the per-project overall subscribe bucket (`${projectId}:subscribe:overall`). */
+export async function checkSubscribeProjectOverallRateLimit(
+  env: Env,
+  projectId: string,
+  opts: { config?: ProjectConfig; nowMs?: number } = {},
+): Promise<RateLimitResult> {
+  const rlCfg = opts.config?.rate_limits;
+  const windowSeconds = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
+  const projectOverallLimit =
+    rlCfg?.subscribe_per_project ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.perProjectOverall;
+  const nowMs = opts.nowMs ?? Date.now();
+  const overallCheck = await checkBucket(
+    env,
+    "*",
+    `${projectId}:subscribe:overall`,
+    projectOverallLimit,
+    windowSeconds,
+    nowMs,
+  );
+  if (!overallCheck.allowed) {
+    return {
+      allowed: false,
+      retryAfter: overallCheck.retryAfter,
+      tier: "project_overall",
+    };
+  }
+  return { allowed: true, retryAfter: overallCheck.retryAfter };
 }
 
 /**
@@ -234,15 +324,17 @@ export async function checkSubscribeRateLimit(
 
   const ipAction = opts.hasTurnstileToken ? `${projectId}:subscribe:token` : `${projectId}:subscribe`;
 
-  const globalCheck = await checkBucket(
-    env,
-    clientIp(request, env),
-    "global:public",
-    globalLimit,
-    globalWindowSeconds,
-    nowMs,
-  );
-  if (!globalCheck.allowed) return { ...globalCheck, tier: "global_ip" };
+  if (!opts.skipGlobalIp) {
+    const globalCheck = await checkBucket(
+      env,
+      clientIp(request, env),
+      "global:public",
+      globalLimit,
+      globalWindowSeconds,
+      nowMs,
+    );
+    if (!globalCheck.allowed) return { ...globalCheck, tier: "global_ip" };
+  }
 
   const ipProjectCheck = await checkBucket(
     env,
@@ -254,22 +346,24 @@ export async function checkSubscribeRateLimit(
   );
   if (!ipProjectCheck.allowed) return { ...ipProjectCheck, tier: "ip_project" };
 
-  const overallCheck = await checkBucket(
-    env,
-    "*",
-    `${projectId}:subscribe:overall`,
-    projectOverallLimit,
-    windowSeconds,
-    nowMs,
-  );
-  if (!overallCheck.allowed) {
-    return {
-      allowed: false,
-      retryAfter: overallCheck.retryAfter,
-      tier: "project_overall",
-      ipProjectCount: ipProjectCheck.count,
-      ipProjectLimit,
-    };
+  if (!opts.skipProjectOverall) {
+    const overallCheck = await checkBucket(
+      env,
+      "*",
+      `${projectId}:subscribe:overall`,
+      projectOverallLimit,
+      windowSeconds,
+      nowMs,
+    );
+    if (!overallCheck.allowed) {
+      return {
+        allowed: false,
+        retryAfter: overallCheck.retryAfter,
+        tier: "project_overall",
+        ipProjectCount: ipProjectCheck.count,
+        ipProjectLimit,
+      };
+    }
   }
 
   return {

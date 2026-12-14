@@ -288,7 +288,7 @@ describe("22.3 bydel CLI", () => {
     const code = await runCli(["login", baseUrl, "--no-browser", "--json"], {
       stdout: (s) => out.push(s),
       stderr: () => {},
-      env: { ...process.env, BYDEL_CREDENTIALS_PATH: credFile },
+      env: { ...process.env, SSH_CONNECTION: "", SSH_TTY: "", BYDEL_CREDENTIALS_PATH: credFile },
       sleep: async () => {},
     });
     assert.equal(code, 0);
@@ -345,7 +345,7 @@ describe("22.3 bydel CLI", () => {
     const logoutExit = await runCli(["logout", "--json"], {
       stdout: (s) => logoutOut.push(s),
       stderr: () => {},
-      env: { ...process.env, BYDEL_CREDENTIALS_PATH: credFile },
+      env: { ...process.env, SSH_CONNECTION: "", SSH_TTY: "", BYDEL_CREDENTIALS_PATH: credFile },
     });
     assert.equal(logoutExit, 0);
     assert.equal(loadCredentials(credFile), null);

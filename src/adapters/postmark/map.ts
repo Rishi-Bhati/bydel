@@ -1,5 +1,5 @@
 import type { MessageState, OutgoingMessage, SendResult, StatusUpdate } from "../types";
-import { isRetryableStatus } from "../net";
+import { assertSingleRecipientAddress, isRetryableStatus } from "../net";
 
 export interface PostmarkHeader {
   Name: string;
@@ -63,10 +63,11 @@ export function extractSenderDomain(sender: string): string | null {
 
 /** Map a Bydel OutgoingMessage to a Postmark POST /email payload, dropping unsupported fields. */
 export function mapPostmarkEmail(msg: OutgoingMessage, defaultStream: string): PostmarkEmailPayload {
+  const to = assertSingleRecipientAddress(msg.to);
   const stream = msg.route?.trim() || defaultStream.trim() || "outbound";
   const payload: PostmarkEmailPayload = {
     From: msg.from,
-    To: msg.to,
+    To: to,
     Subject: msg.subject,
     MessageStream: stream,
   };

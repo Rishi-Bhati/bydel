@@ -1,5 +1,5 @@
 import type { MessageState, OutgoingMessage, SendResult } from "../types";
-import { isRetryableStatus } from "../net";
+import { assertSingleRecipientAddress, isRetryableStatus } from "../net";
 
 export interface ResendTag {
   name: string;
@@ -42,9 +42,10 @@ export function extractSenderDomain(sender: string): string | null {
 
 /** Map a Bydel OutgoingMessage to a Resend POST /emails payload, dropping unsupported fields. */
 export function mapResendEmail(msg: OutgoingMessage): ResendEmailPayload {
+  const to = assertSingleRecipientAddress(msg.to);
   const payload: ResendEmailPayload = {
     from: msg.from,
-    to: [msg.to],
+    to: [to],
     subject: msg.subject,
   };
   if (msg.html !== undefined) payload.html = msg.html;

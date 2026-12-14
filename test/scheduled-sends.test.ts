@@ -16,7 +16,7 @@ import { sendBatch, validateScheduledAt } from "../src/campaigns";
 import { runCron } from "../src/cron";
 import { getDashboardProblems, getInstance, getMessageByIdempotencyKey, scope, sequenceScope } from "../src/data";
 import { createValidatedCategory, seedProjectCategories, upsertValidatedTemplate } from "../src/email-config";
-import { createProjectApiKey } from "../src/send-api";
+import { createProjectApiKey, hashApiKey } from "../src/send-api";
 import {
   isInsideSendWindow,
   isValidIanaTimeZone,
@@ -489,12 +489,20 @@ describe("9.1 Send windows & scheduled campaigns", () => {
     });
     expect(confirmRes.status).toBe(200);
 
-    // 2. Single opt-in app signup -> welcome email sends immediately outside send_window
+    // 2. Single opt-in authenticated app signup -> welcome email sends immediately outside send_window
+    const rawAppKey = "bydel_sk_test_sched_app_single_opt_in";
+    await ctx.scopeA.createApiKey({
+      id: "k-sched-app",
+      label: "App Welcome Key",
+      keyPrefix: rawAppKey.slice(0, 16),
+      keyHash: await hashApiKey(rawAppKey),
+      categories: [],
+    });
     const appSubRes = await ctx.fetchA(
       "/v1/subscribe",
       jsonPost(
         { email: "welcome-imm@example.com", name: "AppUser", source: "app" },
-        { "cf-connecting-ip": "198.51.100.78" },
+        { "cf-connecting-ip": "198.51.100.78", authorization: `Bearer ${rawAppKey}` },
       ),
     );
     expect(appSubRes.status).toBe(200);

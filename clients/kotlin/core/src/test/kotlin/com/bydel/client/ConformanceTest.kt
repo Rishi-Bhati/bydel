@@ -64,8 +64,14 @@ class ConformanceTest {
         val caseId = testCase.stringOrNull("id") ?: "unnamed"
         val http = HttpUrlConnectionClient()
 
-        // 1. Script the fake server responses for this case.
-        val serverResponses = testCase.arrayOrNull("server") ?: JsonValue.Arr(emptyList())
+        // 1. Resolve logical project origin and rewrite matching fixture URLs to the fake server.
+        val clientObj = testCase.objectOrNull("client") ?: error("$caseId: missing client object")
+        val rawProjectUrl = clientObj.stringOrNull("projectUrl") ?: error("$caseId: missing projectUrl")
+        val rawOrigin = originOf(rawProjectUrl)
+        val rewrittenProjectUrl = rewriteProjectUrl(rawProjectUrl, serverBaseUrl)
+
+        val rawServerResponses = testCase.arrayOrNull("server") ?: JsonValue.Arr(emptyList())
+        val serverResponses = rewriteMatchingOrigin(rawServerResponses, rawOrigin, serverBaseUrl) as JsonValue.Arr
         val scriptRes = http.execute(
             BydelHttpRequest(
                 method = HttpMethod.POST,
@@ -77,9 +83,6 @@ class ConformanceTest {
         assertEquals(200, scriptRes.status, "$caseId: /__control/script failed")
 
         // 2. Construct the client from fixture settings.
-        val clientObj = testCase.objectOrNull("client") ?: error("$caseId: missing client object")
-        val rawProjectUrl = clientObj.stringOrNull("projectUrl") ?: error("$caseId: missing projectUrl")
-        val rewrittenProjectUrl = rewriteProjectUrl(rawProjectUrl, serverBaseUrl)
         val platform = clientObj.stringOrNull("platform") ?: "unknown"
         val version = clientObj.stringOrNull("version")
         val buildChannel = BuildChannel.fromWire(clientObj.stringOrNull("buildChannel"))
@@ -118,7 +121,8 @@ class ConformanceTest {
         )
 
         // 3. Execute steps in order.
-        val steps = testCase.arrayOrNull("steps")?.items?.map { it as JsonValue.Obj } ?: emptyList()
+        val rawSteps = testCase.arrayOrNull("steps") ?: JsonValue.Arr(emptyList())
+        val steps = (rewriteMatchingOrigin(rawSteps, rawOrigin, serverBaseUrl) as JsonValue.Arr).items.map { it as JsonValue.Obj }
         steps.forEachIndexed { index, step ->
             val call = step.stringOrNull("call") ?: error("$caseId: step $index missing call")
             val args = step.objectOrNull("args")
@@ -164,6 +168,15 @@ class ConformanceTest {
             if (step.fields.containsKey("expect")) {
                 val expected = step["expect"]!!
                 assertSubset(actual ?: JsonValue.Null, expected, "$caseId step#$index ($call)")
+                if (
+                    call == "subscribe" &&
+                    expected is JsonValue.Obj &&
+                    expected.stringOrNull("error") == "challenge_required" &&
+                    !expected.fields.containsKey("challengeUrl")
+                ) {
+                    val actUrl = (actual as? JsonValue.Obj)?.get("challengeUrl")
+                    assertEquals(null, actUrl, "$caseId step#$index challengeUrl must be absent")
+                }
             }
         }
 
@@ -205,7 +218,7 @@ class ConformanceTest {
 
         // 5. Verify openUrl calls when specified.
         testCase.arrayOrNull("expectOpenUrls")?.let { expectedOpenUrls ->
-            val expectedList = expectedOpenUrls.items.map { (it as JsonValue.Str).value }
+            val expectedList = expectedOpenUrls.items.map { rewriteOriginStr((it as JsonValue.Str).value, rawOrigin, serverBaseUrl) }
             assertEquals(expectedList, openedUrls, "$caseId: openUrl mismatch")
         }
 
@@ -325,6 +338,31 @@ class ConformanceTest {
             }
             else -> assertEquals(expected, actual, "$label: value mismatch")
         }
+    }
+
+    private fun originOf(projectUrl: String): String {
+        val uri = URI.create(projectUrl)
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        return "${uri.scheme}://${uri.host}$portPart"
+    }
+
+    private fun rewriteOriginStr(value: String, rawOrigin: String, targetOrigin: String): String {
+        if (value == rawOrigin) return targetOrigin
+        if (
+            value.startsWith("$rawOrigin/") ||
+            value.startsWith("$rawOrigin?") ||
+            value.startsWith("$rawOrigin#")
+        ) {
+            return "$targetOrigin${value.substring(rawOrigin.length)}"
+        }
+        return value
+    }
+
+    private fun rewriteMatchingOrigin(value: JsonValue, rawOrigin: String, targetOrigin: String): JsonValue = when (value) {
+        is JsonValue.Str -> JsonValue.Str(rewriteOriginStr(value.value, rawOrigin, targetOrigin))
+        is JsonValue.Arr -> JsonValue.Arr(value.items.map { rewriteMatchingOrigin(it, rawOrigin, targetOrigin) })
+        is JsonValue.Obj -> JsonValue.Obj(value.fields.mapValues { (_, v) -> rewriteMatchingOrigin(v, rawOrigin, targetOrigin) })
+        else -> value
     }
 
     private fun rewriteProjectUrl(projectUrl: String, baseUrl: String): String {
