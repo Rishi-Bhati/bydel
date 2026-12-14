@@ -89,7 +89,7 @@ describe("Admin UI E2E bug & UX fixes", () => {
     expect(mailJs).toContain('confirmButton({\n    label: "Clear outbox", prompt: "Remove every captured message?"');
   });
 
-  it("renders active sessions table with revoke and log-out-everywhere controls on Security screen (UX-8)", async () => {
+  it("renders active sessions table with revoke and log-out-everywhere controls on Instance → Sign-in (UX-8)", async () => {
     const ctx = await createClashContext({ withAdmin: true });
     const res = await ctx.adminFetch("/api/admin/sessions");
     expect(res.status).toBe(200);
@@ -97,12 +97,15 @@ describe("Admin UI E2E bug & UX fixes", () => {
     expect(body.ok).toBe(true);
     expect(Array.isArray(body.sessions)).toBe(true);
 
+    // Sessions are instance-wide, so they moved from the project Security screen to Instance → Sign-in.
+    const signinJs = await readAdminAsset("screens-signin.js");
+    expect(signinJs).toContain('api("/sessions")');
+    expect(signinJs).toContain("Active sessions");
+    expect(signinJs).toContain("Log out everywhere");
+    expect(signinJs).toContain("/sessions/revoke-all");
+    expect(signinJs).toContain('api(`/sessions/${encodeURIComponent(s.jti)}`, { method: "DELETE" })');
     const secJs = await readAdminAsset("screens-security.js");
-    expect(secJs).toContain('api("/sessions")');
-    expect(secJs).toContain("Active sessions");
-    expect(secJs).toContain("Log out everywhere");
-    expect(secJs).toContain("/sessions/revoke-all");
-    expect(secJs).toContain('api(`/sessions/${encodeURIComponent(s.jti)}`, { method: "DELETE" })');
+    expect(secJs).not.toContain('api("/sessions")');
   });
 
   it("hides release-app UI and copy on newsletter projects and shows it when release categories exist (UX-2)", async () => {

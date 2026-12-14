@@ -36,6 +36,7 @@ import * as inst from "./screens-instance.js";
 import * as sec from "./screens-security.js";
 import * as emailDash from "./screens-email.js";
 import * as seq from "./screens-sequences.js";
+import * as signin from "./screens-signin.js";
 
 const appEl = document.getElementById("app");
 
@@ -63,6 +64,7 @@ const INSTANCE_SCREENS = {
   email: { label: "Email", ...emailDash.emailScreen },
   connections: { label: "Connections", ...inst.connectionsScreen },
   tokens: { label: "API tokens", ...inst.apiTokensScreen },
+  signin: { label: "Sign-in", ...signin.signinScreen },
   people: { label: "People", ...inst.peopleScreen },
   history: { label: "History", ...config.instanceHistoryScreen },
   instance: { label: "Instance", ...inst.instanceScreen },
@@ -72,7 +74,7 @@ const NAV_PROJECT = [
   ["Set up", ["integrate", "security", "senders", "categories", "layouts", "pages", "settings"]],
   ["Records", ["email", "outbox", "history"]],
 ];
-const NAV_INSTANCE = ["all", "email", "connections", "tokens", "people", "history", "instance"];
+const NAV_INSTANCE = ["all", "email", "connections", "tokens", "signin", "people", "history", "instance"];
 
 function screenFor(route = state.route) {
   return (route.scope === "instance" ? INSTANCE_SCREENS : PROJECT_SCREENS)[route.section] || PROJECT_SCREENS.overview;

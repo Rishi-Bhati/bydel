@@ -7,6 +7,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Admin: typing a wrong current password in Change password (or a wrong password or code when turning off two-factor) now shows an error on the form instead of signing you out.
+- Admin: active admin sessions moved from each project's Security screen to Instance → Sign-in, since they cover the whole instance; the project Security screen links there.
 - Markdown headings in rendered emails no longer have a double-wrapped `style` attribute, so headings display with their intended styling.
 - Campaign `sent_count` now counts only messages handed off or sent, excluding skipped (unsubscribed, erased, or suppressed) recipients.
 - Plain-text email rendering now preserves underscores inside confirmation and action URLs instead of stripping them as Markdown emphasis, and "Send a new link" on the confirmation page re-sends for pending subscribers or shows a clear notice when throttled.
@@ -66,6 +68,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Admin: built-in email dashboard (overview with deltas and charts, message log with search and CSV, message detail with delivery timeline, connections health, domains, suppressions, problems) for all projects or one, with filters kept in the URL.
 - Admin: sequences section (presets, multi-step editor with delays and conditions, live preview, ordered outbox test run, activate/pause/resume/delete, per-step numbers, enrollments).
 - Admin: API tokens screen (create with one-time copy, revoke, approve CLI logins) and People screen (export or erase one address across all projects).
+- Admin: a new Instance → Sign-in screen. Turn on two-factor sign-in by scanning a QR code (or typing the key), confirm with a code from your app, and save your 8 one-time recovery codes (copy or download as a .txt file); turn it off again with your password and a code. Set the sign-in alert email, choose session timeouts in hours and days, and see every signed-in browser with a short name such as "Chrome on Linux" or "curl 8.23". Sign out one session, every other session, or everywhere, optionally revoking API tokens too.
 - Scheduled campaigns (up to a year ahead; reschedule or cancel before sending starts) and per-project send windows (days, hours and an IANA time zone, DST-safe). Campaign and sequence sends outside the window wait for the next opening; confirmation, welcome and transactional sends never wait.
 - Release posts to draft campaigns: `POST /api/admin/campaign-drafts` lets a `draft`-scoped admin token turn a Markdown or HTML post into a draft campaign, idempotently and without ever sending; `bydel campaigns draft --from-file post.md` uses it.
 - `bydel` command-line tool with `bydel login` (browser or device code), scoped admin API tokens (read, draft, admin, optionally limited to one project) and an Admin API OpenAPI spec.
