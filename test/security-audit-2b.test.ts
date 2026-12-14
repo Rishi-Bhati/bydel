@@ -23,6 +23,7 @@ import { resendAdapter } from "../src/adapters/resend";
 import { postmarkAdapter } from "../src/adapters/postmark";
 import { sendgridAdapter } from "../src/adapters/sendgrid";
 import { mailgunAdapter } from "../src/adapters/mailgun";
+import { EMAIL_PREVIEW_CSP } from "../src/http";
 
 function extractHttpListUnsubscribe(header: string | undefined): string | null {
   if (!header) return null;
@@ -755,5 +756,10 @@ describe("Security audit 2b regressions", () => {
       expect(res.ok).toBe(false);
       expect(redirects).toEqual(["manual"]);
     }
+  });
+
+  it("Finding 15: EMAIL_PREVIEW_CSP includes base-uri 'none' and form-action 'none'", () => {
+    expect(EMAIL_PREVIEW_CSP).toContain("base-uri 'none'");
+    expect(EMAIL_PREVIEW_CSP).toContain("form-action 'none'");
   });
 });

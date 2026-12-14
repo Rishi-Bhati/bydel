@@ -2,7 +2,7 @@
 // Implements prepare/bind/first/all/run/raw/batch/exec with D1 semantics, including
 // transactional `batch()` and migration runner over `migrations/*.sql`.
 
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
@@ -252,13 +252,33 @@ export interface MigrationResult {
  * Creates parent directories automatically for file-backed paths.
  */
 export function openSqliteDatabase(dbPath: string): NodeD1Database {
-  if (dbPath !== ":memory:") {
-    mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  const isFile = dbPath !== ":memory:";
+  const resolvedPath = isFile ? path.resolve(dbPath) : dbPath;
+  if (isFile) {
+    const dir = path.dirname(resolvedPath);
+    const dirExisted = existsSync(dir);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!dirExisted) {
+      try {
+        chmodSync(dir, 0o700);
+      } catch {
+        // Non-POSIX filesystems may not support chmod.
+      }
+    }
   }
   const sqlite = new DatabaseSync(dbPath);
-  if (dbPath !== ":memory:") {
+  if (isFile) {
     sqlite.exec("PRAGMA journal_mode = WAL;");
     sqlite.exec("PRAGMA synchronous = NORMAL;");
+    for (const candidate of [resolvedPath, `${resolvedPath}-wal`, `${resolvedPath}-shm`]) {
+      if (existsSync(candidate)) {
+        try {
+          chmodSync(candidate, 0o600);
+        } catch {
+          // Non-POSIX filesystems may not support chmod.
+        }
+      }
+    }
   }
   sqlite.exec("PRAGMA busy_timeout = 5000;");
   sqlite.exec("PRAGMA foreign_keys = ON;");

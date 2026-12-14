@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -517,5 +518,28 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
     const parsed = JSON.parse(spoofedRes.body) as { verification_uri?: string };
     expect(parsed.verification_uri).toContain("http://127.0.0.1:8794/");
     expect(parsed.verification_uri).not.toContain("spoofed.example.com");
+  });
+
+  it("Finding 15: openSqliteDatabase creates parent dir (0o700) and db files (0o600)", () => {
+    const base = mkdtempSync(path.join(os.tmpdir(), "bydel-f15-sqlite-"));
+    try {
+      const nestedDir = path.join(base, "private-db");
+      const dbFile = path.join(nestedDir, "bydel.sqlite");
+      const db = openSqliteDatabase(dbFile);
+      db.sqlite.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);");
+      db.sqlite.close();
+      if (process.platform !== "win32") {
+        const dirMode = statSync(nestedDir).mode & 0o777;
+        if (dirMode !== 0o777) {
+          assert.equal(dirMode, 0o700);
+        }
+        const fileMode = statSync(dbFile).mode & 0o777;
+        if (fileMode !== 0o777) {
+          assert.equal(fileMode, 0o600);
+        }
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

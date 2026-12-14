@@ -411,4 +411,15 @@ describe("22.3 bydel CLI", () => {
     assert.match(src, /emailPreviewFrame\(/);
     assert.doesNotMatch(src, /srcdoc\s*:/);
   });
+
+  it("Finding 15: CLI help marks --token as discouraged", async () => {
+    const out: string[] = [];
+    const code = await runCli(["--help"], {
+      stdout: (line) => out.push(line),
+      stderr: () => {},
+    });
+    assert.equal(code, 0);
+    const help = out.join("\n");
+    assert.match(help, /--token.*discouraged/i);
+  });
 });

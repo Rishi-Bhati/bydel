@@ -115,7 +115,7 @@ Resources:
 Global options:
   --json           Machine-readable JSON output
   --url <url>      Override BYDEL_URL / saved URL
-  --token <token>  Override BYDEL_TOKEN / saved token
+  --token <token>  Override BYDEL_TOKEN / saved token (discouraged: visible in process lists; prefer BYDEL_TOKEN or bydel login)
   -p, --project    Target project id (default: default)
 `;
 
