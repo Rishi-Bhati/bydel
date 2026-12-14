@@ -483,6 +483,11 @@ export async function getRateLimitHitCount(env: Env, bucket: string): Promise<nu
   return row?.count ?? 0;
 }
 
+/** Take back one hit from a fixed-window bucket (never below zero). */
+export async function releaseRateLimitHit(env: Env, bucket: string): Promise<void> {
+  await env.DB.prepare("UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND count > 0").bind(bucket).run();
+}
+
 export async function clearRateLimitBucket(env: Env, bucket: string): Promise<void> {
   await env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ?").bind(bucket).run();
 }

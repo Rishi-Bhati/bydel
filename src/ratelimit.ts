@@ -7,6 +7,7 @@ import {
   consumeRollingThrottleBuckets,
   getRateLimitHitCount,
   recordRateLimitHit,
+  releaseRateLimitHit,
   releaseRollingThrottleBuckets,
   type ConfirmationThrottleCheck,
   type ConfirmationThrottleToken,
@@ -152,6 +153,23 @@ export async function checkRateLimitStatus(
   const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
   const count = await getRateLimitHitCount(env, bucket);
   return { allowed: count < limit, retryAfter };
+}
+
+/**
+ * Give back the one hit a request made on a fixed-window bucket. Pass the same `nowMs` the
+ * check used so the refund lands in the same window.
+ */
+export async function refundRateLimitHit(
+  env: Env,
+  request: Request,
+  action: string,
+  windowSeconds: number,
+  nowMs: number,
+): Promise<void> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
+  const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
+  await releaseRateLimitHit(env, bucket);
 }
 
 /** Clear a fixed-window rate-limit bucket (e.g. after a successful authenticated request). */

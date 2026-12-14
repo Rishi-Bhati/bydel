@@ -15,7 +15,12 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import { isPrivateAddress, setOutboundFetchHook, setOutboundHostGuard } from "../../src/adapters/net";
+import {
+  isPrivateAddress,
+  type OutboundHostGuard,
+  setOutboundFetchHook,
+  setOutboundHostGuard,
+} from "../../src/adapters/net";
 
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -119,10 +124,8 @@ export async function resolveVettedAddress(
  * Synchronous hostname guard installed for adapter validation (`checkOutboundUrl`,
  * `validateSmtpConfig`) in the Node runtime. DNS results are checked when connecting.
  */
-export function createNodeOutboundHostGuard(
-  policy: OutboundPolicy = {},
-): (hostname: string, opts?: { allowPrivate?: boolean }) => string | null {
-  return (hostname, opts = {}) => {
+export function createNodeOutboundHostGuard(policy: OutboundPolicy = {}): OutboundHostGuard {
+  const guard: OutboundHostGuard = (hostname, opts = {}) => {
     const host = normalizeHost(hostname);
     if (!host) return "Host is empty.";
     if (opts.allowPrivate || isPrivateHostAllowed(host, policy)) return null;
@@ -134,6 +137,13 @@ export function createNodeOutboundHostGuard(
     }
     return null;
   };
+  // Lets config validation accept a host the operator listed in BYDEL_ALLOW_PRIVATE_HOSTS
+  // (round-4 R4-M3); every host not listed keeps the private-address rule.
+  guard.isAllowListed = (hostname) => {
+    const host = normalizeHost(hostname);
+    return host !== "" && isPrivateHostAllowed(host, policy);
+  };
+  return guard;
 }
 
 function toRequestHeaders(res: http.IncomingMessage): Headers {
@@ -149,24 +159,36 @@ function toRequestHeaders(res: http.IncomingMessage): Headers {
   return headers;
 }
 
-async function bodyToBuffer(body: BodyInit | null | undefined): Promise<Buffer | null> {
+interface SerializedBody {
+  bytes: Buffer;
+  /** The content type native fetch would add for this body (multipart boundary, form encoding, Blob type). */
+  contentType: string | null;
+}
+
+/**
+ * Serialize any `BodyInit` exactly the way native `fetch` would (round-4 R4-M1): FormData
+ * becomes multipart with a fresh boundary, URLSearchParams form-encoded, strings UTF-8, and
+ * Blob, ArrayBuffer, typed arrays, DataView and ReadableStream their bytes. The body is read
+ * once, so a 307/308 redirect can replay it.
+ */
+export async function serializeRequestBody(body: BodyInit | null | undefined): Promise<SerializedBody | null> {
   if (body === undefined || body === null) return null;
-  if (typeof body === "string") return Buffer.from(body, "utf8");
-  if (body instanceof Uint8Array) return Buffer.from(body);
-  if (body instanceof ArrayBuffer) return Buffer.from(body);
-  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
-    return Buffer.from(body.toString(), "utf8");
-  }
-  if (typeof Blob !== "undefined" && body instanceof Blob) {
-    return Buffer.from(await body.arrayBuffer());
-  }
-  throw new OutboundBlockedError("Unsupported request body type for the Node outbound fetch.");
+  const carrier = new Request("http://body.invalid/", {
+    method: "POST",
+    body,
+    // Required by undici when the body is a stream; ignored otherwise.
+    duplex: "half",
+  } as RequestInit);
+  return {
+    bytes: Buffer.from(await carrier.arrayBuffer()),
+    contentType: carrier.headers.get("content-type"),
+  };
 }
 
 interface OnceOptions {
   method: string;
   headers: Headers;
-  body: BodyInit | null | undefined;
+  body: Buffer | null;
   signal?: AbortSignal | null;
   policy: OutboundPolicy;
 }
@@ -182,8 +204,9 @@ async function fetchOnce(url: URL, opts: OnceOptions): Promise<Response> {
   const isHttps = url.protocol === "https:";
   const headers = new Headers(opts.headers);
   if (!headers.has("host")) headers.set("host", url.host);
-  const payload = await bodyToBuffer(opts.body);
+  const payload = opts.body;
   if (payload) headers.set("content-length", String(payload.byteLength));
+  else headers.delete("content-length");
 
   const requestOptions: https.RequestOptions = {
     method: opts.method,
@@ -229,8 +252,29 @@ async function fetchOnce(url: URL, opts: OnceOptions): Promise<Response> {
 }
 
 /**
+ * Headers safe to carry to another origin on a followed redirect. Everything else is dropped:
+ * `Authorization`, `Cookie` and `Proxy-Authorization` (round-4 R4-I1), but also provider
+ * credential headers such as `X-Postmark-Server-Token`, and any caller-supplied `Host`.
+ */
+const CROSS_ORIGIN_SAFE_HEADERS = new Set([
+  "accept",
+  "accept-language",
+  "content-language",
+  "content-type",
+  "content-length",
+  "user-agent",
+]);
+
+function stripCrossOriginHeaders(headers: Headers): void {
+  for (const name of [...headers.keys()]) {
+    if (!CROSS_ORIGIN_SAFE_HEADERS.has(name.toLowerCase())) headers.delete(name);
+  }
+}
+
+/**
  * A `fetch` for the Node runtime that resolves and pins every request (including every
- * redirect hop) to a vetted public IP address.
+ * redirect hop) to a vetted public IP address. Each hop is vetted again before connecting,
+ * and credentials never follow a redirect to another origin.
  */
 export function createPinnedFetch(policy: OutboundPolicy = {}): typeof fetch {
   const pinnedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -240,9 +284,22 @@ export function createPinnedFetch(policy: OutboundPolicy = {}): typeof fetch {
     );
     let method = (init?.method ?? request?.method ?? "GET").toUpperCase();
     const headers = new Headers(init?.headers ?? request?.headers);
-    let body = init?.body;
-    if (body === undefined && request && method !== "GET" && method !== "HEAD") {
-      body = await request.arrayBuffer();
+    let body: Buffer | null = null;
+    if (init?.body !== undefined && init.body !== null && (method === "GET" || method === "HEAD")) {
+      throw new TypeError("Request with GET/HEAD method cannot have body.");
+    }
+    if (init?.body !== undefined && init.body !== null) {
+      const serialized = await serializeRequestBody(init.body);
+      if (serialized) {
+        body = serialized.bytes;
+        // Like native fetch: the body's own type applies unless the caller set one.
+        if (serialized.contentType && !headers.has("content-type")) {
+          headers.set("content-type", serialized.contentType);
+        }
+      }
+    } else if (request && request.body !== null && method !== "GET" && method !== "HEAD") {
+      // A Request already carries its content type (including any multipart boundary) in its headers.
+      body = Buffer.from(await request.arrayBuffer());
     }
     const redirectMode = init?.redirect ?? request?.redirect ?? "follow";
     const signal = init?.signal ?? request?.signal ?? undefined;
@@ -260,9 +317,13 @@ export function createPinnedFetch(policy: OutboundPolicy = {}): typeof fetch {
         throw new OutboundBlockedError("Outbound request exceeded the redirect limit.");
       }
       const next = new URL(location, url);
-      if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+      if (next.origin !== url.origin) stripCrossOriginHeaders(headers);
+      if (
+        (response.status === 303 && method !== "GET" && method !== "HEAD") ||
+        ((response.status === 301 || response.status === 302) && method === "POST")
+      ) {
         method = "GET";
-        body = undefined;
+        body = null;
         headers.delete("content-length");
         headers.delete("content-type");
       }

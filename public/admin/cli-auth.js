@@ -1,4 +1,6 @@
 // Client script for /admin/cli-auth (loaded externally to satisfy strict ADMIN_CSP).
+import { describeLoginError, secondFactorPayload } from "./auth-code.js";
+
 function isValidLocalhostRedirectUri(raw) {
   let u;
   try {
@@ -122,17 +124,28 @@ if (signinForm) {
   signinForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     hideStatus();
-    const password = document.getElementById("cli-password")?.value || "";
-    const totpCode = document.getElementById("cli-totp")?.value || "";
-    const payload = { password };
-    if (totpCode) payload.totp_code = totpCode;
-    const { data } = await apiJson("/api/admin/login", { method: "POST", body: payload });
+    const passwordInput = document.getElementById("cli-password");
+    const codeInput = document.getElementById("cli-totp");
+    const password = passwordInput?.value || "";
+    // Same routing as the main sign-in (auth-code.js): six digits are an authenticator code, anything
+    // else is a recovery code. Sending a recovery code as totp_code fails and counts toward lockout.
+    const codeShown = Boolean(totpRow && !totpRow.hidden);
+    const payload = { password, ...(codeShown ? secondFactorPayload(codeInput?.value) : {}) };
+    passwordInput?.removeAttribute("aria-invalid");
+    codeInput?.removeAttribute("aria-invalid");
+    const { status, data } = await apiJson("/api/admin/login", { method: "POST", body: payload });
     if (!data.ok) {
-      if (data.totp_required && totpRow) {
+      const outcome = describeLoginError({ code: data.error || "unknown_error", status, firstPrompt: !codeShown });
+      showStatus(outcome.message);
+      if (outcome.needsCode && totpRow) {
         totpRow.hidden = false;
-        showStatus("Enter your two-factor authentication code to continue.");
+        codeInput?.setAttribute("aria-invalid", outcome.codeInvalid ? "true" : "false");
+        if (outcome.passwordInvalid) passwordInput?.setAttribute("aria-invalid", "true");
+        codeInput?.select?.();
+        codeInput?.focus?.();
       } else {
-        showStatus(`Sign-in failed: ${data.error || "unknown_error"}`);
+        passwordInput?.setAttribute("aria-invalid", "true");
+        passwordInput?.focus?.();
       }
       return;
     }

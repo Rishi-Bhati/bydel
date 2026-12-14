@@ -2,6 +2,7 @@
 // screens-*.js, components in ui.js, charts in charts.js, shared state and the API client in core.js, and
 // every visual decision in the tokens in admin.css (design 20, "Precision").
 
+import { describeLoginError, secondFactorPayload } from "./auth-code.js";
 import {
   api,
   closeDrawer,
@@ -117,8 +118,7 @@ function renderLogin() {
         errEl.textContent = "";
         pwInput.removeAttribute("aria-invalid");
         try {
-          const code = codeInput.value.trim();
-          const second = !state.loginNeedsCode || !code ? {} : /^\d{6}$/.test(code.replace(/\s/g, "")) ? { totp_code: code.replace(/\s/g, "") } : { recovery_code: code };
+          const second = state.loginNeedsCode ? secondFactorPayload(codeInput.value) : {};
           const res = await api("/login", { method: "POST", body: { password: pwInput.value, ...second } });
           state.authed = true;
           state.totpEnabled = Boolean(res.totp_enabled);
@@ -132,29 +132,18 @@ function renderLogin() {
           }
           await bootstrapAfterLogin();
         } catch (err) {
-          if (err.code === "totp_required" || err.code === "invalid_totp" || err.code === "invalid_recovery_code" || err.code === "invalid_credentials") {
-            const first = !state.loginNeedsCode;
+          const first = !state.loginNeedsCode;
+          const outcome = describeLoginError({ code: err.code, status: err.status, firstPrompt: first });
+          errEl.textContent = outcome.message;
+          if (outcome.needsCode) {
             state.loginNeedsCode = true;
             codeField.hidden = false;
-            if (err.code === "totp_required") {
-              errEl.textContent = "Enter the code from your authenticator app.";
-              codeInput.setAttribute("aria-invalid", first ? "false" : "true");
-            } else if (err.code === "invalid_credentials") {
-              errEl.textContent = "Wrong password or code. Codes change every 30 seconds.";
-              codeInput.setAttribute("aria-invalid", "true");
-              pwInput.setAttribute("aria-invalid", "true");
-            } else if (err.code === "invalid_recovery_code") {
-              errEl.textContent = "That recovery code did not work.";
-              codeInput.setAttribute("aria-invalid", "true");
-            } else {
-              errEl.textContent = "That code did not work. Codes change every 30 seconds.";
-              codeInput.setAttribute("aria-invalid", "true");
-            }
+            codeInput.setAttribute("aria-invalid", outcome.codeInvalid ? "true" : "false");
+            if (outcome.passwordInvalid) pwInput.setAttribute("aria-invalid", "true");
             codeInput.select();
             codeInput.focus();
             return;
           }
-          errEl.textContent = err.status === 401 ? "Wrong password." : err.status === 429 ? "Too many attempts. Try again in 15 minutes." : `Sign in failed (${err.code}).`;
           pwInput.setAttribute("aria-invalid", "true");
           pwInput.select();
         } finally {
@@ -217,7 +206,7 @@ function renderPasswordChange() {
           codeInput.focus();
           return;
         }
-        const second = !codeRaw ? {} : /^\d{6}$/.test(codeRaw.replace(/\s/g, "")) ? { totp_code: codeRaw.replace(/\s/g, "") } : { recovery_code: codeRaw };
+        const second = secondFactorPayload(codeRaw);
         submitBtn.disabled = true;
         try {
           const res = await api("/password", {

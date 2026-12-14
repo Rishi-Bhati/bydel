@@ -162,8 +162,9 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
           <input id="cli-password" name="password" type="password" autocomplete="current-password" required />
         </div>
         <div class="field" id="cli-totp-row" hidden>
-          <label class="field-label" for="cli-totp">Two-factor code</label>
-          <input id="cli-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" />
+          <label class="field-label" for="cli-totp">Code from your authenticator app</label>
+          <input id="cli-totp" name="second_factor" type="text" inputmode="text" autocomplete="one-time-code" maxlength="32" spellcheck="false" aria-describedby="cli-totp-hint" />
+          <p class="field-hint" id="cli-totp-hint">Or one of your recovery codes.</p>
         </div>
         <div class="btn-row">
           <button type="submit" class="btn btn-primary">Sign in</button>
