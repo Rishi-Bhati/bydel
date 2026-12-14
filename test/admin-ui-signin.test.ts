@@ -309,4 +309,27 @@ describe("Instance → Sign-in screen", () => {
     expect(src).toContain('ihref("signin")');
     expect(src).toContain("Admin sign-in and sessions are under ");
   });
+
+  it("applies the UI review fixes: kept drafts, locked saves, setup expiry toast, labelled revoke", async () => {
+    const src = await readAdminAsset("screens-signin.js");
+    // Unsaved Alerts and Timeouts edits survive re-renders and clear on save or when the screen resets.
+    expect(src).toContain("const draft = local.alertsDraft || {");
+    expect(src).toContain("td?.idle ??");
+    expect((src.match(/local\.alertsDraft = null;/g) || []).length).toBeGreaterThanOrEqual(2);
+    expect((src.match(/local\.timeoutsDraft = null;/g) || []).length).toBeGreaterThanOrEqual(2);
+    // Both save buttons lock while the request is in flight.
+    expect((src.match(/saveBtn\.disabled = true; saveBtn\.setAttribute\("aria-busy", "true"\);/g) || []).length).toBe(2);
+    expect((src.match(/finally \{ saveBtn\.disabled = false; saveBtn\.removeAttribute\("aria-busy"\); \}/g) || []).length).toBe(2);
+    // An expired two-factor setup tells the user why the form went away.
+    expect(src).toMatch(/totp_setup_required"\) \{\s*toast\(/);
+    // The current session's Revoke has a name, and Show more sits apart from the sign-out buttons with focus kept.
+    expect(src).toContain('ariaLabel: `Revoke this session (${describeUserAgent(s.user_agent)})`');
+    expect(src).toContain('id: "sess-toggle"');
+    expect(src).toContain('if (toggle) content.appendChild(el("div", {}, toggle));');
+    expect(src).toContain("queueMicrotask(() => target.focus())");
+    const ui = await readAdminAsset("ui.js");
+    expect(ui).toContain('"aria-label": ariaLabel || null,');
+    const css = await readAdminAsset("admin.css");
+    expect(css).toMatch(/\.qr-code \{[^}]*border: 1px solid var\(--line-2\);/);
+  });
 });

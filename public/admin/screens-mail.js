@@ -136,7 +136,10 @@ export function renderOverview(canvas) {
     options: [[30, "30d"], [60, "60d"], [90, "90d"]],
     onChange: (d) => { local.overviewDays = d; loadOverview(); },
   });
-  canvas.appendChild(pageHeader("LOG", "Overview", el("p", { class: "page-sub" }, "Reach, prompt funnel and what can still go out today."), seg));
+  const overviewRelease = hasReleaseCategories(local.categories || state.categories);
+  canvas.appendChild(pageHeader("LOG", "Overview", el("p", { class: "page-sub" }, overviewRelease
+    ? "Reach, prompt funnel and what can still go out today."
+    : "Subscribers, recent signups and what can still go out today."), seg));
 
   const d = local.overviewData;
   if (!d) { canvas.appendChild(skeletonRows(4, { figures: true })); return; }
@@ -155,7 +158,7 @@ export function renderOverview(canvas) {
   }
 
   const animate = !local.hasRevealedOverview;
-  const releaseMode = hasReleaseCategories(local.categories || state.categories);
+  const releaseMode = overviewRelease;
   const c = d.cards;
   const series = d.series || [];
   const today = series.length ? series[series.length - 1].n || 0 : 0;
@@ -281,7 +284,7 @@ export function renderSubscribers(canvas) {
 
   canvas.appendChild(row("FILTER", el(
     "div",
-    { class: "filter-grid", role: "search" },
+    { class: releaseMode ? "filter-grid" : "filter-grid is-narrow", role: "search" },
     el("div", { class: "field filter-search" }, el("label", { class: "field-label", for: "sub-search" }, "Search"), searchInput),
     makeSelect("f-status", "Status", f.status, [["", "All"], ["subscribed", "subscribed"], ["pending", "pending"], ["unsubscribed", "unsubscribed"], ["bounced", "bounced"], ["complained", "complained"]], setFilter("status")),
     releaseMode ? makeSelect("f-channel", "Wants", f.channel, [["", "All"], ["stable", "stable"], ["beta", "beta"]], setFilter("channel")) : null,

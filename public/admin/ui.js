@@ -337,13 +337,14 @@ export function switchControl({ id, checked, label, onChange }) {
 }
 
 /** A destructive button that asks once more inline before acting. */
-export function confirmButton({ label, prompt, confirmLabel = "Confirm", cancelLabel = "Cancel", small = false, disabled = false, onConfirm }) {
+export function confirmButton({ label, ariaLabel, prompt, confirmLabel = "Confirm", cancelLabel = "Cancel", small = false, disabled = false, onConfirm }) {
   const slot = el("div", { style: "display:inline-flex" });
   const reset = (focus) => {
     const btn = el("button", {
       type: "button",
       class: `btn btn-danger${small ? " btn-sm" : ""}`,
       disabled,
+      "aria-label": ariaLabel || null,
       onClick: () => {
         const yes = el("button", { type: "button", class: "btn btn-danger btn-sm", onClick: onConfirm }, confirmLabel);
         slot.replaceChildren(el(

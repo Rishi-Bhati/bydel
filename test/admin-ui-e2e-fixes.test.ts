@@ -163,4 +163,11 @@ describe("Admin UI E2E bug & UX fixes", () => {
     const configJs = await readAdminAsset("screens-config.js");
     expect(configJs).toContain('releaseMode ? "release-notes" : "weekly-digest"');
   });
+
+  it("gives the newsletter overview its own subtitle and the narrow subscriber filters", async () => {
+    const src = await readAdminAsset("screens-mail.js");
+    expect(src).toContain('"Subscribers, recent signups and what can still go out today."');
+    expect(src).toContain('"Reach, prompt funnel and what can still go out today."');
+    expect(src).toContain('class: releaseMode ? "filter-grid" : "filter-grid is-narrow", role: "search"');
+  });
 });

@@ -47,6 +47,10 @@ const local = {
   disableOpen: false,
   showAllSessions: false,
   reloadOnReturn: false,
+  // Unsaved form edits survive re-renders (Show more, setup, revoke) until saved or the screen is left.
+  alertsDraft: null,
+  timeoutsDraft: null,
+  focusAfterRender: null,
 };
 
 export function resetSigninScreen() {
@@ -54,6 +58,9 @@ export function resetSigninScreen() {
   local.recoveryCodes = null;
   local.disableOpen = false;
   local.showAllSessions = false;
+  local.alertsDraft = null;
+  local.timeoutsDraft = null;
+  local.focusAfterRender = null;
 }
 
 // --- Formatting ----------------------------------------------------------------
@@ -224,7 +231,10 @@ function setupBlock(setup) {
       errEl.textContent = totpError(err, "Could not turn on two-factor");
       codeInput.setAttribute("aria-invalid", "true");
       codeInput.select();
-      if (err.code === "totp_setup_required") { local.setup = null; clearDirty(); render(); }
+      if (err.code === "totp_setup_required") {
+        toast(totpError(err, "Could not turn on two-factor"), "error");
+        local.setup = null; clearDirty(); render();
+      }
     } finally { btn.disabled = false; }
   } },
     fieldWrap("tf-code", "3. Enter the 6-digit code the app shows", codeInput, "Checks that the app and Bydel agree before two-factor is switched on."),
@@ -322,9 +332,10 @@ function disableForm() {
 }
 
 function alertsRow(sec) {
-  const draft = { email: sec.alert_email || "", on: Boolean(sec.alert_on_signin) };
+  const draft = local.alertsDraft || { email: sec.alert_email || "", on: Boolean(sec.alert_on_signin) };
   const emailInput = el("input", { id: "al-email", type: "email", autocomplete: "email", value: draft.email, placeholder: "you@example.com", "aria-describedby": "al-email-hint" });
-  emailInput.addEventListener("input", () => { draft.email = emailInput.value; markDirty("sign-in alert settings"); });
+  emailInput.addEventListener("input", () => { draft.email = emailInput.value; local.alertsDraft = draft; markDirty("sign-in alert settings"); });
+  const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Save alerts");
   const errEl = el("p", { class: "field-error", role: "alert" });
   const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
@@ -332,24 +343,26 @@ function alertsRow(sec) {
     const email = draft.email.trim();
     if (draft.on && !email) { errEl.textContent = "Add the address the alerts go to."; emailInput.focus(); return; }
     if (email && !emailInput.checkValidity()) { errEl.textContent = "Enter a valid email address."; emailInput.focus(); return; }
+    saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
       await api("/security/admin", { method: "PUT", body: { alert_email: email || null, alert_on_signin: draft.on } });
+      local.alertsDraft = null;
       clearDirty();
       toast("Sign-in alerts saved.", "success");
       await loadSignin(true);
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = err.code === "invalid_alert_email" ? "Enter a valid email address." : errText(err, "Could not save sign-in alerts");
-    }
+    } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Sign-in alerts", sec.alert_on_signin && !sec.alert_email ? tag("no address yet", "wait") : tag(sec.alert_on_signin ? "on" : "off", sec.alert_on_signin ? "ok" : "muted")),
     fieldWrap("al-email", "Alert email", emailInput, "Sent through the instance's default connection. With the Outbox connection, alerts land in the Outbox."),
     el("div", { class: "switch-row" },
       el("div", {}, el("label", { class: "switch-row-title", for: "al-on" }, "Email me on every new sign-in"), el("p", { class: "prose-note" }, "Each alert says when and from which browser. If it was not you, use Log out everywhere below and change the password.")),
-      switchControl({ id: "al-on", checked: draft.on, label: "Email me on every new sign-in", onChange: (v) => { draft.on = v; markDirty("sign-in alert settings"); } }),
+      switchControl({ id: "al-on", checked: draft.on, label: "Email me on every new sign-in", onChange: (v) => { draft.on = v; local.alertsDraft = draft; markDirty("sign-in alert settings"); } }),
     ),
     errEl,
-    el("div", { class: "composer-bar" }, el("button", { type: "submit", class: "btn btn-primary" }, "Save alerts")),
+    el("div", { class: "composer-bar" }, saveBtn),
   );
   return row("ALERT", form, { node: sec.alert_on_signin && sec.alert_email ? "live" : "idle" });
 }
@@ -360,29 +373,36 @@ function durationSelect(id, value, presets, def) {
 }
 
 function timeoutsRow(sec) {
-  const idle = durationSelect("to-idle", Number(sec.session_idle_sec) || DEFAULT_IDLE, IDLE_PRESETS, DEFAULT_IDLE);
-  const absolute = durationSelect("to-absolute", Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE, ABSOLUTE_PRESETS, DEFAULT_ABSOLUTE);
+  const td = local.timeoutsDraft;
+  const idle = durationSelect("to-idle", td?.idle ?? (Number(sec.session_idle_sec) || DEFAULT_IDLE), IDLE_PRESETS, DEFAULT_IDLE);
+  const absolute = durationSelect("to-absolute", td?.absolute ?? (Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE), ABSOLUTE_PRESETS, DEFAULT_ABSOLUTE);
+  const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Save timeouts");
   const note = el("p", { class: "field-hint", role: "status" });
   const check = () => {
     note.textContent = Number(idle.value) >= Number(absolute.value)
       ? `Every session ends after ${humanDuration(Number(absolute.value))} anyway, so the idle limit never applies.`
       : "";
   };
-  for (const s of [idle, absolute]) s.addEventListener("change", () => { check(); markDirty("session timeouts"); });
+  for (const s of [idle, absolute]) s.addEventListener("change", () => {
+    local.timeoutsDraft = { idle: Number(idle.value), absolute: Number(absolute.value) };
+    check(); markDirty("session timeouts");
+  });
   check();
   const errEl = el("p", { class: "field-error", role: "alert" });
   const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
     errEl.textContent = "";
+    saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
       await api("/security/admin", { method: "PUT", body: { session_idle_sec: Number(idle.value), session_absolute_sec: Number(absolute.value) } });
+      local.timeoutsDraft = null;
       clearDirty();
       toast("Session timeouts saved.", "success");
       await loadSignin(true);
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = errText(err, "Could not save session timeouts");
-    }
+    } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Session timeouts", el("span", { class: "section-meta" }, `${humanDuration(Number(sec.session_idle_sec) || DEFAULT_IDLE)} idle · ${humanDuration(Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE)} at most`)),
     el("div", { class: "form-grid-2" },
@@ -391,7 +411,7 @@ function timeoutsRow(sec) {
     ),
     note,
     errEl,
-    el("div", { class: "composer-bar" }, el("button", { type: "submit", class: "btn btn-primary" }, "Save timeouts")),
+    el("div", { class: "composer-bar" }, saveBtn),
   );
   return row("TIME", form);
 }
@@ -469,14 +489,19 @@ function sessionsRow(d) {
     ["Last active", false, (s) => when(s.last_seen)],
     ["Expires", false, (s) => when(s.expires_at)],
     ["", true, (s) => (s.current
-      ? confirmButton({ label: "Revoke", prompt: "Sign this browser out?", confirmLabel: "Sign out", small: true, onConfirm: () => revokeSession(s) })
+      ? confirmButton({ label: "Revoke", ariaLabel: `Revoke this session (${describeUserAgent(s.user_agent)})`, prompt: "Sign this browser out?", confirmLabel: "Sign out", small: true, onConfirm: () => revokeSession(s) })
       : el("button", { type: "button", class: "btn btn-sm", "aria-label": `Revoke ${describeUserAgent(s.user_agent)}, signed in ${fmtDateTime(epochIso(s.created_at))}`, onClick: () => revokeSession(s) }, "Revoke"))],
   ], shown, { caption: "Active admin sessions" }));
 
   const more = all.length - shown.length;
+  // Expanding the table is separate from the bulk sign-out actions; focus stays on the toggle.
+  const toggle = more > 0
+    ? el("button", { type: "button", id: "sess-toggle", class: "btn btn-ghost btn-sm", onClick: () => { local.showAllSessions = true; local.focusAfterRender = "sess-toggle"; render(); } }, `Show ${more} more`)
+    : local.showAllSessions && all.length > SESSIONS_SHOWN
+      ? el("button", { type: "button", id: "sess-toggle", class: "btn btn-ghost btn-sm", onClick: () => { local.showAllSessions = false; local.focusAfterRender = "sess-toggle"; render(); } }, "Show fewer")
+      : null;
+  if (toggle) content.appendChild(el("div", {}, toggle));
   content.appendChild(el("div", { class: "btn-group" },
-    more > 0 ? el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { local.showAllSessions = true; render(); } }, `Show ${more} more`) : null,
-    local.showAllSessions && all.length > SESSIONS_SHOWN ? el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { local.showAllSessions = false; render(); } }, "Show fewer") : null,
     el("button", { type: "button", class: "btn btn-sm", disabled: others === 0, onClick: () => logoutEverywhere(true) }, "Log out everywhere else"),
     el("button", { type: "button", class: "btn btn-danger btn-sm", onClick: () => logoutEverywhere(false) }, "Log out everywhere"),
   ));
@@ -499,5 +524,11 @@ export const signinScreen = {
     canvas.appendChild(alertsRow(d.sec));
     canvas.appendChild(timeoutsRow(d.sec));
     canvas.appendChild(sessionsRow(d));
+    if (local.focusAfterRender) {
+      const target = canvas.querySelector(`#${local.focusAfterRender}`);
+      local.focusAfterRender = null;
+      // The canvas is mounted after render returns, so focus once it is in the document.
+      if (target) queueMicrotask(() => target.focus());
+    }
   },
 };
