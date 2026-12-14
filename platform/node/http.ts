@@ -44,9 +44,41 @@ export interface RunningNodeServer {
   close: () => Promise<void>;
 }
 
-function normalizeRemoteAddress(raw: string | undefined): string {
-  if (!raw) return "0.0.0.0";
-  return raw.startsWith("::ffff:") ? raw.slice(7) : raw;
+function normalizeRemoteAddress(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.startsWith("::ffff:") ? trimmed.slice(7) : trimmed;
+}
+
+/**
+ * Resolve the client IP for an incoming Node HTTP request.
+ * - When `trustProxy` is false, always use the socket remote address and ignore forwarded headers.
+ * - When `trustProxy` is true, use the right-most hop of `X-Forwarded-For` (added by the trusted reverse proxy),
+ *   falling back to `CF-Connecting-IP` (e.g. Cloudflare Tunnel) and then the socket remote address.
+ */
+export function resolveNodeClientIp(
+  remoteAddress: string | undefined,
+  headers: Headers,
+  trustProxy: boolean,
+): string | null {
+  const peerIp = normalizeRemoteAddress(remoteAddress);
+  if (!trustProxy) return peerIp;
+
+  const xff = headers.get("x-forwarded-for");
+  if (xff) {
+    const hops = xff
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    const rightMost = hops[hops.length - 1];
+    if (rightMost) return rightMost;
+  }
+
+  const cfIp = headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+
+  return peerIp;
 }
 
 async function readIncomingBody(req: http.IncomingMessage): Promise<Buffer | undefined> {
@@ -82,12 +114,12 @@ function toWebRequest(
     }
   }
 
-  const peerIp = normalizeRemoteAddress(req.socket.remoteAddress);
-  if (!trustProxy) {
-    headers.delete("cf-connecting-ip");
-    headers.set("x-forwarded-for", peerIp);
-  } else if (!headers.has("x-forwarded-for") && !headers.has("cf-connecting-ip")) {
-    headers.set("x-forwarded-for", peerIp);
+  const resolvedIp = resolveNodeClientIp(req.socket.remoteAddress, headers, trustProxy);
+  headers.delete("cf-connecting-ip");
+  headers.delete("x-forwarded-for");
+  if (resolvedIp) {
+    headers.set("cf-connecting-ip", resolvedIp);
+    headers.set("x-forwarded-for", resolvedIp);
   }
 
   const protoHeader = trustProxy ? headers.get("x-forwarded-proto")?.split(",")[0]?.trim() : undefined;

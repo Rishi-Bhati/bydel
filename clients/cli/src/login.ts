@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import type { AddressInfo } from "node:net";
+import { assertSafeBaseUrl } from "./client.js";
 import { saveCredentials, type AdminScope, type StoredCredentials } from "./credentials.js";
 
 function b64url(buf: Buffer): string {
@@ -15,12 +16,31 @@ export function generatePkce(): { verifier: string; challenge: string; state: st
   return { verifier, challenge, state };
 }
 
-export function defaultOpenBrowser(url: string): void {
-  const platform = process.platform;
-  const cmd = platform === "darwin" ? "open" : platform === "win32" ? "cmd" : "xdg-open";
-  const args = platform === "win32" ? ["/c", "start", "", url] : [url];
+export function browserLaunchCommand(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[] } {
+  let parsed: URL;
   try {
-    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Refusing to open invalid browser URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Refusing to open non-http(s) browser URL: ${parsed.protocol}`);
+  }
+  const safeUrl = parsed.toString();
+  if (platform === "darwin") return { command: "open", args: [safeUrl] };
+  if (platform === "win32") return { command: "rundll32.exe", args: ["url.dll,FileProtocolHandler", safeUrl] };
+  return { command: "xdg-open", args: [safeUrl] };
+}
+
+export function defaultOpenBrowser(url: string): void {
+  const { command, args } = browserLaunchCommand(url);
+  try {
+    const child = execFile(command, args, { windowsHide: true }, () => {
+      // Fallback: URL is always printed to stderr.
+    });
     child.unref();
   } catch {
     // Fallback: URL is always printed to stdout/stderr.
@@ -29,6 +49,7 @@ export function defaultOpenBrowser(url: string): void {
 
 export interface LoginOptions {
   url: string;
+  insecure?: boolean;
   noBrowser?: boolean;
   label?: string;
   scope?: AdminScope;
@@ -42,7 +63,7 @@ export interface LoginOptions {
 }
 
 export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCredentials> {
-  const baseUrl = opts.url.replace(/\/+$/, "");
+  const baseUrl = assertSafeBaseUrl(opts.url, opts.insecure ?? false);
   const fetchImpl = opts.fetch ?? globalThis.fetch;
   const write = opts.write ?? ((s) => process.stderr.write(`${s}\n`));
   const openBrowser = opts.openBrowser ?? defaultOpenBrowser;
@@ -124,6 +145,7 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
   const exchangeRes = await fetchImpl(`${baseUrl}/api/admin/cli-auth/exchange`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    redirect: "manual",
     body: JSON.stringify({
       code,
       code_verifier: verifier,
@@ -131,6 +153,9 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
       redirect_uri: redirectUri,
     }),
   });
+  if (exchangeRes.status >= 300 && exchangeRes.status < 400) {
+    throw new Error(`Token exchange failed: unexpected_redirect (${exchangeRes.status})`);
+  }
   const data = (await exchangeRes.json().catch(() => ({}))) as {
     ok?: boolean;
     error?: string;
@@ -153,7 +178,7 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
 }
 
 export async function loginWithDeviceCode(opts: LoginOptions): Promise<StoredCredentials> {
-  const baseUrl = opts.url.replace(/\/+$/, "");
+  const baseUrl = assertSafeBaseUrl(opts.url, opts.insecure ?? false);
   const fetchImpl = opts.fetch ?? globalThis.fetch;
   const write = opts.write ?? ((s) => process.stderr.write(`${s}\n`));
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -161,12 +186,16 @@ export async function loginWithDeviceCode(opts: LoginOptions): Promise<StoredCre
   const startRes = await fetchImpl(`${baseUrl}/api/admin/cli-auth/device/start`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    redirect: "manual",
     body: JSON.stringify({
       label: opts.label ?? "bydel CLI",
       scope: opts.scope ?? "draft",
       project_id: opts.project ?? null,
     }),
   });
+  if (startRes.status >= 300 && startRes.status < 400) {
+    throw new Error(`Device login start failed: unexpected_redirect (${startRes.status})`);
+  }
   const started = (await startRes.json().catch(() => ({}))) as {
     ok?: boolean;
     error?: string;
@@ -192,8 +221,12 @@ export async function loginWithDeviceCode(opts: LoginOptions): Promise<StoredCre
     const pollRes = await fetchImpl(`${baseUrl}/api/admin/cli-auth/device/poll`, {
       method: "POST",
       headers: { "content-type": "application/json" },
+      redirect: "manual",
       body: JSON.stringify({ device_code: started.device_code }),
     });
+    if (pollRes.status >= 300 && pollRes.status < 400) {
+      throw new Error(`Device login poll failed: unexpected_redirect (${pollRes.status})`);
+    }
     const polled = (await pollRes.json().catch(() => ({}))) as {
       ok?: boolean;
       error?: string;

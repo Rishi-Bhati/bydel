@@ -248,7 +248,6 @@ export function classifyAdminRoute(
   // Projects collection
   if (rest === "/projects") {
     if (m === "GET" || m === "HEAD") return { requiredScope: "read", projectAccess: "any" };
-    if (m === "POST") return { requiredScope: "draft", projectAccess: "instance" };
     return { requiredScope: "admin", projectAccess: "instance" };
   }
 
@@ -372,22 +371,23 @@ export function enforceAdminRoutePolicy(
 }
 
 /**
- * Inspect whether a `PATCH /projects/:id` body attempts to archive the project or disable confirmation.
- * Draft-scoped tokens cannot archive projects or turn off confirmation (design 22.1).
+ * Inspect whether a `PATCH /projects/:id` body attempts to archive the project or modify
+ * security, confirmation, Turnstile, rate-limit, or attack-mode settings.
+ * Draft-scoped tokens cannot archive projects or change project security settings (design 22.1).
  */
 export function projectPatchRequiresAdmin(body: Json): boolean {
   if (body.status === "archived") return true;
   const cfg = body.config;
   if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
-    const conf = (cfg as Json).confirmation;
-    if (conf && typeof conf === "object" && !Array.isArray(conf)) {
-      const c = conf as Json;
-      if (c.default === "off" || c.attack_fallback === false) return true;
-      if (c.by_source && typeof c.by_source === "object" && !Array.isArray(c.by_source)) {
-        for (const v of Object.values(c.by_source as Json)) {
-          if (v === "off") return true;
-        }
-      }
+    const c = cfg as Json;
+    if (
+      c.confirmation !== undefined ||
+      c.turnstile !== undefined ||
+      c.security !== undefined ||
+      c.rate_limits !== undefined ||
+      c.attack_mode !== undefined
+    ) {
+      return true;
     }
   }
   return false;
@@ -402,8 +402,23 @@ export function enforceBodyGuard(
   guard: BodyGuardKind | undefined,
   body: Json | null,
 ): Response | null {
-  if (!guard || scopeSatisfies(principal.scope, "admin")) return null;
-  if (!body) return null;
+  if (!guard || !body) return null;
+
+  // Project-restriction body guards apply to any project-restricted token, including admin-scoped tokens.
+  if (guard === "campaign_draft") {
+    if (principal.projectId !== null) {
+      const project = typeof body.project === "string" ? body.project.trim() : "";
+      if (project && project !== principal.projectId) {
+        return fail("project_forbidden", 403, {
+          allowed_project: principal.projectId,
+          requested_project: project,
+        });
+      }
+    }
+    return null;
+  }
+
+  if (scopeSatisfies(principal.scope, "admin")) return null;
 
   if (guard === "config_import") {
     if (body.dry_run !== true) {
@@ -418,7 +433,7 @@ export function enforceBodyGuard(
       return fail("insufficient_scope", 403, {
         required_scope: "admin",
         token_scope: principal.scope,
-        detail: "archiving a project or disabling confirmation requires admin scope",
+        detail: "archiving a project or changing project security, confirmation, or Turnstile settings requires admin scope",
       });
     }
   } else if (guard === "sequence_create") {
@@ -428,16 +443,6 @@ export function enforceBodyGuard(
         token_scope: principal.scope,
         detail: "creating an active sequence requires admin scope",
       });
-    }
-  } else if (guard === "campaign_draft") {
-    if (principal.projectId !== null) {
-      const project = typeof body.project === "string" ? body.project.trim() : "";
-      if (project && project !== principal.projectId) {
-        return fail("project_forbidden", 403, {
-          allowed_project: principal.projectId,
-          requested_project: project,
-        });
-      }
     }
   }
 

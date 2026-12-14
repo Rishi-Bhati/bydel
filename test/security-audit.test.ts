@@ -512,11 +512,22 @@ describe("Security audit regressions", () => {
     expect(csvCell("@SUM(A1:A2)")).toBe("'@SUM(A1:A2)");
     expect(csvCell("line1\rline2")).toBe('"line1\rline2"');
 
-    // Finding 14: X-Forwarded-For ignored in production when CF-Connecting-IP is absent
+    // Finding 14: X-Forwarded-For ignored in production when CF-Connecting-IP is absent,
+    // and missing IPs fall back to a per-request ID rather than merging into "0.0.0.0"
     const spoofReq = new Request("https://example.com/", {
       headers: { "x-forwarded-for": "1.2.3.4, 5.6.7.8" },
     });
-    expect(clientIp(spoofReq, { ENVIRONMENT: "production" })).toBe("0.0.0.0");
+    const spoofReq2 = new Request("https://example.com/", {
+      headers: { "x-forwarded-for": "1.2.3.4, 5.6.7.8" },
+    });
+    const prodIp1 = clientIp(spoofReq, { ENVIRONMENT: "production" });
+    const prodIp1Again = clientIp(spoofReq, { ENVIRONMENT: "production" });
+    const prodIp2 = clientIp(spoofReq2, { ENVIRONMENT: "production" });
+    expect(prodIp1).toBe(prodIp1Again);
+    expect(prodIp1).not.toBe("1.2.3.4");
+    expect(prodIp1).not.toBe("5.6.7.8");
+    expect(prodIp1).not.toBe("0.0.0.0");
+    expect(prodIp1).not.toBe(prodIp2);
     expect(clientIp(spoofReq, { ENVIRONMENT: "dev" })).toBe("1.2.3.4");
 
     // Finding 16: empty/short secrets fail closed
@@ -591,7 +602,16 @@ describe("Security audit regressions", () => {
     const req2 = new Request("https://example.com/api/admin/login", {
       headers: { "x-forwarded-for": "198.51.100.2" },
     });
-    expect(await requestIpHash(prodEnv, req1)).toBe(await requestIpHash(prodEnv, req2));
+    const cfReq1 = new Request("https://example.com/api/admin/login", {
+      headers: { "cf-connecting-ip": "198.51.100.1" },
+    });
+    // X-Forwarded-For is ignored in production, and distinct requests without an IP never share a bucket
+    const hash1 = await requestIpHash(prodEnv, req1);
+    const hash2 = await requestIpHash(prodEnv, req2);
+    const cfHash1 = await requestIpHash(prodEnv, cfReq1);
+    expect(hash1).not.toBe(cfHash1);
+    expect(hash1).not.toBe(hash2);
+    expect(await requestIpHash(prodEnv, req1)).toBe(hash1);
 
     // Trigger cli-auth/device/start rate limit (15/600s) and verify Retry-After header is present
     let limited: Response | null = null;
@@ -763,5 +783,32 @@ describe("Security audit regressions", () => {
       }),
     });
     expect(cliApprove.status).toBe(403);
+  });
+
+  it("sets Cache-Control: no-store and X-Content-Type-Options: nosniff on all CSV export endpoints", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const { mintAdminToken } = await import("../src/auth");
+    const adminToken = await mintAdminToken(env, {
+      label: "csv-header-check",
+      scope: "read",
+      projectId: null,
+    });
+    const paths = [
+      "/api/admin/email/messages.csv",
+      "/api/admin/subscribers.csv",
+      "/api/admin/suppressions.csv",
+      `/api/admin/projects/${ctx.fixture.projectA}/subscribers.csv`,
+    ];
+    for (const p of paths) {
+      const res = await SELF.fetch(`https://example.com${p}`, {
+        headers: { authorization: `Bearer ${adminToken.token}` },
+      });
+      expect(res.status, p).toBe(200);
+      expect(res.headers.get("content-type"), p).toContain("text/csv");
+      expect(res.headers.get("cache-control"), p).toBe("no-store");
+      expect(res.headers.get("x-content-type-options"), p).toBe("nosniff");
+      expect(res.headers.get("x-frame-options"), p).toBe("DENY");
+      expect(res.headers.get("content-security-policy"), p).toBe("default-src 'none'; frame-ancestors 'none'");
+    }
   });
 });

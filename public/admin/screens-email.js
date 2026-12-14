@@ -31,6 +31,7 @@ import {
   confirmButton,
   dataTable,
   el,
+  emailPreviewFrame,
   emptyState,
   errorRow,
   fieldWrap,
@@ -980,7 +981,7 @@ async function openMessageDrawer(messageId, triggerEl) {
     const previewParts = [];
     if (res.body) {
       if (res.body.html) {
-        previewParts.push(el("iframe", { class: "preview-frame is-short", sandbox: "", title: "Email HTML preview", srcdoc: res.body.html }));
+        previewParts.push(emailPreviewFrame("Email HTML preview", res.body.html, "preview-frame is-short"));
       }
       if (res.body.text) {
         previewParts.push(el("details", { class: "plain-details" }, el("summary", { class: "caption" }, "Plain text"), el("pre", { class: "code" }, res.body.text)));

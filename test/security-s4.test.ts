@@ -89,10 +89,18 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     expect(noCsrf.status).toBe(403);
     expect(await noCsrf.json()).toEqual({ ok: false, error: "missing_admin_header" });
 
-    // Logout revokes the session row in D1
-    const logoutRes = await SELF.fetch("https://example.com/api/admin/logout", {
+    // Cookie-authenticated logout also requires the CSRF header
+    const logoutNoCsrf = await SELF.fetch("https://example.com/api/admin/logout", {
       method: "POST",
       headers: { cookie: sessionCookie },
+    });
+    expect(logoutNoCsrf.status).toBe(403);
+    expect(await logoutNoCsrf.json()).toEqual({ ok: false, error: "missing_admin_header" });
+
+    // Logout with CSRF header revokes the session row in D1
+    const logoutRes = await SELF.fetch("https://example.com/api/admin/logout", {
+      method: "POST",
+      headers: { cookie: sessionCookie, "x-bydel-admin": "1" },
     });
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.get("set-cookie")).toContain("SameSite=Strict");

@@ -6,7 +6,7 @@
  */
 import type { Env } from "../env";
 import { now } from "../env";
-import { csvCell, fail, json, ok, readJson, str } from "../http";
+import { CSV_SECURITY_HEADERS, csvCell, fail, json, ok, readJson, str } from "../http";
 import {
   getConnectionHealth,
   getDashboardBreakdowns,
@@ -129,6 +129,7 @@ async function messagesCsvRoute(env: Env, url: URL, forcedProjectId?: string): P
   return new Response(stream, {
     status: 200,
     headers: {
+      ...CSV_SECURITY_HEADERS,
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": 'attachment; filename="bydel-messages.csv"',
     },

@@ -65,7 +65,7 @@ export function isValidLocalhostRedirectUri(raw: string): boolean {
   }
   if (u.protocol !== "http:") return false;
   if (u.username || u.password) return false;
-  if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return false;
+  if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost" && u.hostname !== "[::1]") return false;
   if (u.pathname !== "/callback") return false;
   if (u.search || u.hash) return false;
   const port = Number.parseInt(u.port, 10);
@@ -92,6 +92,33 @@ function normalizeUserCode(raw: string): string {
 export async function handleCliAuthPage(_request: Request, env: Env, url: URL): Promise<Response> {
   const inst = await getInstance(env);
   const instName = inst?.name || "Bydel";
+  const rawRedirectUri = url.searchParams.get("redirect_uri") ?? "";
+  if (rawRedirectUri && !isValidLocalhostRedirectUri(rawRedirectUri)) {
+    const errDoc = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Invalid CLI callback — ${esc(instName)}</title>
+  <link rel="stylesheet" href="/admin/admin.css" />
+</head>
+<body>
+  <main class="signin" id="main">
+    <section class="signin-card">
+      <div class="signin-head">
+        <h1>Invalid authorization request</h1>
+        <p class="muted">The callback URL must be a local loopback HTTP URL (<code>127.0.0.1</code>, <code>[::1]</code>, or <code>localhost</code>).</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>`;
+    return html(errDoc, 400, {
+      "content-security-policy": ADMIN_CSP,
+      "x-robots-tag": "noindex, nofollow",
+    });
+  }
   const userCode = esc(url.searchParams.get("user_code") ?? "");
   const label = esc(url.searchParams.get("label") ?? "bydel CLI");
   const scope = esc(url.searchParams.get("scope") ?? "draft");

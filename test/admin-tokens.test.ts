@@ -235,7 +235,7 @@ describe("22.1 Scoped Admin API tokens", () => {
       { name: "PATCH /instance", method: "PATCH", path: "/api/admin/instance", body: { name: "Bydel" }, minScope: "admin", allowProjA: false },
       { name: "GET /adapters", method: "GET", path: "/api/admin/adapters", minScope: "read", allowProjA: true },
       { name: "GET /projects", method: "GET", path: "/api/admin/projects", minScope: "read", allowProjA: true },
-      { name: "POST /projects", method: "POST", path: "/api/admin/projects", body: { id: "temp-p", name: "Temp" }, minScope: "draft", allowProjA: false },
+      { name: "POST /projects", method: "POST", path: "/api/admin/projects", body: { id: "temp-p", name: "Temp" }, minScope: "admin", allowProjA: false },
       { name: "GET /projects/overview", method: "GET", path: "/api/admin/projects/overview", minScope: "read", allowProjA: false },
       { name: "GET /connections", method: "GET", path: "/api/admin/connections", minScope: "read", allowProjA: false },
       { name: "POST /connections", method: "POST", path: "/api/admin/connections", body: { id: "c1", adapter: "outbox", label: "O" }, minScope: "admin", allowProjA: false },
@@ -495,5 +495,231 @@ describe("22.1 Scoped Admin API tokens", () => {
       body: {},
     });
     expect(cancelByAdmin.status).toBe(200);
+  });
+
+  it("clash: project-restricted admin token cannot override target project via body.project_id on api-keys, turnstile, or attack-mode", async () => {
+    const tokA = (
+      await createToken(cookie, { label: "Alpha Admin", scope: "admin", project_id: fx.projectA })
+    ).token;
+
+    // Seed identical transactional category IDs on both projects
+    for (const pid of [fx.projectA, fx.projectB]) {
+      const catRes = await SELF.fetch(`https://example.com/api/admin/projects/${pid}/categories`, {
+        method: "POST",
+        headers: { cookie, "x-bydel-admin": "1", "content-type": "application/json" },
+        body: JSON.stringify({ id: "receipts", label: "Receipts", type: "transactional" }),
+      });
+      expect(catRes.status).toBe(201);
+    }
+
+    // Seed a real Send API key on project B so PATCH/revoke target a real key ID
+    const createBKeyRes = await SELF.fetch(`https://example.com/api/admin/api-keys?project=${fx.projectB}`, {
+      method: "POST",
+      headers: { cookie, "x-bydel-admin": "1", "content-type": "application/json" },
+      body: JSON.stringify({ label: "Beta key", categories: ["receipts"] }),
+    });
+    expect(createBKeyRes.status).toBe(201);
+    const betaKeyId = ((await createBKeyRes.json()) as { api_key: { id: string } }).api_key.id;
+
+    // Attempt to reach project B via body.project_id while passing ?project=alpha
+    const attempts: Array<{ name: string; method: string; path: string; body: Record<string, unknown> }> = [
+      {
+        name: "POST /api-keys body.project_id override",
+        method: "POST",
+        path: `/api/admin/api-keys?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, label: "Escalated", categories: ["receipts"] },
+      },
+      {
+        name: "PATCH /api-keys/:id body.project_id override",
+        method: "PATCH",
+        path: `/api/admin/api-keys/${betaKeyId}?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, label: "Hijacked" },
+      },
+      {
+        name: "POST /api-keys/:id/revoke body.project_id override",
+        method: "POST",
+        path: `/api/admin/api-keys/${betaKeyId}/revoke?project=${fx.projectA}`,
+        body: { project_id: fx.projectB },
+      },
+      {
+        name: "PUT /security/turnstile body.project_id override",
+        method: "PUT",
+        path: `/api/admin/security/turnstile?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, mode: "off" },
+      },
+      {
+        name: "PUT /security/attack-mode body.project_id override",
+        method: "PUT",
+        path: `/api/admin/security/attack-mode?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, manual: true },
+      },
+    ];
+
+    for (const tc of attempts) {
+      const res = await bearerFetch(tokA, tc.path, { method: tc.method, body: tc.body });
+      expect(res.status, tc.name).toBe(403);
+      const data = (await res.json()) as { error: string };
+      expect(data.error, tc.name).toBe("project_forbidden");
+    }
+
+    // Verify project A operations with the same token still succeed
+    const createAKey = await bearerFetch(tokA, `/api/admin/api-keys?project=${fx.projectA}`, {
+      method: "POST",
+      body: { project_id: fx.projectA, label: "Alpha key", categories: ["receipts"] },
+    });
+    expect(createAKey.status).toBe(201);
+
+    const attackA = await bearerFetch(tokA, `/api/admin/security/attack-mode?project=${fx.projectA}`, {
+      method: "PUT",
+      body: { project_id: fx.projectA, manual: false },
+    });
+    expect(attackA.status).toBe(200);
+  });
+
+  it("blocks draft tokens from editing active or paused sequences while allowing draft sequence edits", async () => {
+    const draftTok = (await createToken(cookie, { label: "Draft Seq", scope: "draft" })).token;
+    const adminTok = (await createToken(cookie, { label: "Admin Seq", scope: "admin" })).token;
+
+    // Draft token can create a draft sequence
+    const createRes = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/sequences`, {
+      method: "POST",
+      body: {
+        id: "welcome-flow",
+        name: "Welcome Flow",
+        trigger: "confirmed",
+        status: "draft",
+        steps: [
+          {
+            delay_minutes: 0,
+            category_id: fx.sharedCategoryId,
+            subject: "Welcome",
+            body_md: "Hello there",
+          },
+        ],
+      },
+    });
+    expect(createRes.status).toBe(201);
+
+    // Draft token can PATCH while status is draft
+    const patchDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`, {
+      method: "PATCH",
+      body: { name: "Welcome Flow v2" },
+    });
+    expect(patchDraft.status).toBe(200);
+
+    // Draft token cannot activate
+    const activateByDraft = await bearerFetch(
+      draftTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow/activate`,
+      { method: "POST" },
+    );
+    expect(activateByDraft.status).toBe(403);
+    expect(((await activateByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Admin activates sequence
+    const activateByAdmin = await bearerFetch(
+      adminTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow/activate`,
+      { method: "POST" },
+    );
+    expect(activateByAdmin.status).toBe(200);
+
+    // Draft token CANNOT PATCH an active sequence
+    const patchActiveByDraft = await bearerFetch(
+      draftTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`,
+      {
+        method: "PATCH",
+        body: {
+          steps: [
+            {
+              delay_minutes: 0,
+              category_id: fx.sharedCategoryId,
+              subject: "Hijacked",
+              body_md: "Attacker body",
+            },
+          ],
+        },
+      },
+    );
+    expect(patchActiveByDraft.status).toBe(403);
+    expect(((await patchActiveByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Admin pauses sequence -> draft token still CANNOT PATCH a paused sequence
+    const pauseByAdmin = await bearerFetch(
+      adminTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow/pause`,
+      { method: "POST" },
+    );
+    expect(pauseByAdmin.status).toBe(200);
+
+    const patchPausedByDraft = await bearerFetch(
+      draftTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`,
+      { method: "PATCH", body: { name: "Tampered while paused" } },
+    );
+    expect(patchPausedByDraft.status).toBe(403);
+    expect(((await patchPausedByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Admin CAN PATCH a non-draft sequence
+    const patchByAdmin = await bearerFetch(
+      adminTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`,
+      { method: "PATCH", body: { name: "Admin Updated" } },
+    );
+    expect(patchByAdmin.status).toBe(200);
+  });
+
+  it("blocks draft tokens from creating projects or modifying project security, confirmation, or turnstile settings", async () => {
+    const draftTok = (await createToken(cookie, { label: "Draft Proj", scope: "draft" })).token;
+    const adminTok = (await createToken(cookie, { label: "Admin Proj", scope: "admin" })).token;
+
+    // Draft token cannot create a project
+    const createByDraft = await bearerFetch(draftTok, "/api/admin/projects", {
+      method: "POST",
+      body: {
+        id: "draft-created",
+        name: "Should Fail",
+        config: { confirmation: { default: "off" }, turnstile: { mode: "off" } },
+      },
+    });
+    expect(createByDraft.status).toBe(403);
+    expect(((await createByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Draft token cannot modify turnstile, confirmation (including inherit), security, or rate_limits
+    for (const patchBody of [
+      { config: { turnstile: { mode: "off" } } },
+      { config: { confirmation: { default: "inherit" } } },
+      { config: { confirmation: { default: "off", attack_fallback: false } } },
+      { config: { security: { block_disposable_domains: false } } },
+      { config: { rate_limits: { subscribe_per_ip_10m: 999 } } },
+    ]) {
+      const res = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}`, {
+        method: "PATCH",
+        body: patchBody,
+      });
+      expect(res.status, JSON.stringify(patchBody)).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe("insufficient_scope");
+    }
+
+    // Draft token can still edit non-security project fields (e.g. name)
+    const renameByDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}`, {
+      method: "PATCH",
+      body: { name: "Alpha Safe Edit" },
+    });
+    expect(renameByDraft.status).toBe(200);
+
+    // Admin token can create a project and update turnstile/confirmation settings
+    const createByAdmin = await bearerFetch(adminTok, "/api/admin/projects", {
+      method: "POST",
+      body: { id: "admin-created", name: "Admin Project" },
+    });
+    expect(createByAdmin.status).toBe(201);
+
+    const turnstileByAdmin = await bearerFetch(adminTok, `/api/admin/projects/${fx.projectA}`, {
+      method: "PATCH",
+      body: { config: { turnstile: { mode: "suspicious" } } },
+    });
+    expect(turnstileByAdmin.status).toBe(200);
   });
 });

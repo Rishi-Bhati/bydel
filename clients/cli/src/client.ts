@@ -14,13 +14,45 @@ export class BydelApiError extends Error {
   }
 }
 
+export function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h === "[::1]" ||
+    h.endsWith(".localhost")
+  );
+}
+
+export function assertSafeBaseUrl(rawUrl: string, insecure = false): string {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid Bydel URL: ${rawUrl}`);
+  }
+  if (u.protocol === "https:") {
+    return rawUrl.replace(/\/+$/, "");
+  }
+  if (u.protocol === "http:") {
+    if (insecure || isLoopbackHostname(u.hostname)) {
+      return rawUrl.replace(/\/+$/, "");
+    }
+    throw new Error(
+      `Refusing to use plaintext http:// for non-loopback host "${u.hostname}". Use https:// or pass --insecure.`,
+    );
+  }
+  throw new Error(`Unsupported URL scheme "${u.protocol}". Use https:// (or http:// on localhost).`);
+}
+
 export class BydelAdminClient {
   readonly baseUrl: string;
   readonly token: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(opts: { url: string; token: string; fetch?: typeof fetch }) {
-    this.baseUrl = opts.url.replace(/\/+$/, "");
+  constructor(opts: { url: string; token: string; fetch?: typeof fetch; insecure?: boolean }) {
+    this.baseUrl = assertSafeBaseUrl(opts.url, opts.insecure ?? false);
     this.token = opts.token;
     this.fetchImpl = opts.fetch ?? globalThis.fetch;
   }
@@ -46,7 +78,12 @@ export class BydelAdminClient {
       body = JSON.stringify(opts.body);
     }
 
-    const res = await this.fetchImpl(u.toString(), { method, headers, body });
+    const res = await this.fetchImpl(u.toString(), { method, headers, body, redirect: "manual" });
+    if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect") {
+      throw new BydelApiError(res.status || 302, "unexpected_redirect", {
+        location: res.headers.get("location") ?? null,
+      });
+    }
     const text = await res.text();
     let parsed: JsonObject = {};
     if (text) {

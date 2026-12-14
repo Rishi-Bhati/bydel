@@ -38,6 +38,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     "v",
     "allow-admin",
     "read-only",
+    "insecure",
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -116,6 +117,7 @@ Global options:
   --json           Machine-readable JSON output
   --url <url>      Override BYDEL_URL / saved URL
   --token <token>  Override BYDEL_TOKEN / saved token
+  --insecure       Allow plaintext http:// to non-loopback hosts
   -p, --project    Target project id (default: default)
 `;
 
@@ -165,6 +167,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         openBrowser: io.openBrowser,
         write: err,
         sleep: io.sleep,
+        insecure: boolFlag(flags, "insecure"),
       };
       const creds = useDevice ? await loginWithDeviceCode(loginOpts) : await loginWithBrowser(loginOpts);
       print(
@@ -186,7 +189,12 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
           env,
           credentialsPath: credPath,
         });
-        const client = new BydelAdminClient({ url: auth.url, token: auth.token, fetch: io.fetch });
+        const client = new BydelAdminClient({
+          url: auth.url,
+          token: auth.token,
+          fetch: io.fetch,
+          insecure: boolFlag(flags, "insecure"),
+        });
         await client.logout();
         serverRevoked = true;
       } catch {
@@ -207,7 +215,12 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
       env,
       credentialsPath: credPath,
     });
-    const client = new BydelAdminClient({ url: auth.url, token: auth.token, fetch: io.fetch });
+    const client = new BydelAdminClient({
+      url: auth.url,
+      token: auth.token,
+      fetch: io.fetch,
+      insecure: boolFlag(flags, "insecure"),
+    });
 
     // --- whoami ---------------------------------------------------------
     if (cmd === "whoami") {

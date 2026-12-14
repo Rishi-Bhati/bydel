@@ -43,8 +43,8 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { csvCell, fail, int, json, ok, readJson, str } from "../http";
-import { enforceQueuedCampaignScope, type AdminPrincipal } from "../admin-scopes";
+import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
+import { enforceQueuedCampaignScope, scopeSatisfies, type AdminPrincipal } from "../admin-scopes";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
@@ -143,7 +143,7 @@ export async function handleProjectAdmin(
 
   // --- sequences (Q1/Q3) -------------------------------------------------
   if (subPath === "/sequences" || subPath.startsWith("/sequences/")) {
-    const handled = await handleSequencesAdmin(request, env, url, project, subPath);
+    const handled = await handleSequencesAdmin(request, env, url, project, subPath, principal);
     if (handled) return handled;
     return fail("not_found", 404);
   }
@@ -151,7 +151,7 @@ export async function handleProjectAdmin(
   // --- project detail / update / archive ---------------------------------
   if (subPath === "" || subPath === "/") {
     if (method === "GET") return getProjectDetail(env, project, db);
-    if (method === "PATCH") return patchProjectRoute(request, env, project);
+    if (method === "PATCH") return patchProjectRoute(request, env, project, principal);
     if (method === "DELETE") return archiveProjectRoute(env, project);
     return fail("method_not_allowed", 405);
   }
@@ -474,7 +474,12 @@ async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope)
   });
 }
 
-async function patchProjectRoute(request: Request, env: Env, project: ProjectRow): Promise<Response> {
+async function patchProjectRoute(
+  request: Request,
+  env: Env,
+  project: ProjectRow,
+  principal: AdminPrincipal,
+): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const nonConf = checkNonConfigurableOverrides(body);
@@ -518,6 +523,17 @@ async function patchProjectRoute(request: Request, env: Env, project: ProjectRow
       currentCfg.confirmation.attack_fallback,
       validated.value.confirmation.attack_fallback,
     );
+
+    if (
+      (transitions.anyTurnedOff || transitions.attackFallbackTurnedOff) &&
+      !scopeSatisfies(principal.scope, "admin")
+    ) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "changing confirmation or attack fallback requires admin scope",
+      });
+    }
 
     const explicitTurnstileMode =
       body.config &&
@@ -802,11 +818,11 @@ async function projectSubscriberCsv(project: ProjectRow, db: ProjectScope, url: 
   }
   return new Response(`${lines.join("\n")}\n`, {
     headers: {
+      ...CSV_SECURITY_HEADERS,
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="bydel-${project.id}-subscribers-${new Date()
         .toISOString()
         .slice(0, 10)}.csv"`,
-      "cache-control": "no-store",
     },
   });
 }

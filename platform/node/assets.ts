@@ -1,7 +1,7 @@
 // Static asset fetcher implementing Cloudflare Workers' `ASSETS` Fetcher interface
 // over the local `public/` directory with Wrangler-compatible routing and headers.
 
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 const MIME_TYPES: Record<string, string> = {
@@ -66,8 +66,28 @@ function statOrNull(filePath: string) {
   }
 }
 
+function realpathInsideRoot(target: string, realRoot: string, realRootWithSep: string): string | null {
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(target);
+  } catch {
+    return null;
+  }
+  if (realTarget !== realRoot && !realTarget.startsWith(realRootWithSep)) {
+    return null;
+  }
+  return realTarget;
+}
+
 export function createAssetsFetcher(publicDir: string): Fetcher {
   const rootDir = path.resolve(publicDir);
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(rootDir);
+  } catch {
+    realRoot = rootDir;
+  }
+  const realRootWithSep = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
 
   const assetFetch = async (
     input: RequestInfo | URL,
@@ -86,12 +106,20 @@ export function createAssetsFetcher(publicDir: string): Fetcher {
     }
 
     let targetFile = resolved;
-    let st = statOrNull(targetFile);
+    let realTarget = realpathInsideRoot(targetFile, realRoot, realRootWithSep);
+    if (!realTarget) {
+      return new Response("Not Found", { status: 404 });
+    }
+    let st = statOrNull(realTarget);
 
     if (st?.isDirectory()) {
       // Wrangler assets: `/dir` -> 307 `/dir/`, `/dir/` -> `/dir/index.html`.
-      const indexFile = path.join(targetFile, "index.html");
-      const indexStat = statOrNull(indexFile);
+      const indexFile = path.join(realTarget, "index.html");
+      const realIndex = realpathInsideRoot(indexFile, realRoot, realRootWithSep);
+      if (!realIndex) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const indexStat = statOrNull(realIndex);
       if (!indexStat?.isFile()) {
         return new Response("Not Found", { status: 404 });
       }
@@ -103,7 +131,8 @@ export function createAssetsFetcher(publicDir: string): Fetcher {
           headers: { location: redirectUrl.pathname + redirectUrl.search },
         });
       }
-      targetFile = indexFile;
+      targetFile = realIndex;
+      realTarget = realIndex;
       st = indexStat;
     }
 
@@ -113,7 +142,7 @@ export function createAssetsFetcher(publicDir: string): Fetcher {
 
     const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
     const headers = new Headers({
-      "content-type": contentTypeFor(targetFile),
+      "content-type": contentTypeFor(realTarget),
       "content-length": String(st.size),
       "cache-control": cacheControlFor(url.pathname),
       etag,
@@ -128,7 +157,7 @@ export function createAssetsFetcher(publicDir: string): Fetcher {
       return new Response(null, { status: 200, headers });
     }
 
-    const body = readFileSync(targetFile);
+    const body = readFileSync(realTarget);
     return new Response(body, { status: 200, headers });
   };
 

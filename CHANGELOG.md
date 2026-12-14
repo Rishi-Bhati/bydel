@@ -14,6 +14,17 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- Cookie-authenticated `POST /api/admin/logout` now requires the `X-Bydel-Admin: 1` CSRF header, and the email dashboard message drawer now renders HTML previews through the sandboxed `emailPreviewFrame` helper instead of `srcdoc`.
+- Node runtime static asset serving now resolves files with `realpathSync` and refuses any symlink pointing outside the `public/` assets root.
+- All admin CSV export endpoints (`/api/admin/email/messages.csv`, `/api/admin/subscribers.csv`, `/api/admin/suppressions.csv`, and `/api/admin/projects/:id/subscribers.csv`) now send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
+- TypeScript, Rust, and Kotlin client SDKs now only open or return `challenge_url` values using `https://` (or `http://` on loopback), blocking `javascript:`, `file:`, and custom URI schemes.
+- `bydel` CLI now refuses plaintext `http://` URLs for non-loopback hosts unless `--insecure` is passed, and disables automatic redirect following (`redirect: "manual"`) so Bearer tokens are never forwarded to redirect targets.
+- `bydel login` on Windows now opens the browser with `rundll32.exe url.dll,FileProtocolHandler` via `execFile` instead of `cmd /c start`, and validates that the URL is `http://` or `https://`.
+- `draft`-scoped admin tokens can no longer create projects or modify project security, confirmation, Turnstile, or rate-limit settings.
+- `/admin/cli-auth` now validates `redirect_uri` (loopback HTTP only: `127.0.0.1`, `[::1]`, or `localhost`) both on the server and in `cli-auth.js` before approving or denying, preventing open redirects.
+- Node/SQLite runtime now uses the real socket remote address by default (`TRUST_PROXY=false`), trusts only the right-most `X-Forwarded-For` hop (or `CF-Connecting-IP` when `X-Forwarded-For` is absent) when `TRUST_PROXY=true`, and uses a per-request fallback instead of collapsing unknown IPs into a shared rate-limit or lockout bucket.
+- `draft`-scoped admin tokens can no longer edit active or paused sequences; only `admin` tokens can change live sequences.
+- Project-restricted admin tokens can no longer target another project by sending a different `project_id` in the request body on API key, Turnstile, or attack-mode endpoints.
 - Fixes for all 18 findings of the first security audit, among them: double opt-in could be bypassed by a two-step re-subscribe or a spoofed source; SES/SNS and Mailgun webhooks could be spoofed or replayed; SSRF gaps in outgoing URL checks and config import; link injection from subscriber names into emails; cross-project leaks in email dashboard figures and suppressions; CSV formula injection in exports; spoofable `X-Forwarded-For`; short or empty secrets are now refused.
 
 ### Added

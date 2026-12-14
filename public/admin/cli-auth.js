@@ -1,10 +1,38 @@
 // Client script for /admin/cli-auth (loaded externally to satisfy strict ADMIN_CSP).
+function isValidLocalhostRedirectUri(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:") return false;
+  if (u.username || u.password) return false;
+  if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost" && u.hostname !== "[::1]") return false;
+  if (u.pathname !== "/callback") return false;
+  if (u.search || u.hash) return false;
+  const port = Number.parseInt(u.port, 10);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return false;
+  return true;
+}
+
+function isValidLocalhostRedirectTarget(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  return isValidLocalhostRedirectUri(`${u.origin}${u.pathname}`);
+}
+
 const params = new URLSearchParams(window.location.search);
 const redirectUri = params.get("redirect_uri") || "";
 const state = params.get("state") || "";
 const codeChallenge = params.get("code_challenge") || "";
 const codeChallengeMethod = params.get("code_challenge_method") || "S256";
-const isCallbackMode = Boolean(redirectUri && state && codeChallenge);
+const hasInvalidRedirectUri = Boolean(redirectUri && !isValidLocalhostRedirectUri(redirectUri));
+const isCallbackMode = Boolean(!hasInvalidRedirectUri && redirectUri && state && codeChallenge);
 
 const statusEl = document.getElementById("cli-auth-status");
 const subtitleEl = document.getElementById("cli-auth-subtitle");
@@ -74,6 +102,10 @@ async function showApproveForm() {
 }
 
 async function init() {
+  if (hasInvalidRedirectUri) {
+    showStatus("Invalid callback URL: only local loopback HTTP callbacks are allowed.");
+    return;
+  }
   const { data } = await apiJson("/api/admin/session");
   if (data.ok && data.admin) {
     if (data.must_change_password) {
@@ -140,6 +172,10 @@ if (approveForm) {
         showStatus(`Authorization failed: ${data.error || "unknown_error"}`);
         return;
       }
+      if (!isValidLocalhostRedirectTarget(data.redirect_to)) {
+        showStatus("Refused redirect to non-loopback callback URL.");
+        return;
+      }
       showStatus("Authorized! Redirecting back to CLI...");
       window.location.assign(data.redirect_to);
       return;
@@ -169,6 +205,10 @@ if (denyBtn) {
   denyBtn.addEventListener("click", async () => {
     hideStatus();
     if (isCallbackMode) {
+      if (!isValidLocalhostRedirectUri(redirectUri)) {
+        showStatus("Refused redirect to non-loopback callback URL.");
+        return;
+      }
       const target = `${redirectUri}?error=access_denied&state=${encodeURIComponent(state)}`;
       window.location.assign(target);
       return;

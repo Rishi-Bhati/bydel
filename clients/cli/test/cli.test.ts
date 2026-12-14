@@ -355,4 +355,78 @@ describe("22.3 bydel CLI", () => {
     ]);
     assert.equal(lastDraftRequest.html, "## What's new\n\nShip notes.\n");
   });
+
+  it("launches Windows browsers via rundll32 without cmd.exe and rejects non-http(s) URLs", async () => {
+    const { browserLaunchCommand } = await import("../src/login.js");
+    const authUrl = "https://mail.example.com/admin/cli-auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&state=abc&label=a%26calc";
+    const win = browserLaunchCommand(authUrl, "win32");
+    assert.equal(win.command, "rundll32.exe");
+    assert.deepEqual(win.args, ["url.dll,FileProtocolHandler", authUrl]);
+    assert.notEqual(win.command, "cmd");
+
+    const mac = browserLaunchCommand(authUrl, "darwin");
+    assert.equal(mac.command, "open");
+    assert.deepEqual(mac.args, [authUrl]);
+
+    const linux = browserLaunchCommand(authUrl, "linux");
+    assert.equal(linux.command, "xdg-open");
+    assert.deepEqual(linux.args, [authUrl]);
+
+    for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "not a url", "ms-msdt:/id"]) {
+      assert.throws(() => browserLaunchCommand(bad, "win32"), /Refusing to open/);
+    }
+  });
+
+  it("refuses plaintext http:// to non-loopback hosts unless --insecure is passed and never follows redirects", async () => {
+    const { BydelAdminClient, BydelApiError } = await import("../src/client.js");
+
+    // Plaintext http:// to remote host rejected without --insecure
+    assert.throws(
+      () => new BydelAdminClient({ url: "http://mail.example.com", token: issuedToken }),
+      /plaintext http:\/\//,
+    );
+
+    const errLines: string[] = [];
+    const exitRefused = await runCli(
+      ["whoami", "--url", "http://mail.example.com", "--token", issuedToken],
+      {
+        stdout: () => {},
+        stderr: (s) => errLines.push(s),
+        env: { ...process.env, BYDEL_CREDENTIALS_PATH: join(tempDir, "nonexistent.json") },
+      },
+    );
+    assert.equal(exitRefused, 1);
+    assert.match(errLines.join("\n"), /plaintext http:\/\//);
+
+    // Loopback http:// allowed without --insecure
+    const loopbackClient = new BydelAdminClient({ url: "http://localhost:8787", token: issuedToken });
+    assert.equal(loopbackClient.baseUrl, "http://localhost:8787");
+    const ipv6Loopback = new BydelAdminClient({ url: "http://[::1]:8787", token: issuedToken });
+    assert.equal(ipv6Loopback.baseUrl, "http://[::1]:8787");
+
+    // Remote http:// allowed with --insecure, and redirect: "manual" blocks 3xx redirects
+    let seenRedirectMode: string | undefined;
+    const redirectClient = new BydelAdminClient({
+      url: "http://mail.example.com",
+      token: issuedToken,
+      insecure: true,
+      fetch: async (_input, init) => {
+        seenRedirectMode = init?.redirect;
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://evil.example.com/steal" },
+        });
+      },
+    });
+    await assert.rejects(
+      () => redirectClient.whoami(),
+      (err: unknown) => {
+        assert.ok(err instanceof BydelApiError);
+        assert.equal(err.status, 302);
+        assert.equal(err.code, "unexpected_redirect");
+        return true;
+      },
+    );
+    assert.equal(seenRedirectMode, "manual");
+  });
 });
