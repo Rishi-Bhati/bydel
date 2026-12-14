@@ -18,6 +18,8 @@ import { errorToSendResult, type SmtpConfig, SmtpProtocolError, SmtpSession } fr
 import { mapOutgoingMessage, parseAddress } from "./map";
 import {
   createWorkersSmtpTransport,
+  defaultSmtpTransport,
+  setDefaultSmtpTransportFactory,
   SmtpTimeoutError,
   type SmtpTransportFactory,
   type TlsMode,
@@ -25,6 +27,8 @@ import {
 
 export {
   createWorkersSmtpTransport,
+  defaultSmtpTransport,
+  setDefaultSmtpTransportFactory,
   SmtpTimeoutError,
   SmtpTransportError,
   type SmtpConnectOptions,
@@ -295,7 +299,7 @@ export interface CreateSmtpAdapterOptions {
  * Defaults to Cloudflare Workers `cloudflare:sockets` (imported lazily).
  */
 export function createSmtpAdapter(
-  transportFactory: SmtpTransportFactory = createWorkersSmtpTransport,
+  transportFactory: SmtpTransportFactory = defaultSmtpTransport,
   options: CreateSmtpAdapterOptions = {},
 ): Adapter {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;

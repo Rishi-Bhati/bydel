@@ -1,0 +1,431 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { unsentAdapter } from "../../src/adapters/unsent";
+import { SmtpTimeoutError } from "../../src/adapters/smtp/transport";
+import { createAssetsFetcher } from "./assets";
+import { applyMigrations, openSqliteDatabase } from "./d1";
+import { buildNodeEnv } from "./env";
+import { type RunningNodeServer, startNodeServer } from "./http";
+import { createNodeSmtpTransport } from "./smtp-transport";
+
+const MIGRATIONS_DIR = path.resolve("migrations");
+const PUBLIC_DIR = path.resolve("public");
+
+function extractCookies(res: Response): string {
+  const setCookies =
+    typeof res.headers.getSetCookie === "function"
+      ? res.headers.getSetCookie()
+      : res.headers.get("set-cookie")
+        ? [res.headers.get("set-cookie")!]
+        : [];
+  return setCookies.map((c) => c.split(";")[0]!).join("; ");
+}
+
+describe("NodeD1Database", () => {
+  it("supports prepare/bind/first/all/run/raw/exec and boolean coercion", async () => {
+    const db = openSqliteDatabase(":memory:");
+    try {
+      await db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INT);");
+      const ins = await db
+        .prepare("INSERT INTO items (name, active) VALUES (?, ?)")
+        .bind("alpha", true)
+        .run();
+      expect(ins.success).toBe(true);
+      expect(ins.meta.changes).toBe(1);
+      expect(ins.meta.last_row_id).toBe(1);
+
+      await db.prepare("INSERT INTO items (name, active) VALUES (?, ?)").bind("beta", false).run();
+
+      const firstRow = await db.prepare("SELECT id, name, active FROM items WHERE name = ?").bind("alpha").first<{
+        id: number;
+        name: string;
+        active: number;
+      }>();
+      expect(firstRow).toEqual({ id: 1, name: "alpha", active: 1 });
+
+      const firstCol = await db
+        .prepare("SELECT name FROM items WHERE id = ?")
+        .bind(2)
+        .first<string>("name");
+      expect(firstCol).toBe("beta");
+
+      const all = await db.prepare("SELECT name, active FROM items ORDER BY id ASC").all<{
+        name: string;
+        active: number;
+      }>();
+      expect(all.results).toEqual([
+        { name: "alpha", active: 1 },
+        { name: "beta", active: 0 },
+      ]);
+
+      const rawWithCols = await db
+        .prepare("SELECT name, active FROM items ORDER BY id ASC")
+        .raw({ columnNames: true });
+      expect(rawWithCols).toEqual([
+        ["name", "active"],
+        ["alpha", 1],
+        ["beta", 0],
+      ]);
+
+      expect(() => db.prepare("SELECT ?").bind(undefined)).toThrow(TypeError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("executes batch() atomically inside a transaction and rolls back on failure", async () => {
+    const db = openSqliteDatabase(":memory:");
+    try {
+      await db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);");
+      const stmt = db.prepare("INSERT INTO kv (k, v) VALUES (?, ?)");
+
+      const okRes = await db.batch([stmt.bind("a", "1"), stmt.bind("b", "2")]);
+      expect(okRes).toHaveLength(2);
+      expect(okRes[0]!.meta.changes).toBe(1);
+
+      // Second statement violates PRIMARY KEY -> entire batch must roll back.
+      await expect(db.batch([stmt.bind("c", "3"), stmt.bind("a", "dup")])).rejects.toThrow();
+
+      const rows = await db.prepare("SELECT k FROM kv ORDER BY k ASC").all<{ k: string }>();
+      expect(rows.results).toEqual([{ k: "a" }, { k: "b" }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("applies all migrations idempotently", async () => {
+    const db = openSqliteDatabase(":memory:");
+    try {
+      const first = applyMigrations(db, MIGRATIONS_DIR);
+      expect(first.applied.length).toBeGreaterThanOrEqual(12);
+      expect(first.skipped).toHaveLength(0);
+
+      const second = applyMigrations(db, MIGRATIONS_DIR);
+      expect(second.applied).toHaveLength(0);
+      expect(second.skipped).toEqual(first.applied);
+
+      const inst = await db.prepare("SELECT schema_version FROM instance").first<{ schema_version: number }>();
+      expect(inst?.schema_version).toBe(12);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("Node static assets fetcher", () => {
+  const assets = createAssetsFetcher(PUBLIC_DIR);
+
+  it("serves admin HTML, CSS, fonts with ETag/304 and blocks path traversal", async () => {
+    const htmlRes = await assets.fetch(new Request("http://127.0.0.1:8794/admin/"));
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get("content-type")).toContain("text/html");
+    const etag = htmlRes.headers.get("etag");
+    expect(etag).toBeTruthy();
+
+    const notModified = await assets.fetch(
+      new Request("http://127.0.0.1:8794/admin/", { headers: { "if-none-match": etag! } }),
+    );
+    expect(notModified.status).toBe(304);
+
+    const fontRes = await assets.fetch(new Request("http://127.0.0.1:8794/fonts/funnel-display.woff2"));
+    expect(fontRes.status).toBe(200);
+    expect(fontRes.headers.get("cache-control")).toContain("immutable");
+
+    const traversal = await assets.fetch(new Request("http://127.0.0.1:8794/%2e%2e/package.json"));
+    expect(traversal.status).toBe(404);
+
+    const postAsset = await assets.fetch(new Request("http://127.0.0.1:8794/admin/", { method: "POST" }));
+    expect(postAsset.status).toBe(404);
+  });
+});
+
+describe("Node SMTP transport (node:net)", () => {
+  it("connects, reads CRLF lines, writes commands, and enforces timeouts", async () => {
+    const server = net.createServer((socket) => {
+      socket.write("220 smtp.example.com ESMTP ready\r\n");
+      socket.on("data", (chunk) => {
+        const text = chunk.toString("utf8");
+        if (text.startsWith("EHLO")) {
+          socket.write("250-smtp.example.com\r\n250 OK\r\n");
+        } else if (text.startsWith("QUIT")) {
+          socket.write("221 Bye\r\n");
+          socket.end();
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const transport = await createNodeSmtpTransport({
+        host: "127.0.0.1",
+        port,
+        tlsMode: "starttls",
+        timeoutMs: 2000,
+      });
+      try {
+        expect(await transport.readLine()).toBe("220 smtp.example.com ESMTP ready");
+        await transport.write("EHLO bydel.example.com\r\n");
+        expect(await transport.readLine()).toBe("250-smtp.example.com");
+        expect(await transport.readLine()).toBe("250 OK");
+
+        // Trigger read timeout when server is silent.
+        await expect(transport.readLine(50)).rejects.toBeInstanceOf(SmtpTimeoutError);
+
+        await transport.write("QUIT\r\n");
+        expect(await transport.readLine()).toBe("221 Bye");
+      } finally {
+        await transport.close();
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("Trusted UNSENT_URL binding vs admin-entered SSRF checks", () => {
+  it("routes env.UNSENT binding to trusted UNSENT_URL while blocking private admin-entered URLs", async () => {
+    const mockUnsent = http.createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/api/health") {
+        res.end(JSON.stringify({ status: "ok", version: "1.0.0" }));
+      } else if (req.url === "/api/senders") {
+        res.end(JSON.stringify({ senders: [{ email: "news@example.com" }], api_key: { id: "k1" } }));
+      } else if (req.url === "/api/status") {
+        res.end(JSON.stringify({ queued: 0, queued_by_priority: { high: 0, normal: 0, bulk: 0 } }));
+      } else {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: "not_found" }));
+      }
+    });
+
+    await new Promise<void>((resolve) => mockUnsent.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = mockUnsent.address() as AddressInfo;
+
+    const db = openSqliteDatabase(":memory:");
+    try {
+      const env = buildNodeEnv({
+        db,
+        assets: createAssetsFetcher(PUBLIC_DIR),
+        processEnv: {
+          SESSION_SECRET: "test-session-secret-0123456789abcdef",
+          MANAGE_SECRET: "test-manage-secret-0123456789abcdef",
+          UNSENT_URL: `http://127.0.0.1:${port}`,
+        },
+      });
+
+      const binding = (env as unknown as Record<string, { fetch: typeof fetch }>).UNSENT;
+      expect(binding).toBeDefined();
+
+      // 1. Trusted env-configured binding succeeds (mirrors Cloudflare Service Bindings).
+      const viaBinding = await unsentAdapter.testConnection({
+        id: "unsent-1",
+        kind: "unsent",
+        settings: { binding_name: "UNSENT" },
+        secrets: { api_key: "unk_test_key" },
+        binding,
+      });
+      expect(viaBinding.ok).toBe(true);
+
+      // 2. Admin-entered private/internal URL is still blocked by SSRF checks.
+      const problems = unsentAdapter.validate(
+        { base_url: `http://127.0.0.1:${port}` },
+        { api_key: "unk_test_key" },
+      );
+      expect(problems.some((p) => p.field === "base_url")).toBe(true);
+
+      const viaAdminUrl = await unsentAdapter.testConnection({
+        id: "unsent-2",
+        kind: "unsent",
+        settings: { base_url: "https://127.0.0.1:8787" },
+        secrets: { api_key: "unk_test_key" },
+      });
+      expect(viaAdminUrl.ok).toBe(false);
+      expect(viaAdminUrl.code).toBe("invalid_url");
+    } finally {
+      db.close();
+      await new Promise<void>((resolve) => mockUnsent.close(() => resolve()));
+    }
+  });
+});
+
+describe("Full Node runtime HTTP integration (port 8794)", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-test-"));
+  const dbPath = path.join(tmpDir, "bydel.sqlite");
+  let running: RunningNodeServer;
+
+  beforeAll(async () => {
+    running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 8794,
+      dbPath,
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      processEnv: {
+        ENVIRONMENT: "test",
+        SESSION_SECRET: "test-session-secret-0123456789abcdef",
+        MANAGE_SECRET: "test-manage-secret-0123456789abcdef",
+        SECRETS_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        SITE_ORIGIN: "http://127.0.0.1:8794",
+        MAIL_MODE: "outbox",
+        MAIL_FROM: "Bydel <news@example.com>",
+        PUBLIC_SIGNUP: "on",
+      },
+    });
+  });
+
+  afterAll(async () => {
+    if (running) await running.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("serves /health, /admin, /setup, and static assets", async () => {
+    const healthRes = await fetch(`${running.origin}/health`);
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toEqual({
+      ok: true,
+      env: "test",
+      version: "0.0.0",
+      schema_version: 12,
+    });
+
+    const adminRes = await fetch(`${running.origin}/admin`);
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.headers.get("content-security-policy")).toContain("default-src");
+    expect(await adminRes.text()).toContain("Bydel");
+
+    const cssRes = await fetch(`${running.origin}/admin/admin.css`);
+    expect(cssRes.status).toBe(200);
+    expect(cssRes.headers.get("content-type")).toContain("text/css");
+
+    const setupRes = await fetch(`${running.origin}/setup`);
+    expect(setupRes.status).toBe(200);
+  });
+
+  it("handles subscribe -> outbox confirmation email -> confirm -> admin login -> password change -> outbox view -> cron", async () => {
+    // 1. Subscribe via /p/default/v1/subscribe
+    const subRes = await fetch(`${running.origin}/p/default/v1/subscribe`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "node-user@example.com", name: "Node User" }),
+    });
+    expect(subRes.status).toBe(200);
+
+    // 2. Verify confirmation email landed in mail_outbox and extract confirm URL
+    const outboxRow = await running.db
+      .prepare("SELECT to_address, subject, text FROM mail_outbox WHERE to_address = ? ORDER BY created_at DESC LIMIT 1")
+      .bind("node-user@example.com")
+      .first<{ to_address: string; subject: string; text: string }>();
+    expect(outboxRow).toBeTruthy();
+    const confirmMatch = /http:\/\/127\.0\.0\.1:8794\/[^\s)]+/.exec(outboxRow!.text);
+    expect(confirmMatch).toBeTruthy();
+
+    // 3. Confirm subscription (GET renders confirm page, POST completes double opt-in)
+    const confirmUrl = new URL(confirmMatch![0]!);
+    const confirmGetRes = await fetch(confirmUrl.toString());
+    expect(confirmGetRes.status).toBe(200);
+
+    const token = confirmUrl.searchParams.get("t");
+    expect(token).toBeTruthy();
+    const confirmPostRes = await fetch(`${confirmUrl.origin}${confirmUrl.pathname}`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ t: token! }).toString(),
+    });
+    expect(confirmPostRes.status).toBe(200);
+
+    const subRow = await running.db
+      .prepare("SELECT status FROM subscribers WHERE project_id = 'default' AND email = ?")
+      .bind("node-user@example.com")
+      .first<{ status: string }>();
+    expect(subRow?.status).toBe("subscribed");
+
+    // 4. Admin login with default password `bydel`
+    const loginRes = await fetch(`${running.origin}/api/admin/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "bydel" }),
+    });
+    expect(loginRes.status).toBe(200);
+    const loginBody = (await loginRes.json()) as { ok: boolean; must_change_password: boolean };
+    expect(loginBody.ok).toBe(true);
+    expect(loginBody.must_change_password).toBe(true);
+    let cookie = extractCookies(loginRes);
+    expect(cookie).toContain("bydel_admin=");
+
+    // 5. Change default password to unlock admin endpoints
+    const pwRes = await fetch(`${running.origin}/api/admin/password`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie,
+        "x-bydel-admin": "1",
+      },
+      body: JSON.stringify({
+        current_password: "bydel",
+        new_password: "a-strong-test-password-1234",
+      }),
+    });
+    expect(pwRes.status).toBe(200);
+    const nextCookie = extractCookies(pwRes);
+    if (nextCookie) cookie = nextCookie;
+
+    // 6. Inspect outbox through authenticated admin API
+    const outboxApiRes = await fetch(`${running.origin}/api/admin/projects/default/outbox`, {
+      headers: { cookie },
+    });
+    expect(outboxApiRes.status).toBe(200);
+    const outboxApiBody = (await outboxApiRes.json()) as {
+      ok: boolean;
+      rows: Array<{ to_address: string }>;
+    };
+    expect(outboxApiBody.ok).toBe(true);
+    expect(outboxApiBody.rows.some((m) => m.to_address === "node-user@example.com")).toBe(true);
+
+    // 7. Create a campaign, enqueue it, and run the scheduled cron entrypoint
+    const createCampRes = await fetch(`${running.origin}/api/admin/projects/default/campaigns`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie,
+        "x-bydel-admin": "1",
+      },
+      body: JSON.stringify({
+        subject: "Node Runtime Hello",
+        body_md: "Hello from native Node + SQLite!",
+      }),
+    });
+    expect(createCampRes.status).toBe(201);
+    const createdCamp = (await createCampRes.json()) as { ok: boolean; id: string };
+    const campId = createdCamp.id;
+
+    const sendCampRes = await fetch(
+      `${running.origin}/api/admin/projects/default/campaigns/${campId}/queue`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+          "x-bydel-admin": "1",
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(sendCampRes.status).toBe(200);
+
+    await running.triggerCron();
+
+    const campaignMail = await running.db
+      .prepare("SELECT subject FROM mail_outbox WHERE to_address = ? AND subject = ?")
+      .bind("node-user@example.com", "Node Runtime Hello")
+      .first<{ subject: string }>();
+    expect(campaignMail?.subject).toBe("Node Runtime Hello");
+  });
+});

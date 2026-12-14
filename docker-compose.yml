@@ -1,0 +1,72 @@
+# Optional Docker Compose stack running Bydel alongside Unsent on a shared private
+# Docker network, each with its own /data SQLite volume (design 14.6).
+#
+# Quick start:
+#   1. Export required secrets (or place them in a local .env file, which is gitignored):
+#        SESSION_SECRET=$(openssl rand -hex 32)
+#        MANAGE_SECRET=$(openssl rand -hex 32)
+#        SECRETS_KEY=$(openssl rand -hex 32)
+#        SITE_ORIGIN=https://mail.example.com
+#   2. Standalone Bydel (direct adapters: Resend, Postmark, SES, SendGrid, Mailgun, SMTP, outbox):
+#        docker compose up -d bydel
+#   3. Paired Bydel + Unsent stack on a private internal network:
+#        UNSENT_IMAGE=ghcr.io/example/unsent:latest docker compose --profile unsent up -d
+#      In Bydel's admin (/setup or Connections), add an `unsent` connection with
+#      Service binding name = `UNSENT` (backed by UNSENT_URL below; admin-entered URLs
+#      continue to enforce full SSRF checks).
+
+services:
+  bydel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bydel:local
+    restart: unless-stopped
+    ports:
+      - "${BYDEL_PORT:-8787}:8787"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      BYDEL_DB_PATH: "/data/bydel.sqlite"
+      ENVIRONMENT: "${ENVIRONMENT:-production}"
+      SITE_ORIGIN: "${SITE_ORIGIN:-http://127.0.0.1:8787}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      SESSION_SECRET: "${SESSION_SECRET:?Set SESSION_SECRET (openssl rand -hex 32)}"
+      MANAGE_SECRET: "${MANAGE_SECRET:?Set MANAGE_SECRET (openssl rand -hex 32)}"
+      SECRETS_KEY: "${SECRETS_KEY:-}"
+      MAIL_MODE: "${MAIL_MODE:-outbox}"
+      MAIL_FROM: "${MAIL_FROM:-Bydel <news@example.com>}"
+      MAIL_REPLY_TO: "${MAIL_REPLY_TO:-hello@example.com}"
+      MAIL_FOOTER_ADDRESS: "${MAIL_FOOTER_ADDRESS:-Example Ltd, City, Country}"
+      DAILY_SEND_LIMIT: "${DAILY_SEND_LIMIT:-90}"
+      PUBLIC_SIGNUP: "${PUBLIC_SIGNUP:-on}"
+      # Trusted env-configured internal Unsent URL (mirrors Cloudflare Service Bindings).
+      # Only active when set; does not weaken SSRF checks on admin-entered URLs.
+      UNSENT_URL: "${UNSENT_URL:-http://unsent:8787}"
+    volumes:
+      - bydel-data:/data
+    networks:
+      - bydel-internal
+
+  unsent:
+    profiles: ["unsent"]
+    image: "${UNSENT_IMAGE:-unsent:local}"
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      UNSENT_DB_PATH: "/data/unsent.sqlite"
+      API_KEY: "${UNSENT_API_KEY:-}"
+      ADMIN_PASSWORD: "${UNSENT_ADMIN_PASSWORD:-}"
+    volumes:
+      - unsent-data:/data
+    networks:
+      - bydel-internal
+
+volumes:
+  bydel-data:
+  unsent-data:
+
+networks:
+  bydel-internal:
+    driver: bridge
