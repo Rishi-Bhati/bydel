@@ -292,7 +292,11 @@ const cfg = {
   compatibility_date: "2026-12-01",
   workers_dev: domain ? false : true,
   observability: { enabled: true, head_sampling_rate: 1 },
-  assets: { directory: "./public", binding: "ASSETS" },
+  assets: {
+    directory: "./public",
+    binding: "ASSETS",
+    run_worker_first: ["/admin", "/admin/*", "/setup", "/setup/*"],
+  },
   d1_databases: [
     {
       binding: "DB",
