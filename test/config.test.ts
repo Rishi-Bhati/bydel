@@ -128,4 +128,76 @@ describe("project config validator", () => {
     const parsed = parseProjectConfig("{broken json");
     expect(parsed).toEqual(DEFAULT_PROJECT_CONFIG);
   });
+
+  it("validates send_window settings and rejects invalid hours, days, or zones", () => {
+    const ok = validateProjectConfig({
+      send_window: {
+        enabled: true,
+        days: ["mon", "fri", 3],
+        start_hour: 9,
+        end_hour: 18,
+        timezone: "Europe/Berlin",
+      },
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.value.send_window).toEqual({
+        enabled: true,
+        days: [1, 3, 5],
+        start_hour: 9,
+        end_hour: 18,
+        timezone: "Europe/Berlin",
+      });
+    }
+
+    const cleared = validateProjectConfig({ send_window: null });
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) expect(cleared.value.send_window).toBeUndefined();
+
+    const disabledEmptyDays = validateProjectConfig({
+      send_window: {
+        enabled: false,
+        days: [],
+        start_hour: 9,
+        end_hour: 17,
+        timezone: "UTC",
+      },
+    });
+    expect(disabledEmptyDays.ok).toBe(true);
+
+    const badHours = validateProjectConfig({
+      send_window: {
+        enabled: true,
+        days: [1, 2],
+        start_hour: 17,
+        end_hour: 9,
+        timezone: "UTC",
+      },
+    });
+    expect(badHours.ok).toBe(false);
+
+    const emptyDays = validateProjectConfig({
+      send_window: {
+        enabled: true,
+        days: [],
+        start_hour: 9,
+        end_hour: 17,
+        timezone: "UTC",
+      },
+    });
+    expect(emptyDays.ok).toBe(false);
+
+    for (const tz of ["+02:00", "PST", "Mars/Phobos", ""]) {
+      const badTz = validateProjectConfig({
+        send_window: {
+          enabled: true,
+          days: [1],
+          start_hour: 9,
+          end_hour: 17,
+          timezone: tz,
+        },
+      });
+      expect(badTz.ok).toBe(false);
+    }
+  });
 });

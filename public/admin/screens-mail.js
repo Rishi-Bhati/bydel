@@ -7,6 +7,7 @@ import {
   clearActiveRows,
   closeDrawer as closeDrawerBase,
   debounce,
+  errText,
   fmtDateTime,
   fmtNum,
   fmtWhen,
@@ -21,6 +22,20 @@ import {
   render,
   state,
 } from "./core.js";
+
+function formatScheduleInput(iso) {
+  return iso ? String(iso) : "";
+}
+
+function parseScheduleInput(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const normalized = s.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/, "$1T$2");
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(normalized)) {
+    return `${normalized}Z`;
+  }
+  return normalized;
+}
 import {
   confirmButton,
   dataTable,
@@ -412,7 +427,7 @@ export function renderCampaignsList(canvas) {
     ["Status", false, (c) => tag(c.status, c.status)],
     ["Sent / total", true, (c) => (c.status === "draft" || c.status === "cancelled" ? `~${fmtNum(c.estimated)} est.` : `${fmtNum(c.sent_count)} / ${fmtNum(c.total)}${c.failed_count ? ` (${c.failed_count} failed)` : ""}`)],
     ["Created", true, (c) => fmtWhen(c.created_at)],
-    ["Sent", true, (c) => fmtWhen(c.sent_at)],
+    ["Sent", true, (c) => (c.sent_at ? fmtWhen(c.sent_at) : c.scheduled_at ? `sched. ${fmtWhen(c.scheduled_at)}` : fmtWhen(c.sent_at))],
   ], d.rows, { onRowClick: (c) => navigate(href("campaigns", c.id)), caption: "Campaigns" })));
 }
 
@@ -429,8 +444,10 @@ export function renderCampaignComposer(canvas) {
 
   const c = comp.data;
   const locked = c.status !== "draft";
+  const scheduleLocked = c.status !== "draft" && c.status !== "queued" && c.status !== "cancelled";
   const subjInput = el("input", { id: "c-subject", type: "text", value: c.subject, maxlength: 200, disabled: locked, placeholder: "Release notes for 1.2", onInput: () => { c.subject = subjInput.value; comp.dirty = true; markDirty("campaign edits"); } });
   const prevInput = el("input", { id: "c-preview", type: "text", value: c.preview, maxlength: 250, disabled: locked, placeholder: "The line inboxes show after the subject", onInput: () => { c.preview = prevInput.value; comp.dirty = true; markDirty("campaign edits"); } });
+  const schedInput = el("input", { id: "c-scheduled-at", type: "text", class: "mono", value: formatScheduleInput(c.scheduled_at), disabled: scheduleLocked, placeholder: "2026-12-31T15:00Z (blank = send now)", onInput: () => { c.scheduled_at = schedInput.value; comp.dirty = true; markDirty("campaign edits"); } });
   const bodyArea = el("textarea", {
     id: "c-body", class: "mono-area", disabled: locked, placeholder: "## What changed\n\nWrite in Markdown…", "aria-describedby": "c-body-hint",
     onInput: () => { c.body_md = bodyArea.value; comp.dirty = true; markDirty("campaign edits"); },
@@ -452,7 +469,7 @@ export function renderCampaignComposer(canvas) {
     if (!c.subject.trim()) { formErr.textContent = "Add a subject first."; subjInput.setAttribute("aria-invalid", "true"); subjInput.focus(); throw new Error("subject_required"); }
     formErr.textContent = "";
     subjInput.removeAttribute("aria-invalid");
-    const payload = { subject: c.subject, preview: c.preview, body_md: c.body_md, audience: c.audience, platform: c.platform || "", category_id: c.category_id || "updates", layout_id: c.layout_id || null };
+    const payload = { subject: c.subject, preview: c.preview, body_md: c.body_md, audience: c.audience, platform: c.platform || "", category_id: c.category_id || "updates", layout_id: c.layout_id || null, scheduled_at: parseScheduleInput(schedInput.value) };
     if (!c.id) {
       const created = await papi("/campaigns", { method: "POST", body: payload });
       c.id = created.id;
@@ -479,24 +496,72 @@ export function renderCampaignComposer(canvas) {
   const sendingNow = c.status === "queued" || c.status === "sending";
 
   const actions = el("div", { class: "btn-group" },
-    !locked ? el("button", { type: "button", class: "btn btn-primary", onClick: async () => { try { comp.dirty = true; await ensureSaved(); toast("Draft saved.", "success"); } catch (e) { if (e.message !== "subject_required") toast(`Save failed (${e.code}).`, "error"); } } }, "Save draft") : null,
+    !locked ? el("button", { type: "button", class: "btn btn-primary", onClick: async () => { try { comp.dirty = true; await ensureSaved(); toast("Draft saved.", "success"); } catch (e) { if (e.message !== "subject_required") { formErr.textContent = errText(e, "Save failed"); toast(errText(e, "Save failed"), "error"); } } } }, "Save draft") : null,
+    c.id && c.status === "queued" ? el("button", {
+      type: "button", class: "btn btn-primary",
+      onClick: async () => {
+        formErr.textContent = "";
+        try {
+          const scheduled_at = parseScheduleInput(schedInput.value);
+          await papi(`/campaigns/${c.id}`, { method: "PATCH", body: { scheduled_at } });
+          comp.dirty = false;
+          clearDirty();
+          toast(scheduled_at ? "Schedule updated." : "Schedule cleared; will send on next cron.", "success");
+          await loadCampaignDetail(c.id);
+        } catch (e) {
+          formErr.textContent = errText(e, "Schedule update failed");
+          toast(errText(e, "Schedule update failed"), "error");
+        }
+      },
+    }, "Save schedule") : null,
     sendingNow ? el("button", {
       type: "button", class: "btn btn-signal",
       onClick: async () => {
         try {
           const res = await papi(`/campaigns/${c.id}/batch`, { method: "POST", body: {} });
-          const summary = `Attempted ${res.attempted}: ${res.sent} sent, ${res.failed} failed, ${res.skipped} skipped, ${res.remaining} left${res.cappedByDailyLimit ? " (daily cap reached)" : ""}`;
+          const summary = res.deferredBySchedule
+            ? `Not due yet (scheduled for ${fmtDateTime(c.scheduled_at)}).`
+            : res.deferredByWindow
+              ? `Outside send window${res.nextWindowAt ? ` (opens ${fmtDateTime(res.nextWindowAt)})` : ""}.`
+              : `Attempted ${res.attempted}: ${res.sent} sent, ${res.failed} failed, ${res.skipped} skipped, ${res.remaining} left${res.cappedByDailyLimit ? " (daily cap reached)" : ""}`;
           await loadCampaignDetail(c.id);
           if (local.composer) { local.composer.batchResult = summary; render(); }
-          toast(`Batch done: ${res.sent} sent, ${res.remaining} left.`, "success");
+          toast(
+            res.deferredBySchedule
+              ? "Campaign is scheduled for later."
+              : res.deferredByWindow
+                ? "Outside project send window."
+                : `Batch done: ${res.sent} sent, ${res.remaining} left.`,
+            res.deferredBySchedule || res.deferredByWindow ? "info" : "success",
+          );
         } catch (err) { toast(`Batch failed (${err.code}).`, "error"); }
       },
     }, "Send next batch") : null,
     el("button", { type: "button", class: "btn", onClick: async () => { try { const id = await ensureSaved(); comp.preview = await papi(`/campaigns/${id}/preview`, { method: "POST", body: { subject: c.subject, preview: c.preview, body_md: c.body_md } }); render(); document.getElementById("preview-row")?.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { if (e.message !== "subject_required") toast(`Preview failed (${e.code}).`, "error"); } } }, "Preview"),
-    c.status === "draft" || c.status === "cancelled" ? el("button", { type: "button", class: "btn", onClick: async () => { try { const id = await ensureSaved(); const res = await papi(`/campaigns/${id}/queue`, { method: "POST", body: {} }); toast(`Queued for ${fmtNum(res.total)} recipients.`, "success"); await loadCampaignDetail(id); } catch (e) { if (e.message !== "subject_required") toast(`Queue failed (${e.code}).`, "error"); } } }, "Queue") : null,
+    c.status === "draft" || c.status === "cancelled" ? el("button", {
+      type: "button", class: "btn",
+      onClick: async () => {
+        formErr.textContent = "";
+        try {
+          const scheduled_at = parseScheduleInput(schedInput.value);
+          if (c.status === "draft" && c.id) comp.dirty = true;
+          const id = await ensureSaved();
+          const res = await papi(`/campaigns/${id}/queue`, { method: "POST", body: { scheduled_at } });
+          comp.dirty = false;
+          clearDirty();
+          toast(scheduled_at ? `Scheduled for ${fmtNum(res.total)} recipients.` : `Queued for ${fmtNum(res.total)} recipients.`, "success");
+          await loadCampaignDetail(id);
+        } catch (e) {
+          if (e.message !== "subject_required") {
+            formErr.textContent = errText(e, "Queue failed");
+            toast(errText(e, "Queue failed"), "error");
+          }
+        }
+      },
+    }, "Queue") : null,
     c.id && sendingNow ? confirmButton({
       label: "Cancel campaign", prompt: "Stop the rest?", confirmLabel: "Stop sending", cancelLabel: "Keep",
-      onConfirm: async () => { try { const res = await papi(`/campaigns/${c.id}/cancel`, { method: "POST", body: {} }); toast(`Cancelled. ${res.stopped} not sent.`, "success"); await loadCampaignDetail(c.id); } catch (e) { toast(`Cancel failed (${e.code}).`, "error"); } },
+      onConfirm: async () => { try { const res = await papi(`/campaigns/${c.id}/cancel`, { method: "POST", body: {} }); clearDirty(); toast(`Cancelled. ${res.stopped} not sent.`, "success"); await loadCampaignDetail(c.id); } catch (e) { toast(`Cancel failed (${e.code}).`, "error"); } },
     }) : null,
   );
 
@@ -529,6 +594,7 @@ export function renderCampaignComposer(canvas) {
     fieldWrap("c-preview", "Preview text", prevInput),
     el("div", { class: "form-grid-2" }, catSel, laySel),
     chosenCat?.type === "important" ? el("div", { class: "alert", role: "note" }, el("div", {}, el("p", { class: "alert-title" }, "Important mail goes to everyone"), el("p", { class: "prose-note" }, "Important messages ignore topic opt-outs. Use it only for things every subscriber must know, such as a security notice."))) : null,
+    fieldWrap("c-scheduled-at", "Schedule send (UTC ISO-8601, optional)", schedInput, "Leave blank to send when queued. Max 1 year ahead."),
     el("div", { class: "form-grid-2" }, audSel, platSel),
     el("div", { class: "field" },
       el("label", { class: "field-label", for: "c-body" }, "Body (Markdown)"),
@@ -553,6 +619,7 @@ export function renderCampaignComposer(canvas) {
       c.total ? barRows([{ label: "Sent", value: c.sent_count, tone: "ok", note: pct(c.sent_count, c.total) }, { label: "Failed", value: c.failed_count, tone: c.failed_count ? "wait" : "", note: pct(c.failed_count, c.total) }], { max: c.total, animate: false, label: "Progress" }) : null,
       kvList([
         ["Status", tag(c.status, c.status)],
+        c.scheduled_at ? ["Scheduled", fmtDateTime(c.scheduled_at)] : null,
         ["Progress", `${fmtNum(c.sent_count)} / ${fmtNum(c.total)} sent · ${fmtNum(c.failed_count)} failed`],
         bk ? ["Recipients", bk] : null,
         ["Daily cap", capNote],
@@ -665,7 +732,7 @@ async function loadComposerLists() {
 export async function loadCampaignDetail(id) {
   await loadComposerLists();
   if (id === "new") {
-    local.composer = { data: { id: null, subject: "", preview: "", body_md: "", audience: "all", platform: null, status: "draft", category_id: "updates", layout_id: null }, dirty: false, preview: null, breakdown: [], testResult: "", batchResult: "" };
+    local.composer = { data: { id: null, subject: "", preview: "", body_md: "", audience: "all", platform: null, status: "draft", category_id: "updates", layout_id: null, scheduled_at: null }, dirty: false, preview: null, breakdown: [], testResult: "", batchResult: "" };
     render();
     return;
   }

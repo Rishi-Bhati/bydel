@@ -87,7 +87,9 @@ import {
   classifyAdminRoute,
   enforceAdminRoutePolicy,
   enforceBodyGuard,
+  enforceQueuedCampaignScope,
   scopeSatisfies,
+  type AdminPrincipal,
 } from "../admin-scopes";
 import { decryptString } from "../delivery/secrets";
 import { matchRecoveryCode, verifyTotpCode } from "../totp";
@@ -97,7 +99,7 @@ import { handleSetupApi } from "./setup";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
 import { sendMessage, sentToday } from "../mail";
-import { estimate, queueCampaign, sendBatch } from "../campaigns";
+import { estimate, queueCampaign, rescheduleQueuedCampaign, sendBatch, validateScheduledAt } from "../campaigns";
 import { mailConfig } from "../settings";
 import {
   createValidatedConnection,
@@ -291,7 +293,7 @@ export async function handleAdmin(
     const subPath = projectMatch[2] ?? "";
     const targetProject = await getProject(env, targetProjectId);
     if (!targetProject) return fail("unknown_project", 404);
-    return handleProjectAdmin(request, env, url, targetProject, subPath, method);
+    return handleProjectAdmin(request, env, url, targetProject, subPath, method, principal);
   }
 
   // --- suppressions (global, rule 5.10) ---------------------------------
@@ -348,11 +350,11 @@ export async function handleAdmin(
     const id = campaignMatch[1]!;
     const action = campaignMatch[2] ?? "";
     if (action === "" && method === "GET") return getCampaign(env, db, id);
-    if (action === "" && method === "PATCH") return patchCampaign(request, db, id);
+    if (action === "" && method === "PATCH") return patchCampaign(request, db, id, principal);
     if (action === "" && method === "DELETE") return deleteCampaign(db, id);
     if (action === "/preview" && method === "POST") return previewCampaign(request, env, db, id);
     if (action === "/test" && method === "POST") return testCampaign(request, env, db, id);
-    if (action === "/queue" && method === "POST") return queue(env, db.projectId, id);
+    if (action === "/queue" && method === "POST") return queue(request, env, db.projectId, id);
     if (action === "/batch" && method === "POST") return batch(request, env, db.projectId, id);
     if (action === "/cancel" && method === "POST") return cancel(db, id);
   }
@@ -814,6 +816,12 @@ function campaignFields(body: Record<string, unknown>): { sets: string[]; args: 
     sets.push("platform = ?");
     args.push(platform || null);
   }
+  if (body.scheduled_at !== undefined) {
+    const sched = validateScheduledAt(body.scheduled_at);
+    if (!sched.ok) return sched.code;
+    sets.push("scheduled_at = ?");
+    args.push(sched.value);
+  }
   return { sets, args };
 }
 
@@ -829,10 +837,12 @@ async function createCampaign(request: Request, db: ProjectScope): Promise<Respo
   const platform = ["linux", "windows", "android", "website"].includes(str(body.platform, 20))
     ? str(body.platform, 20)
     : null;
+  const sched = validateScheduledAt(body.scheduled_at);
+  if (!sched.ok) return fail(sched.code, 400, { message: sched.message });
 
   const id = uuid();
-  await db.createCampaign({ id, subject, preview, bodyMd, audience, platform, at: now() });
-  return json({ ok: true, id }, 201);
+  await db.createCampaign({ id, subject, preview, bodyMd, audience, platform, scheduledAt: sched.value, at: now() });
+  return json({ ok: true, id, scheduled_at: sched.value }, 201);
 }
 
 async function getCampaign(env: Env, db: ProjectScope, id: string): Promise<Response> {
@@ -846,11 +856,25 @@ async function getCampaign(env: Env, db: ProjectScope, id: string): Promise<Resp
   });
 }
 
-async function patchCampaign(request: Request, db: ProjectScope, id: string): Promise<Response> {
+async function patchCampaign(
+  request: Request,
+  db: ProjectScope,
+  id: string,
+  principal: AdminPrincipal,
+): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const existing = await db.getCampaign(id);
   if (!existing) return fail("not_found", 404);
+
+  if (existing.status === "queued") {
+    const scopeDenied = enforceQueuedCampaignScope(principal);
+    if (scopeDenied) return scopeDenied;
+    const res = await rescheduleQueuedCampaign(db, existing, body);
+    if (!res.ok) return fail(res.code, res.status, res.extra ?? {});
+    return json({ ok: true, campaign: res.campaign });
+  }
+
   if (existing.status !== "draft") return fail("campaign_locked", 409, { status: existing.status });
 
   const parsed = campaignFields(body);
@@ -933,13 +957,24 @@ async function testCampaign(
   });
 }
 
-async function queue(env: Env, projectId: string, id: string): Promise<Response> {
+async function queue(request: Request, env: Env, projectId: string, id: string): Promise<Response> {
+  const body = (await readJson(request)) ?? {};
   try {
-    const { total } = await queueCampaign(env, id, projectId);
-    return ok({ id, total });
+    const hasScheduledAt = Object.prototype.hasOwnProperty.call(body, "scheduled_at");
+    const { total, scheduledAt } = await queueCampaign(env, id, projectId, {
+      scheduledAt: body.scheduled_at,
+      hasScheduledAt,
+    });
+    return ok({ id, total, scheduled_at: scheduledAt });
   } catch (error) {
     const code = error instanceof Error ? error.message : "queue_failed";
-    return fail(code, code === "campaign_not_found" ? 404 : 409);
+    const status =
+      code === "campaign_not_found"
+        ? 404
+        : code === "invalid_scheduled_at" || code === "scheduled_at_in_past" || code === "scheduled_at_too_far"
+          ? 400
+          : 409;
+    return fail(code, status);
   }
 }
 

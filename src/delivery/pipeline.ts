@@ -39,6 +39,7 @@ import { linkToken } from "../tokens";
 import { loadRuntimeConnection } from "./connections";
 import { computeSendQuota } from "./limits";
 import { resolveDeliveryTarget, type ResolvedDeliveryTarget } from "./resolve";
+import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
 
 const ALLOWLISTED_HEADERS = new Set(["list-unsubscribe", "list-unsubscribe-post", "list-id"]);
 const DEFAULT_STALE_SENDING_MS = 5 * 60_000;
@@ -56,6 +57,8 @@ export interface PipelineOptions {
   onOutboxPersist?: OutboxPersistHook;
   /** Test hook: simulate a crash after adapter.send() succeeds and before DB post-send write. */
   simulateCrashAfterSend?: boolean;
+  /** Deterministic clock override for schedule and send-window checks. */
+  nowMs?: number;
 }
 
 export function buildIdempotencyKey(
@@ -517,6 +520,9 @@ export interface CampaignBatchOutcome {
   status: CampaignRow["status"];
   cappedByDailyLimit: boolean;
   deferredByQueueDepth?: boolean;
+  deferredByWindow?: boolean;
+  deferredBySchedule?: boolean;
+  nextWindowAt?: string;
   refusedCode?: string;
 }
 
@@ -577,6 +583,48 @@ export async function sendCampaignBatch(
   if (target.categoryType === "important") {
     const complaintStatus = await getImportantComplaintStatus(env, projectId, campaign.category_id);
     if (complaintStatus.paused) return makeRefused("important_complaint_paused");
+  }
+
+  const effectiveNowMs = opts.nowMs ?? Date.now();
+  const initialRemaining = Math.max(0, campaign.total - campaign.sent_count - campaign.failed_count);
+
+  // Scheduled campaign: do not start before scheduled_at.
+  if (campaign.status === "queued" && campaign.scheduled_at) {
+    const schedMs = Date.parse(campaign.scheduled_at);
+    if (Number.isFinite(schedMs) && schedMs > effectiveNowMs) {
+      return {
+        campaignId,
+        projectId,
+        connectionId: target.connectionRow.id,
+        attempted: 0,
+        sent: 0,
+        failed: 0,
+        skipped: 0,
+        remaining: initialRemaining,
+        status: campaign.status,
+        cappedByDailyLimit: false,
+        deferredBySchedule: true,
+      };
+    }
+  }
+
+  // Project send window: defer campaign batches outside local delivery hours.
+  const sendWindow = target.projectConfig.send_window;
+  if (sendWindow?.enabled && !isInsideSendWindow(effectiveNowMs, sendWindow)) {
+    return {
+      campaignId,
+      projectId,
+      connectionId: target.connectionRow.id,
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: initialRemaining,
+      status: campaign.status,
+      cappedByDailyLimit: false,
+      deferredByWindow: true,
+      nextWindowAt: nextWindowOpenIso(effectiveNowMs, sendWindow),
+    };
   }
 
   const runtimeConn = await loadRuntimeConnection(env, target.connectionRow, { fetch: opts.fetch });

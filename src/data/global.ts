@@ -426,14 +426,17 @@ export async function allProjectsOverviewStats(env: Env): Promise<Map<string, Pr
 export async function listPendingCampaignsAcrossProjects(
   env: Env,
   limit = 3,
+  nowIso = now(),
 ): Promise<{ project_id: string; id: string }[]> {
   const { results } = await env.DB.prepare(
     `SELECT c.project_id, c.id FROM campaigns c
      JOIN projects p ON p.id = c.project_id
-     WHERE p.status = 'active' AND c.status IN ('queued', 'sending')
+     WHERE p.status = 'active'
+       AND c.status IN ('queued', 'sending')
+       AND (c.scheduled_at IS NULL OR c.scheduled_at <= ?)
      ORDER BY c.queued_at ASC LIMIT ?`,
   )
-    .bind(limit)
+    .bind(nowIso, limit)
     .all<{ project_id: string; id: string }>();
   return (results ?? []) as { project_id: string; id: string }[];
 }

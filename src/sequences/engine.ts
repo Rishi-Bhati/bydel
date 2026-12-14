@@ -5,7 +5,8 @@
  */
 import type { Env } from "../env";
 import { now, siteOrigin, uuid } from "../env";
-import { parseProjectConfig } from "../config";
+import { parseProjectConfig, type ProjectConfig } from "../config";
+import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
 import {
   getInstance,
   getProject,
@@ -794,6 +795,7 @@ export interface SequencesCronResult {
   exited: number;
   finished: number;
   deferredByPacing: number;
+  deferredByWindow: number;
   deferredByLimit: number;
   errors: number;
 }
@@ -835,7 +837,6 @@ export async function runSequencesCron(
   const fetchLimit = Math.min(limit * 4, MAX_CRON_ENROLLMENTS_CEILING);
 
   const dueRows = await listDueSequenceEnrollments(env, nowIso, fetchLimit);
-  const ordered = orderDueRoundRobin(dueRows).slice(0, limit);
 
   const result: SequencesCronResult = {
     processed: 0,
@@ -845,25 +846,54 @@ export async function runSequencesCron(
     exited: 0,
     finished: 0,
     deferredByPacing: 0,
+    deferredByWindow: 0,
     deferredByLimit: 0,
     errors: 0,
   };
-  if (!ordered.length) return result;
+  if (!dueRows.length) return result;
 
   const instance = await getInstance(env);
   const instanceId = instance?.id ?? "local";
   const usedPerConnection = opts.usedPerConnection ?? new Map<string, number>();
-  const projectCapCache = new Map<string, number>();
+  const projectConfigCache = new Map<string, ProjectConfig | null>();
 
-  const getDailyCapForProject = async (projectId: string): Promise<number> => {
-    const cached = projectCapCache.get(projectId);
+  const getConfigForProject = async (projectId: string): Promise<ProjectConfig | null> => {
+    const cached = projectConfigCache.get(projectId);
     if (cached !== undefined) return cached;
     const proj = await getProject(env, projectId);
     const cfg = proj ? parseProjectConfig(proj.config) : null;
-    const cap = cfg?.sequences?.daily_cap_per_subscriber ?? DEFAULT_DAILY_CAP_PER_SUBSCRIBER;
-    projectCapCache.set(projectId, cap);
-    return cap;
+    projectConfigCache.set(projectId, cfg);
+    return cfg;
   };
+
+  // Defer closed-window enrollments first so open-window projects are not starved within bounded batches.
+  const openRows: DueSequenceEnrollmentRow[] = [];
+  for (const row of dueRows) {
+    const projCfg = await getConfigForProject(row.project_id);
+    const sendWindow = projCfg?.send_window;
+    if (sendWindow?.enabled && !isInsideSendWindow(nowMs, sendWindow)) {
+      result.processed += 1;
+      const seqDb = sequenceScope(env, row.project_id);
+      if (row.is_suppressed === 1) {
+        await seqDb.exitEnrollment(row.sequence_id, row.subscriber_id, "suppressed", nowIso);
+        result.exited += 1;
+      } else if (row.subscriber_status !== "subscribed") {
+        await seqDb.exitEnrollment(row.sequence_id, row.subscriber_id, "unsubscribed", nowIso);
+        result.exited += 1;
+      } else {
+        await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
+          currentStep: row.current_step,
+          nextDueAt: nextWindowOpenIso(nowMs, sendWindow),
+        });
+        result.deferredByWindow += 1;
+      }
+      continue;
+    }
+    openRows.push(row);
+  }
+
+  const ordered = orderDueRoundRobin(openRows).slice(0, limit);
+  if (!ordered.length) return result;
 
   for (const row of ordered) {
     result.processed += 1;
@@ -975,8 +1005,20 @@ export async function runSequencesCron(
         continue;
       }
 
-      // 4. Per-person daily pacing (19.2)
-      const dailyCap = await getDailyCapForProject(row.project_id);
+      // 4. Project send window (7.x / 9.1): defer due sequence steps outside the local delivery window.
+      const projCfg = await getConfigForProject(row.project_id);
+      const sendWindow = projCfg?.send_window;
+      if (sendWindow?.enabled && !isInsideSendWindow(nowMs, sendWindow)) {
+        await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
+          currentStep: cursorStep,
+          nextDueAt: nextWindowOpenIso(nowMs, sendWindow),
+        });
+        result.deferredByWindow += 1;
+        break;
+      }
+
+      // 5. Per-person daily pacing (19.2)
+      const dailyCap = projCfg?.sequences?.daily_cap_per_subscriber ?? DEFAULT_DAILY_CAP_PER_SUBSCRIBER;
       if (dailyCap > 0) {
         const sentForSubToday = await seqDb.getSubscriberDailySequenceSends(row.subscriber_id, today);
         if (sentForSubToday >= dailyCap) {

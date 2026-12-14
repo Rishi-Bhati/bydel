@@ -145,7 +145,7 @@ function classifyProjectSubpath(method: string, subPath: string): {
     return { requiredScope: "admin" };
   }
 
-  // Campaigns: draft/edit/preview/test allowed for draft; queue/batch/cancel/delete require admin
+  // Campaigns: draft/edit/preview/test allowed for draft; queue/batch/cancel/delete/reschedule require admin
   if (subPath === "/campaigns" || subPath.startsWith("/campaigns/")) {
     if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
     if (subPath === "/campaigns" && m === "POST") return { requiredScope: "draft" };
@@ -421,4 +421,17 @@ export function enforceBodyGuard(
   }
 
   return null;
+}
+
+/**
+ * Modifying a queued campaign (rescheduling or clearing `scheduled_at`) alters a real scheduled send,
+ * so it requires `admin` scope rather than `draft` scope (22.1).
+ */
+export function enforceQueuedCampaignScope(principal: AdminPrincipal): Response | null {
+  if (scopeSatisfies(principal.scope, "admin")) return null;
+  return fail("insufficient_scope", 403, {
+    required_scope: "admin",
+    token_scope: principal.scope,
+    detail: "rescheduling a queued campaign requires admin scope",
+  });
 }
