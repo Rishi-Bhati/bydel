@@ -11,6 +11,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- `install.sh --with-unsent <path-or-git-url>`: deploys Unsent and Bydel together on one Cloudflare account, adds the service binding, creates the Unsent API key and signed webhook, and saves an encrypted Unsent connection as the default. `--dry-run` prints the whole plan.
 - Run Bydel without Cloudflare: a Node.js + SQLite runtime (`npm run build:node`, `npm run start:node`), a Docker image, and a `docker-compose.yml` that can pair Bydel with Unsent on a private network.
 - One-command install (`install.sh`, with a dry-run mode) and a `/setup` first-run page, plus a self-hosting guide.
 - Admin hardening: optional TOTP, lockout after failed sign-ins, session timeouts, sign out everywhere, sign-in alerts and a strict Content Security Policy.
