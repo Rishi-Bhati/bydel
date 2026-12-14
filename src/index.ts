@@ -17,6 +17,11 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
+    // CLI authorization approve page (22.2, strict CSP: no inline scripts/styles).
+    if (path === "/admin/cli-auth") {
+      return handleCliAuthPage(request, env, url);
+    }
+
     // Admin UI: hash-routed single page and all /admin/* assets, every response carrying S4 headers.
     if (path === "/admin" || path.startsWith("/admin/")) {
       const assetReq =
@@ -28,11 +33,6 @@ export default {
         return withEmailPreviewHeaders(res);
       }
       return withAdminSecurityHeaders(res);
-    }
-
-    // CLI authorization approve page (22.2, strict CSP: no inline scripts/styles).
-    if (path === "/admin/cli-auth") {
-      return handleCliAuthPage(request, env, url);
     }
 
     // First-run setup page (H11, design/14-self-hosting.md 14.3, 17.6).
