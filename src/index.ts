@@ -84,6 +84,7 @@ export default {
 
     // Public pages, embed script, and legacy unprefixed routes (host-mapped first, fallback to default).
     if (
+      path === "/" ||
       path.startsWith("/api/newsletter/") ||
       path === "/subscribe" ||
       path.startsWith("/subscribe/") ||

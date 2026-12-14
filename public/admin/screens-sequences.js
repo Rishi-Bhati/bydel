@@ -12,6 +12,7 @@ import {
   fmtDateTime,
   fmtNum,
   fmtWhen,
+  hasReleaseCategories,
   href,
   markDirty,
   navigate,
@@ -202,9 +203,15 @@ function seqErrorText(err, fallback) {
 
 async function ensureMeta() {
   const jobs = [];
-  if (!local.categories) jobs.push(papi("/categories").then((r) => { local.categories = r.rows || []; }).catch(() => { local.categories = []; }));
+  if (!local.categories) jobs.push(papi("/categories").then((r) => { local.categories = r.rows || []; state.categories = local.categories; }).catch(() => { local.categories = []; }));
   if (!local.presets) jobs.push(papi("/sequences/presets").then((r) => { local.presets = r.presets || []; }).catch(() => { local.presets = []; }));
   await Promise.all(jobs);
+}
+
+function visiblePresets(presets) {
+  const list = presets || local.presets || [];
+  if (hasReleaseCategories(local.categories || state.categories)) return list;
+  return list.filter((p) => p.id !== "beta_onboarding" && p.trigger !== "channel_changed" && p.trigger !== "platform_seen");
 }
 
 async function refreshSequencesCount() {
@@ -219,7 +226,7 @@ async function refreshSequencesCount() {
 // --- Preset Copy Drawer -----------------------------------------------------
 
 function openCopyPresetDrawer(presets, initialId, trigger) {
-  const list = presets || local.presets || [];
+  const list = visiblePresets(presets);
   if (!list.length) { toast("No presets available.", "error"); return; }
   let chosenId = initialId && list.some((p) => p.id === initialId) ? initialId : list[0].id;
   const err = el("div", { class: "field-error", role: "alert" });
@@ -314,9 +321,9 @@ export async function loadSequences() {
 
 export function renderSequencesList(canvas) {
   const d = local.listData;
-  const presets = local.presets || [];
+  const presets = visiblePresets(local.presets);
   const newBtn = el("button", { type: "button", class: "btn btn-primary", onClick: () => navigate(href("sequences", "new")) }, icon("plus"), "New sequence");
-  const presetBtn = el("button", { type: "button", class: "btn", disabled: !d || Boolean(d.error) || !presets.length, onClick: (e) => openCopyPresetDrawer(local.presets, null, e.currentTarget) }, "Copy a preset");
+  const presetBtn = el("button", { type: "button", class: "btn", disabled: !d || Boolean(d.error) || !presets.length, onClick: (e) => openCopyPresetDrawer(presets, null, e.currentTarget) }, "Copy a preset");
   canvas.appendChild(pageHeader("FLOW", "Sequences", el("p", { class: "page-sub" }, "Automated email series sent on each subscriber's schedule after a trigger."), el("div", { class: "btn-group" }, presetBtn, newBtn)));
 
   if (!d) { canvas.appendChild(skeletonRows(2)); return; }
@@ -608,11 +615,12 @@ function openManualEnrollDrawer(seq, trigger) {
     onInput: debounce((e) => { searchQ = e.target.value.trim(); fetchCandidates(); }, 250),
   });
 
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
   const groupForm = el("form", { class: "form-grid" },
-    el("div", { class: "form-grid-2" },
+    releaseMode ? el("div", { class: "form-grid-2" },
       makeSelect("enr-f-channel", "Channel", groupFilter.channel, [["", "Any channel"], ...projectChannels()], (v) => { groupFilter.channel = v; }),
       makeSelect("enr-f-platform", "Platform", groupFilter.platform, [["", "Any platform"], ...projectPlatforms()], (v) => { groupFilter.platform = v; }),
-    ),
+    ) : null,
     el("div", { class: "form-grid-2" },
       makeSelect("enr-f-consent", "Consent method", groupFilter.consent_method, [
         ["", "Any consent"],
@@ -982,6 +990,8 @@ export function renderSequenceDetail(canvas) {
   };
   paintTriggerFilter();
 
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
+  const availableTriggers = TRIGGERS.filter(([v]) => releaseMode || (v !== "channel_changed" && v !== "platform_seen") || seq.trigger === v);
   const triggerSel = el("select", {
     id: "seq-trigger",
     disabled: locked,
@@ -991,7 +1001,7 @@ export function renderSequenceDetail(canvas) {
       markSeqDirty();
       paintTriggerFilter();
     },
-  }, TRIGGERS.map(([v, label]) => el("option", { value: v, selected: seq.trigger === v }, label)));
+  }, availableTriggers.map(([v, label]) => el("option", { value: v, selected: seq.trigger === v }, label)));
 
   const exitChannels = projectChannels(seq.exit_channels);
   const exitFieldset = el("fieldset", { class: "fieldset" },
@@ -1036,7 +1046,7 @@ export function renderSequenceDetail(canvas) {
       fieldWrap("seq-trigger", "Trigger", triggerSel, triggerHint),
       filterSlot,
     ),
-    exitFieldset,
+    releaseMode || seq.exit_channels.length ? exitFieldset : null,
     el("div", { class: "switch-row" },
       el("div", {},
         el("label", { class: "switch-row-title", for: "seq-reentry" }, "Allow re-entry"),
@@ -1329,12 +1339,12 @@ export function renderSequenceDetail(canvas) {
             "Require subscribed",
           ),
         ),
-        el("div", { class: "form-grid-2" },
+        releaseMode || condChannel || condChannelNot || condPlatform || condPlatformNot ? el("div", { class: "form-grid-2" },
           condSelect("st-c-ch", "Channel is", condChannel, [["", "Any channel"], ...projectChannels(condChannel ? [condChannel] : [])], "channel"),
           condSelect("st-c-chnot", "Channel is not", condChannelNot, [["", "None"], ...projectChannels(condChannelNot ? [condChannelNot] : [])], "channel_not"),
           condSelect("st-c-pl", "Platform seen", condPlatform, [["", "Any platform"], ...projectPlatforms(condPlatform ? [condPlatform] : [])], "platform"),
           condSelect("st-c-plnot", "Platform not seen", condPlatformNot, [["", "None"], ...projectPlatforms(condPlatformNot ? [condPlatformNot] : [])], "platform_not"),
-        ),
+        ) : null,
         condSelect("st-c-top", "Topic not opted out", condTopic, [["", "None"], ...topicCategories(condTopic).map((c) => [c.id, c.label])], "topic"),
         el("p", { class: "prose-note" }, "A step whose conditions fail is skipped and the sequence moves on."),
       ),

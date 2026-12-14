@@ -255,9 +255,40 @@ export function sequenceScope(env: Env, projectId: string) {
 
     async listSequenceStepStats(sequenceId: string): Promise<SequenceStepStatsRow[]> {
       return all<SequenceStepStatsRow>(
-        `SELECT * FROM sequence_step_stats
-         WHERE project_id = ? AND sequence_id = ?
-         ORDER BY position ASC`,
+        `SELECT
+           s.project_id,
+           s.sequence_id,
+           s.position,
+           COALESCE(st.sent_count, 0) AS sent_count,
+           COALESCE(st.skipped_count, 0) AS skipped_count,
+           COALESCE(st.unsubscribed_count, 0) AS unsubscribed_count,
+           COALESCE((
+             SELECT COUNT(*) FROM sequence_enrollments e
+             WHERE e.project_id = s.project_id AND e.sequence_id = s.sequence_id
+               AND (e.current_step + 1 >= s.position OR e.status = 'finished')
+           ), 0) AS enrolled,
+           COALESCE((
+             SELECT COUNT(*) FROM sequence_enrollments e
+             WHERE e.project_id = s.project_id AND e.sequence_id = s.sequence_id
+               AND e.status IN ('active', 'paused') AND e.current_step + 1 = s.position
+           ), 0) AS active,
+           COALESCE((
+             SELECT COUNT(*) FROM sequence_enrollments e
+             WHERE e.project_id = s.project_id AND e.sequence_id = s.sequence_id
+               AND (e.current_step >= s.position OR e.status = 'finished')
+           ), 0) AS completed,
+           COALESCE((
+             SELECT COUNT(*) FROM sequence_enrollments e
+             WHERE e.project_id = s.project_id AND e.sequence_id = s.sequence_id
+               AND e.status = 'exited' AND e.current_step + 1 = s.position
+           ), 0) AS exited
+         FROM sequence_steps s
+         LEFT JOIN sequence_step_stats st
+           ON st.project_id = s.project_id
+          AND st.sequence_id = s.sequence_id
+          AND st.position = s.position
+         WHERE s.project_id = ? AND s.sequence_id = ?
+         ORDER BY s.position ASC`,
         projectId,
         sequenceId,
       );

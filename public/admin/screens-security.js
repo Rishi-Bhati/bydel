@@ -22,6 +22,7 @@ import {
   state,
 } from "./core.js";
 import {
+  confirmButton,
   dataTable,
   el,
   emptyState,
@@ -290,11 +291,12 @@ const REASON_WORDS = {
 
 async function loadSecurity(quiet = false) {
   await load("security", async () => {
-    const [mon, ts] = await Promise.all([
+    const [mon, ts, sess] = await Promise.all([
       papi(`/security/monitoring?hours=${local.hours}`),
       api(`/security/turnstile${queryString({ project: state.projectId })}`).catch(() => null),
+      api("/sessions").catch(() => null),
     ]);
-    return { mon, turnstile: ts?.turnstile || null };
+    return { mon, turnstile: ts?.turnstile || null, sessions: sess?.sessions || null };
   }, { quiet });
 }
 
@@ -390,6 +392,50 @@ export const securityScreen = {
           try { await api(`/security/turnstile${queryString({ project: state.projectId })}`, { method: "PUT", body }); clearDirty(); toast("Bot check saved.", "success"); await loadSecurity(true); }
           catch (ex) { err.textContent = errText(ex, "Could not save the bot check"); }
         } }, "Save bot check"), el("span", { class: "result-line" }, ts.has_secret ? "secret saved" : "no secret yet")),
+      )));
+    }
+
+    // Active admin sessions (S4, design/17-security.md 17.6/17.7)
+    if (Array.isArray(d.sessions)) {
+      const fmtSec = (sec) => (sec ? fmtDateTime(new Date(Number(sec) * 1000).toISOString()) : "—");
+      const logoutAllBtn = confirmButton({
+        label: "Log out everywhere",
+        prompt: "Sign out every browser session and revoke active tokens?",
+        confirmLabel: "Log out all",
+        small: true,
+        onConfirm: async () => {
+          try {
+            await api("/sessions/revoke-all", { method: "POST", body: { keep_current: false } });
+            toast("Signed out everywhere.", "success");
+            location.reload();
+          } catch (ex) { toast(errText(ex, "Could not sign out sessions"), "error"); }
+        },
+      });
+      canvas.appendChild(row("SESS", el("div", { class: "stack" },
+        sectionHead("Active sessions", logoutAllBtn),
+        el("p", { class: "prose-note" }, "Signed-in admin browser sessions across this instance. Revoke a session to sign it out immediately."),
+        d.sessions.length
+          ? dataTable([
+              ["Browser", false, (s) => el("div", {},
+                el("div", { class: "cell-primary" }, (s.user_agent || "Unknown browser").slice(0, 80), s.current ? el("span", { class: "chip" }, "this session") : null),
+              )],
+              ["Signed in", false, (s) => el("span", { class: "cell-mono" }, fmtSec(s.created_at))],
+              ["Last seen", false, (s) => el("span", { class: "cell-mono" }, fmtSec(s.last_seen))],
+              ["Expires", false, (s) => el("span", { class: "cell-mono" }, fmtSec(s.expires_at))],
+              ["", true, (s) => el("button", {
+                type: "button",
+                class: "btn btn-ghost btn-sm",
+                onClick: async () => {
+                  try {
+                    await api(`/sessions/${encodeURIComponent(s.jti)}`, { method: "DELETE" });
+                    toast(s.current ? "Signed out." : "Session revoked.", "success");
+                    if (s.current) location.reload();
+                    else await loadSecurity(true);
+                  } catch (ex) { toast(errText(ex, "Could not revoke session"), "error"); }
+                },
+              }, "Revoke")],
+            ], d.sessions, { caption: "Active sessions" })
+          : emptyState({ title: "No active sessions", body: "Signed-in admin sessions appear here." }),
       )));
     }
   },

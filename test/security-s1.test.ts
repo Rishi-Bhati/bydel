@@ -268,17 +268,66 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     const freshItem = (await dbA.getOutboxItem(outbox[0]!.id))!;
     const freshToken = decodeURIComponent(freshItem.text.match(/\/p\/alpha\/subscribe\/confirm\?t=([^\s]+)/)![1]!);
 
-    // Subsequent resend clicks with the fresh valid token are throttled (0 additional emails).
+    // Subsequent resend clicks with the fresh valid token are throttled (0 additional emails)
+    // and inform the user on the page instead of silently claiming a new link was sent.
     for (let i = 0; i < 5; i++) {
       const r = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/subscribe/confirm`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ t: freshToken, resend: "1" }).toString(),
       });
-      expect(r.status).toBe(200);
-      expect(await r.text()).toContain("Sent. Check your inbox.");
+      expect(r.status).toBe(429);
+      expect(await r.text()).toContain("already sent recently");
     }
     expect(await dbA.listOutbox(10)).toHaveLength(1);
+  });
+
+  it("preserves confirm tokens with underscores in custom templates and lets pending subscribers confirm (BUG-7)", async () => {
+    const clash = await seedClashProjects();
+    const dbA = scope(env, clash.projectA);
+
+    await dbA.upsertTemplate({
+      categoryId: "confirm",
+      subject: "Confirm your Alpha subscription",
+      preheader: "Click to confirm",
+      bodyMd: "Confirm here: [Confirm subscription]({{confirm_url}})\n\nDirect: {{confirm_url}}",
+      at: new Date().toISOString(),
+    });
+
+    // Sign up via /p/alpha and follow the exact confirm URL from the plain-text outbox email.
+    const signupRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/subscribe`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.77" },
+      body: JSON.stringify({ email: "pref+alpha@example.com", name: "Pref", source: "website" }),
+    });
+    expect(signupRes.status).toBe(200);
+
+    const outbox = await dbA.listOutbox(10);
+    expect(outbox).toHaveLength(1);
+    const mail = (await dbA.getOutboxItem(outbox[0]!.id))!;
+    const textMatch = mail.text.match(/\/p\/alpha\/subscribe\/confirm\?t=([^\s)]+)/);
+    const htmlMatch = mail.html.match(/\/p\/alpha\/subscribe\/confirm\?t=([^"&\s]+)/);
+    expect(textMatch?.[1]).toBeTruthy();
+    expect(htmlMatch?.[1]).toBeTruthy();
+    // Plain-text and HTML tokens must match identically (no stripped underscores).
+    expect(textMatch![1]).toBe(htmlMatch![1]);
+
+    // GET confirm page with the exact emailed link must return 200.
+    const getRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/subscribe/confirm?t=${textMatch![1]}`);
+    expect(getRes.status).toBe(200);
+    expect(await getRes.text()).toContain("Confirm subscription");
+
+    // POST confirm completes subscription.
+    const postRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/subscribe/confirm`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ t: decodeURIComponent(textMatch![1]!) }).toString(),
+    });
+    expect(postRes.status).toBe(200);
+    expect(await postRes.text()).toContain("You are subscribed");
+
+    const sub = await dbA.subscriberByEmail("pref+alpha@example.com");
+    expect(sub?.status).toBe("subscribed");
   });
 
   // -------------------------------------------------------------------------

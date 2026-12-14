@@ -14,6 +14,7 @@ export const state = {
   route: { scope: "project", section: "overview", param: null },
   projectId: null,
   projects: null, // rows from GET /projects
+  categories: null, // rows from GET /projects/:id/categories
   instance: null, // GET /instance payload
   counts: {},
   menuOpen: false,
@@ -123,6 +124,14 @@ export async function load(key, fetcher, { quiet = false } = {}) {
 
 export function currentProject() {
   return state.projects?.find((p) => p.id === state.projectId) || null;
+}
+
+const RELEASE_CATEGORY_IDS = new Set(["release", "beta_release"]);
+
+/** True when the project has at least one release category (`release` or `beta_release`). */
+export function hasReleaseCategories(cats = state.categories) {
+  if (!Array.isArray(cats)) return false;
+  return cats.some((c) => RELEASE_CATEGORY_IDS.has(c.id));
 }
 
 export function rememberProject(pid) {

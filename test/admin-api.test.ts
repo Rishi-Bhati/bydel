@@ -383,4 +383,28 @@ describe("H9 Admin API", () => {
     };
     expect(deltaPages.pages.subscribe?.heading).toBe("Subscribe to Delta");
   });
+
+  it("filters subscribers by ?q= alias as well as ?query=", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    await ctx.adminFetch(
+      `/api/admin/projects/${ctx.fixture.projectA}/subscribers`,
+      jsonPost({ email: "ana@example.com", name: "Ana", status: "subscribed" }),
+    );
+    await ctx.adminFetch(
+      `/api/admin/projects/${ctx.fixture.projectA}/subscribers`,
+      jsonPost({ email: "ben@example.com", name: "Ben", status: "subscribed" }),
+    );
+
+    const byQ = (await (
+      await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/subscribers?q=ana`)
+    ).json()) as { total: number; rows: { email: string }[] };
+    expect(byQ.total).toBe(1);
+    expect(byQ.rows[0]?.email).toBe("ana@example.com");
+
+    const byQuery = (await (
+      await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/subscribers?query=ben`)
+    ).json()) as { total: number; rows: { email: string }[] };
+    expect(byQuery.total).toBe(1);
+    expect(byQuery.rows[0]?.email).toBe("ben@example.com");
+  });
 });

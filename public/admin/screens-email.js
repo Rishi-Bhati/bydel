@@ -486,13 +486,14 @@ function renderFilterBar(canvas, f, { showPeriod = true, showBreakdownFilters = 
 
   const campOpts = [["", "All campaigns"]];
   const seenCamp = new Set();
+  const showProject = activeScope() === "instance";
   for (const c of local.campaignsMeta) {
-    if (!seenCamp.has(c.id)) { seenCamp.add(c.id); campOpts.push([c.id, c.subject ? `${c.subject.slice(0, 36)} (${c.id})` : c.id]); }
+    if (!seenCamp.has(c.id)) { seenCamp.add(c.id); campOpts.push([c.id, campaignOptionLabel(c, showProject)]); }
   }
   for (const r of ov?.breakdowns?.by_campaign || []) {
-    if (!seenCamp.has(r.key)) { seenCamp.add(r.key); campOpts.push([r.key, r.key]); }
+    if (!seenCamp.has(r.key)) { seenCamp.add(r.key); campOpts.push([r.key, campaignOptionLabel(r, showProject)]); }
   }
-  if (f.campaign && !seenCamp.has(f.campaign)) campOpts.push([f.campaign, f.campaign]);
+  if (f.campaign && !seenCamp.has(f.campaign)) campOpts.push([f.campaign, safeLabel(f.campaign)]);
 
   const projOpts = [["", "All projects"], ...(state.projects || []).map((p) => [p.id, `${p.name} (${p.id})`])];
   if (f.project && !projOpts.some(([id]) => id === f.project)) projOpts.push([f.project, f.project]);
@@ -594,6 +595,17 @@ function renderFilterBar(canvas, f, { showPeriod = true, showBreakdownFilters = 
 
 // --- 21.2 Overview -----------------------------------------------------------
 
+function safeLabel(v) {
+  if (v === null || v === undefined || v === "" || v === "null") return "Other";
+  return String(v);
+}
+
+function campaignOptionLabel(r, showProject) {
+  const name = safeLabel(r.label || r.subject || r.key || r.id).slice(0, 42);
+  const proj = r.project_name || r.project_id;
+  return showProject && proj ? `${name} (${proj})` : name;
+}
+
 function breakdownTable(title, rows, { emptyText = "No messages in this window.", formatKey, onSelect } = {}) {
   const max = Math.max(1, ...(rows || []).map((r) => r.handed || 0));
   return el(
@@ -604,7 +616,7 @@ function breakdownTable(title, rows, { emptyText = "No messages in this window."
       ? el("p", { class: "prose-note" }, emptyText)
       : dataTable(
           [
-            ["Name", false, (r) => (formatKey ? formatKey(r) : el("span", { class: "cell-primary mono" }, r.key))],
+            ["Name", false, (r) => (formatKey ? formatKey(r) : el("span", { class: "cell-primary mono" }, safeLabel(r.key)))],
             ["Handed", true, (r) => el("div", { class: "num-bar" }, el("span", { class: "num-bar-track", "aria-hidden": "true" }, el("span", { class: "num-bar-fill", style: `width:${Math.round(((r.handed || 0) / max) * 100)}%` })), fmtNum(r.handed))],
             ["Delivered", true, (r) => el("span", { class: "cell-mono" }, `${fmtNum(r.delivered)} (${r.handed > 0 ? Math.round((r.delivered / r.handed) * 100) : 0}%)`)],
             ["Bnc / fail", true, (r) => el("span", { class: (r.bounced + r.failed + r.complained) > 0 ? "cell-mono is-fail-text" : "cell-mono muted" }, `${fmtNum(r.bounced + r.complained)} / ${fmtNum(r.failed)}`)],
@@ -832,6 +844,7 @@ function renderOverviewTab(canvas, f) {
               onSelect: (k) => syncUrlAndReload({ project: f.project === k ? "" : k }, { replace: true }),
             })
           : breakdownTable("By campaign", br.by_campaign, {
+              formatKey: (r) => el("span", { class: "cell-primary" }, campaignOptionLabel(r, false)),
               onSelect: (k) => syncUrlAndReload({ campaign: f.campaign === k ? "" : k }, { replace: true }),
             }),
       ),
@@ -848,6 +861,7 @@ function renderOverviewTab(canvas, f) {
           { class: "split" },
           breakdownTable("By recipient domain", br.by_domain),
           breakdownTable("By campaign", br.by_campaign, {
+            formatKey: (r) => el("span", { class: "cell-primary" }, campaignOptionLabel(r, true)),
             onSelect: (k) => syncUrlAndReload({ campaign: f.campaign === k ? "" : k }, { replace: true }),
           }),
         ),

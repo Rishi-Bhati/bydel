@@ -14,6 +14,7 @@ import {
   fmtDateTime,
   fmtNum,
   fmtWhen,
+  hasReleaseCategories,
   href,
   ihref,
   load,
@@ -66,7 +67,7 @@ async function ensureLists(...names) {
   if (names.includes("connections") && !lists.connections) jobs.push(api("/connections").then((r) => { lists.connections = r.rows; }));
   if (names.includes("senders") && !lists.senders) jobs.push(papi("/senders").then((r) => { lists.senders = r.rows; }));
   if (names.includes("layouts") && !lists.layouts) jobs.push(papi("/layouts").then((r) => { lists.layouts = r.rows; }));
-  if (names.includes("categories") && !lists.categories) jobs.push(papi("/categories").then((r) => { lists.categories = r.rows; }));
+  if (names.includes("categories") && !lists.categories) jobs.push(papi("/categories").then((r) => { lists.categories = r.rows; state.categories = r.rows; }));
   await Promise.all(jobs);
 }
 
@@ -91,6 +92,7 @@ const keyed = (node, key) => { node.dataset.key = key; return node; };
 // --- Senders ---------------------------------------------------------------
 
 const CHECK_WORDS = { ok: ["checked", "ok"], rejected: ["rejected", "fail"], unchecked: ["not checked", "wait"] };
+const senderCheckBadge = (s) => (!s?.checked_at ? CHECK_WORDS.unchecked : (CHECK_WORDS[s.check_status] || CHECK_WORDS.unchecked));
 
 function senderDrawer(sender, rowEl) {
   const isNew = !sender;
@@ -150,7 +152,7 @@ function senderDrawer(sender, rowEl) {
 
   openDrawer(isNew ? "New sender" : s.label, [
     !isNew ? section("Check", kvList([
-      ["State", tag(...(CHECK_WORDS[s.check_status] || CHECK_WORDS.unchecked))],
+      ["State", tag(...senderCheckBadge(s))],
       ["Detail", s.check_detail || "—"],
       ["Checked", fmtDateTime(s.checked_at)],
       ["Project default", isDefault ? "yes" : "no"],
@@ -191,7 +193,7 @@ export const sendersScreen = {
       ["From", false, (s) => el("div", {}, el("div", {}, s.from_name), el("div", { class: "cell-secondary mono" }, s.from_address))],
       ["Reply-To", false, (s) => el("span", { class: "cell-mono" }, s.reply_to || "—")],
       ["Connection", false, (s) => el("span", { class: "cell-mono" }, connName(s.connection_id))],
-      ["Check", false, (s) => tag(...(CHECK_WORDS[s.check_status] || CHECK_WORDS.unchecked))],
+      ["Check", false, (s) => tag(...senderCheckBadge(s))],
     ], d.rows, { onRowClick: (s, tr) => { clearActiveRows(); tr.classList.add("is-active"); senderDrawer(s, tr); }, caption: "Senders" })));
   },
 };
@@ -208,10 +210,11 @@ const TYPE_HELP = {
 function categoryDrawer(cat, rowEl) {
   const isNew = !cat;
   const c = cat || { id: "", type: "topic", label: "", description: "", enabled: true, sender_id: null, reply_to: null, layout_id: null, default_audience: null, daily_share: null, priority: "normal", builtin: false };
+  const releaseMode = hasReleaseCategories(lists.categories || state.categories);
   const err = formError();
   let enabled = c.enabled;
   const form = el("form", { class: "form-grid" },
-    isNew ? fieldWrap("cd-id", "Category id", keyed(input("cd-id", "", { required: true, pattern: "[a-z0-9][a-z0-9_-]{0,63}", placeholder: "release-notes" }), "id"), "Lowercase. Subscribers' topic choices refer to it.") : null,
+    isNew ? fieldWrap("cd-id", "Category id", keyed(input("cd-id", "", { required: true, pattern: "[a-z0-9][a-z0-9_-]{0,63}", placeholder: releaseMode ? "release-notes" : "weekly-digest" }), "id"), "Lowercase. Subscribers' topic choices refer to it.") : null,
     el("div", { class: "form-grid-2" },
       fieldWrap("cd-label", "Label", keyed(input("cd-label", c.label, { required: true, maxlength: 100 }), "label")),
       fieldWrap("cd-type", "Type", keyed(el("select", { id: "cd-type", disabled: c.builtin },
@@ -230,8 +233,8 @@ function categoryDrawer(cat, rowEl) {
     ),
     el("div", { class: "form-grid-2" },
       fieldWrap("cd-reply", "Reply-To", keyed(input("cd-reply", c.reply_to, { type: "email", placeholder: "From the sender" }), "reply_to")),
-      fieldWrap("cd-aud", "Default audience", keyed(el("select", { id: "cd-aud" },
-        [["", "Everyone"], ["stable", "Stable-only"], ["beta", "Beta-aware"]].map(([v, t]) => el("option", { value: v, selected: (c.default_audience || "") === v }, t))), "default_audience")),
+      releaseMode || c.default_audience ? fieldWrap("cd-aud", "Default audience", keyed(el("select", { id: "cd-aud" },
+        [["", "Everyone"], ["stable", "Stable-only"], ["beta", "Beta-aware"]].map(([v, t]) => el("option", { value: v, selected: (c.default_audience || "") === v }, t))), "default_audience")) : null,
     ),
     el("div", { class: "form-grid-2" },
       fieldWrap("cd-share", "Daily share (%)", keyed(el("input", { id: "cd-share", type: "number", min: 0, max: 100, value: c.daily_share ?? "", placeholder: "No limit" }), "daily_share"), "Most of the daily cap this category may use."),
@@ -285,6 +288,7 @@ async function loadCategories(quiet = false) {
     await ensureLists("senders", "layouts");
     const res = await papi("/categories");
     lists.categories = res.rows;
+    state.categories = res.rows;
     return res;
   }, { quiet });
 }
@@ -299,7 +303,11 @@ export const categoriesScreen = {
     if (d.error) { canvas.appendChild(errorRow("Categories did not load.", d.error, () => loadCategories())); return; }
     canvas.appendChild(row("TYPES", el("div", { class: "type-legend" }, Object.entries(TYPE_HELP).map(([t, help]) => el("div", { class: "type-legend-item" }, typeBadge(t), el("span", { class: "prose-note" }, help))))));
     canvas.appendChild(row(`${d.rows.length}`, dataTable([
-      ["Category", false, (c) => el("div", {}, el("div", { class: "cell-primary" }, c.label, c.builtin ? el("span", { class: "chip" }, "built in") : null), el("div", { class: "cell-secondary mono" }, c.id))],
+      ["Category", false, (c) => el("div", {},
+        el("div", { class: "cell-primary" }, c.label, c.builtin ? el("span", { class: "chip" }, "built in") : null),
+        el("div", { class: "cell-secondary mono" }, c.id),
+        c.id === "welcome" ? el("div", { class: "cell-secondary" }, "Sent on signup only when confirmation is off (and enabled).") : null,
+      )],
       ["Type", false, (c) => typeBadge(c.type)],
       ["State", false, (c) => (c.complaint_status?.paused ? tag("paused", "fail") : c.enabled ? tag("on", "ok") : tag("off", "off"))],
       ["From", false, (c) => el("div", {}, el("div", { class: "mono small" }, c.resolved?.sender?.value?.from_address || "—"), el("div", { class: "cell-secondary" }, sourceWords(c.resolved?.sender?.source)))],
@@ -366,8 +374,8 @@ async function loadTemplates(param) {
     if (!id) return { cats, id: null };
     if (param !== id) history.replaceState(null, "", href("templates", id));
     state.lastHash = location.hash;
-    let tpl = null;
-    try { tpl = (await papi(`/templates/${id}`)).template; } catch (ex) { if (ex.status !== 404) throw ex; }
+    const list = await papi("/templates");
+    const tpl = (list.rows || []).find((t) => t.category_id === id) || null;
     return { cats, id, tpl, draft: { subject: tpl?.subject ?? "", preheader: tpl?.preheader ?? "", body_md: tpl?.body_md ?? "" } };
   });
 }

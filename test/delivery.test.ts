@@ -865,4 +865,65 @@ describe("H3 delivery core", () => {
     const reservedConn = await loadRuntimeConnection(env, reservedRow!);
     expect(reservedConn.binding).toBeUndefined();
   });
+
+  it("excludes skipped recipients from campaign sent_count (BUG-13)", async () => {
+    const fixture = await seedClashProjects();
+    const dbA = scope(env, fixture.projectA);
+    const nowIso = new Date().toISOString();
+
+    // Add a second subscribed recipient, then unsubscribe them after queueing.
+    const skippedId = "44444444-4444-4444-8444-444444444444";
+    await dbA.createSubscriber({
+      id: skippedId,
+      email: "unsub-before-send@example.com",
+      name: "Skipped",
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      confirmedAt: nowIso,
+      at: nowIso,
+    });
+
+    const campId = "camp-bug13-skip";
+    await dbA.createCampaign({
+      id: campId,
+      categoryId: fixture.sharedCategoryId,
+      subject: "Bug 13 test",
+      preview: "Preview",
+      bodyMd: "Hello world",
+      audience: "all",
+      platform: null,
+      at: nowIso,
+    });
+
+    const total = await dbA.queueCampaignRecipients(campId, "all", null, nowIso);
+    expect(total).toBe(2);
+
+    // Unsubscribe one queued recipient before the batch runs so they are skipped.
+    await dbA.unsubscribeSubscriber(skippedId, nowIso);
+
+    const outcome = await sendCampaignBatch(env, fixture.projectA, campId);
+    expect(outcome.status).toBe("sent");
+    expect(outcome.sent).toBe(1);
+    expect(outcome.skipped).toBe(1);
+    expect(outcome.failed).toBe(0);
+    expect(outcome.remaining).toBe(0);
+
+    const camp = (await dbA.getCampaign(campId))!;
+    expect(camp.status).toBe("sent");
+    expect(camp.sent_count).toBe(1);
+    expect(camp.failed_count).toBe(0);
+
+    const outbox = await dbA.listOutbox(20);
+    expect(outbox).toHaveLength(1);
+
+    const breakdown = await dbA.getCampaignBreakdown(campId);
+    const byStatus = Object.fromEntries(breakdown.map((b) => [b.status, b.n]));
+    expect(byStatus.sent).toBe(1);
+    expect(byStatus.skipped).toBe(1);
+  });
 });

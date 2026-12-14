@@ -375,10 +375,11 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
   const rows = Array.isArray(series) ? series : [];
   const byBucket = new Map();
   for (const r of rows) {
-    let b = byBucket.get(r.bucket);
+    const rawBucket = r.bucket === null || r.bucket === undefined || r.bucket === "" || r.bucket === "null" ? "Other" : String(r.bucket);
+    let b = byBucket.get(rawBucket);
     if (!b) {
-      b = { bucket: r.bucket, delivered: 0, handed: 0, bounced: 0, failed: 0, total: 0 };
-      byBucket.set(r.bucket, b);
+      b = { bucket: rawBucket, delivered: 0, handed: 0, bounced: 0, failed: 0, total: 0 };
+      byBucket.set(rawBucket, b);
     }
     const n = Number(r.count) || 0;
     if (r.status === "delivered") b.delivered += n;
@@ -391,7 +392,7 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
   const sum = (k) => data.reduce((a, p) => a + p[k], 0);
   const totals = { delivered: sum("delivered"), handed: sum("handed"), bounced: sum("bounced"), failed: sum("failed"), total: sum("total") };
 
-  const fmtBucket = (b) => (granularity === "hour" ? `${b.slice(5, 10)} ${b.slice(11, 13)}:00` : b.slice(0, 10));
+  const fmtBucket = (b) => (b === "Other" ? "Other" : granularity === "hour" ? `${b.slice(5, 10)} ${b.slice(11, 13)}:00` : b.slice(0, 10));
 
   // Map campaign timestamps onto matching buckets for markers on the time axis.
   const campaignByBucket = new Map();

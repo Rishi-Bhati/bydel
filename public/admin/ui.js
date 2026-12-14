@@ -14,7 +14,29 @@ export function el(tag, attrs = {}, ...children) {
     // CSSOM, not a style attribute: the admin CSP (style-src 'self') blocks inline style attributes.
     else if (k === "style") node.style.cssText = String(v);
     else if (k === "dataset") Object.assign(node.dataset, v);
-    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k.startsWith("on") && typeof v === "function") {
+      const evt = k.slice(2).toLowerCase();
+      if (tag === "button" && evt === "click") {
+        let inFlight = false;
+        node.addEventListener("click", (e) => {
+          if (inFlight || node.disabled) return;
+          const res = v(e);
+          if (res && typeof res.then === "function") {
+            inFlight = true;
+            const wasDisabled = node.disabled;
+            node.disabled = true;
+            node.setAttribute("aria-busy", "true");
+            Promise.resolve(res).finally(() => {
+              inFlight = false;
+              node.removeAttribute("aria-busy");
+              if (!wasDisabled) node.disabled = false;
+            });
+          }
+        });
+      } else {
+        node.addEventListener(evt, v);
+      }
+    }
     else if (k in node && k !== "list" && k !== "role" && k !== "style" && k !== "sandbox" && !k.startsWith("aria-")) node[k] = v;
     else node.setAttribute(k, v === true ? "" : String(v));
   }

@@ -120,24 +120,49 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
         body: JSON.stringify(payload),
       });
 
-    // Validation errors
-    expect((await (await post({ email: "bad" })).json())).toEqual({ ok: false, error: "invalid_email" });
-    expect((await (await post({ email: "ok@example.com", channel: "nonexistent" })).json())).toEqual({
+    // Validation errors (BUG-12: include human-readable message alongside error code)
+    expect((await (await post({ email: "bad" })).json())).toEqual({
+      ok: false,
+      error: "invalid_email",
+      message: "Enter a valid email address.",
+    });
+    expect((await (await post({ email: "ok@example.com", name: "Bad\nName" })).json())).toEqual({
+      ok: false,
+      error: "invalid_name",
+      message: "Enter your name.",
+    });
+    expect((await (await post({ email: "ok@example.com", channel: "nonexistent" })).json())).toMatchObject({
       ok: false,
       error: "invalid_channel",
     });
-    expect((await (await post({ email: "ok@example.com", topics: ["notices"] })).json())).toEqual({
+    expect((await (await post({ email: "ok@example.com", topics: ["notices"] })).json())).toMatchObject({
       ok: false,
       error: "invalid_topics",
     });
-    expect((await (await post({ email: "ok@example.com", install_id: "short" })).json())).toEqual({
+    expect((await (await post({ email: "ok@example.com", install_id: "short" })).json())).toMatchObject({
       ok: false,
       error: "invalid_install_id",
     });
-    expect((await (await post({ email: "ok@example.com", platform: "ios" })).json())).toEqual({
+    expect((await (await post({ email: "ok@example.com", platform: "ios" })).json())).toMatchObject({
       ok: false,
       error: "invalid_platform",
     });
+
+    // Hosted page error display (BUG-12: specific reason shown on hosted page and no-JS error page)
+    const noJsBad = await SELF.fetch("https://bydel.example.com/p/single-proj/v1/subscribe", {
+      method: "POST",
+      headers: ipHeaders("10.0.2.1", {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "text/html",
+      }),
+      body: new URLSearchParams({ email: "not-an-email" }).toString(),
+    });
+    expect(noJsBad.status).toBe(400);
+    expect(await noJsBad.text()).toContain("Enter a valid email address.");
+
+    const hostedWithErr = await SELF.fetch("https://bydel.example.com/p/single-proj/subscribe?bydel=invalid_email");
+    expect(hostedWithErr.status).toBe(200);
+    expect(await hostedWithErr.text()).toContain("Enter a valid email address.");
 
     // App signup (confirmation.app = "off") -> immediate subscribed, next: "done", topic opt-out saved
     const appRes = await post({

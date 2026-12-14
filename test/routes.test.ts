@@ -62,4 +62,27 @@ describe("router integration", () => {
     expect(paused.status).toBe(503);
     expect(await paused.json()).toEqual({ ok: false, error: "project_paused" });
   });
+
+  it("redirects /p/<id> and default root / to their subscribe pages (BUG-4)", async () => {
+    await createProject(env, {
+      id: "alpha",
+      name: "Alpha",
+      status: "active",
+      config: JSON.stringify(DEFAULT_PROJECT_CONFIG),
+    });
+
+    const rProject = await SELF.fetch("https://example.com/p/alpha", { redirect: "manual" });
+    expect(rProject.status).toBe(302);
+    expect(rProject.headers.get("location")).toBe("/p/alpha/subscribe");
+
+    const rProjectSlash = await SELF.fetch("https://example.com/p/alpha/?email=hi%40example.com", {
+      redirect: "manual",
+    });
+    expect(rProjectSlash.status).toBe(302);
+    expect(rProjectSlash.headers.get("location")).toBe("/p/alpha/subscribe?email=hi%40example.com");
+
+    const rRoot = await SELF.fetch("https://example.com/", { redirect: "manual" });
+    expect(rRoot.status).toBe(302);
+    expect(rRoot.headers.get("location")).toBe("/subscribe");
+  });
 });

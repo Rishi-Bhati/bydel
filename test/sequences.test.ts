@@ -761,5 +761,28 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
       });
       expect(badIdRes.status).toBe(400);
     }
+
+    // 5. Sequence stats include per-step enrolled/active/completed/exited counts immediately after enrollment (BUG-10)
+    const detailRes = await adminFetch(`/api/admin/projects/${PID}/sequences/q2-welcome`);
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as {
+      stats: { position: number; enrolled: number; active: number; completed: number; exited: number; sent_count: number }[];
+    };
+    expect(detailJson.stats.length).toBeGreaterThanOrEqual(1);
+    const step1 = detailJson.stats.find((s) => s.position === 1)!;
+    expect(step1.enrolled).toBe(2);
+    expect(step1.active).toBe(2);
+    expect(step1.completed).toBe(0);
+    expect(step1.exited).toBe(0);
+
+    // Exiting one enrollment moves them from active to exited on step 1
+    await adminFetch(`/api/admin/projects/${PID}/sequences/q2-welcome/enrollments/sub-q1`, { method: "DELETE" });
+    const afterExit = (await (await adminFetch(`/api/admin/projects/${PID}/sequences/q2-welcome`)).json()) as {
+      stats: { position: number; enrolled: number; active: number; completed: number; exited: number }[];
+    };
+    const step1After = afterExit.stats.find((s) => s.position === 1)!;
+    expect(step1After.enrolled).toBe(2);
+    expect(step1After.active).toBe(1);
+    expect(step1After.exited).toBe(1);
   });
 });

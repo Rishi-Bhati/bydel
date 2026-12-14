@@ -34,12 +34,19 @@ export const DEFAULT_PROMPT_TEXTS: Record<string, string> = {
   done_body: "Thanks for signing up.",
 };
 
-export function resolvePageTexts(rows: PageTextRow[], brandWordmark: string): PageTexts {
-  const prompt: Record<string, string> = { ...DEFAULT_PROMPT_TEXTS };
+export function resolvePageTexts(
+  rows: PageTextRow[],
+  brandWordmark: string,
+  releaseMode = true,
+): PageTexts {
+  const prompt: Record<string, string> = {
+    ...DEFAULT_PROMPT_TEXTS,
+    ...(releaseMode ? {} : { prompt_body: "Get updates and occasional news." }),
+  };
   const subscribe: Record<string, string> = {
     title: `Subscribe to ${brandWordmark}`,
     heading: `Subscribe to ${brandWordmark}`,
-    body: "Get release notes and occasional news.",
+    body: releaseMode ? "Get release notes and occasional news." : "Get updates and occasional news.",
     button: "Subscribe",
     closed_heading: "Signups are closed",
     closed_body: "New subscriptions are not open right now.",
@@ -52,7 +59,9 @@ export function resolvePageTexts(rows: PageTextRow[], brandWordmark: string): Pa
     button: "Confirm subscription",
     success_title: "You are subscribed",
     success_heading: "You are subscribed",
-    success_body: `Your email is confirmed. ${brandWordmark} release notes will land here when there is something worth sending.`,
+    success_body: releaseMode
+      ? `Your email is confirmed. ${brandWordmark} release notes will land here when there is something worth sending.`
+      : `Your email is confirmed. ${brandWordmark} updates will land here when there is something worth sending.`,
     already_title: "Already subscribed",
     already_heading: "Already confirmed",
     already_body: "This subscription is already active. Nothing else is needed.",
@@ -60,7 +69,9 @@ export function resolvePageTexts(rows: PageTextRow[], brandWordmark: string): Pa
   const unsubscribe: Record<string, string> = {
     title: "Unsubscribe",
     heading: `Unsubscribe from ${brandWordmark} email?`,
-    body: "This stops release notes and newsletter email for this address. You can subscribe again later.",
+    body: releaseMode
+      ? "This stops release notes and newsletter email for this address. You can subscribe again later."
+      : "This stops newsletter email for this address. You can subscribe again later.",
     button: "Unsubscribe",
     done_title: "Unsubscribed",
     done_heading: "You are unsubscribed",
@@ -69,7 +80,9 @@ export function resolvePageTexts(rows: PageTextRow[], brandWordmark: string): Pa
   const manage: Record<string, string> = {
     title: "Email preferences",
     heading: "Email preferences",
-    body: `Choose what ${brandWordmark} sends you. Your signup build and version are kept for records and are not changed here.`,
+    body: releaseMode
+      ? `Choose what ${brandWordmark} sends you. Your signup build and version are kept for records and are not changed here.`
+      : `Choose what ${brandWordmark} sends you.`,
     button: "Save preferences",
     saved_title: "Preferences saved",
     saved_heading: "Preferences saved",
@@ -486,7 +499,7 @@ export function reconfirmResultPage(opts: {
 export function resendPage(opts: {
   ctx: PageContext;
   token: string;
-  state: "expired" | "invalid" | "sent";
+  state: "expired" | "invalid" | "sent" | "throttled";
 }): string {
   if (opts.state === "sent") {
     return simplePage({
@@ -495,6 +508,16 @@ export function resendPage(opts: {
       title: "Confirmation sent",
       heading: "Sent. Check your inbox.",
       body: "A fresh confirmation link is on its way to the address this email was sent to.",
+    });
+  }
+
+  if (opts.state === "throttled") {
+    return simplePage({
+      origin: opts.ctx.origin,
+      brand: opts.ctx.brand,
+      title: "Confirmation already sent",
+      heading: "A link was already sent recently",
+      body: "A confirmation link was already sent to this address recently. Check your inbox and spam folder, or try again later.",
     });
   }
 

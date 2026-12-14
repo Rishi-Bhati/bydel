@@ -80,7 +80,7 @@ export function renderMarkdown(markdown: string): string {
       flushList();
       const level = heading[1]!.length + 1; // h2..h4: the email has its own h1 wordmark
       const size = level === 2 ? "24px" : level === 3 ? "20px" : "17px";
-      blocks.push(`<h${level} style="${H.replace("20px", size)}">${inline(heading[2]!)}</h${level}>`);
+      blocks.push(`<h${level} ${H.replace("20px", size)}>${inline(heading[2]!)}</h${level}>`);
       continue;
     }
 
@@ -132,14 +132,22 @@ export function renderMarkdown(markdown: string): string {
 
 /** Plain text alternative, generated from the same source. */
 export function renderText(markdown: string): string {
-  return markdown
+  const urls: string[] = [];
+  const text = markdown
     .replace(/\r\n?/g, "\n")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)")
+    .replace(/(?:https?:\/\/|mailto:)[^\s)>]+/gi, (match) => {
+      const idx = urls.length;
+      urls.push(match);
+      return `\u0000URL${idx}\u0000`;
+    })
     .replace(/[*_~`]/g, "")
+    .replace(/\u0000URL(\d+)\u0000/g, (_m, i: string) => urls[Number(i)] ?? "")
     .replace(/^[-*+]\s+/gm, "- ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+  return text;
 }
 
 /** A short, safe version of a subject or preview line: no CR/LF, no markup. */

@@ -687,7 +687,11 @@ export async function sendCampaignBatch(
   const candidates = await fetchCampaignBatchCandidates(env, projectId, campaignId, campaign.category_id, limit);
 
   if (!candidates.length) {
-    await db.setCampaignStatus(campaignId, "sent", now());
+    const counts = await db.getCampaignRecipientCounts(campaignId);
+    await db.setCampaignStatus(campaignId, "sent", now(), {
+      sent: counts.sent,
+      failed: counts.failed,
+    });
     return {
       campaignId,
       projectId,

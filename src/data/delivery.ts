@@ -1119,6 +1119,9 @@ export async function getDashboardLatency(env: Env, f: DashboardFilter): Promise
 
 export interface DashboardBreakdownRow {
   key: string;
+  label?: string;
+  project_id?: string;
+  project_name?: string;
   handed: number;
   delivered: number;
   failed: number;
@@ -1171,14 +1174,34 @@ export async function getDashboardBreakdowns(env: Env, f: DashboardFilter) {
     ).bind(...mc.args).all<{ key: string; status: string; n: number | null }>();
     return breakdownFromRows(results ?? []);
   };
-  const byCampaign = await msgBreakdown("m.campaign_id", "m.campaign_id IS NOT NULL");
+  const byCampaign = (await msgBreakdown("m.campaign_id", "m.campaign_id IS NOT NULL")).slice(0, 20);
+  if (byCampaign.length) {
+    const placeholders = byCampaign.map(() => "?").join(", ");
+    const { results: campRows } = await env.DB.prepare(
+      `SELECT c.id, c.subject, c.project_id, p.name AS project_name
+       FROM campaigns c
+       LEFT JOIN projects p ON p.id = c.project_id
+       WHERE c.id IN (${placeholders})`,
+    )
+      .bind(...byCampaign.map((r) => r.key))
+      .all<{ id: string; subject: string; project_id: string; project_name: string | null }>();
+    const metaById = new Map((campRows ?? []).map((c) => [c.id, c]));
+    for (const row of byCampaign) {
+      const meta = metaById.get(row.key);
+      if (meta) {
+        row.label = meta.subject || row.key;
+        row.project_id = meta.project_id;
+        row.project_name = meta.project_name || meta.project_id;
+      }
+    }
+  }
   const byDomain = await msgBreakdown("m.to_domain", "m.to_domain IS NOT NULL AND m.to_domain <> ''");
   return {
     by_connection: byConnection,
     by_project: byProject,
     by_category: byCategory,
     by_type: byType,
-    by_campaign: byCampaign.slice(0, 20),
+    by_campaign: byCampaign,
     by_domain: byDomain.slice(0, 20),
   };
 }

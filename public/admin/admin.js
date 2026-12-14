@@ -407,6 +407,7 @@ function switchProject(pid) {
   rememberProject(pid);
   state.data = {};
   state.counts = {};
+  state.categories = null;
   mail.resetMailScreens();
   config.resetConfigScreens?.();
   sec.resetSecurityScreens?.();
@@ -421,6 +422,7 @@ async function loadCounts() {
   const base = `/projects/${encodeURIComponent(pid)}`;
   await Promise.allSettled([
     api(`${base}/overview?days=7`).then((r) => { if (pid === state.projectId) state.counts.subscribers = r.cards.subscribed; }),
+    api(`${base}/categories`).then((r) => { if (pid === state.projectId) { state.categories = r.rows || []; render(); } }),
     api(`${base}/campaigns`).then((r) => { if (pid === state.projectId) state.counts.campaigns = r.rows.length; }),
     api(`${base}/sequences`).then((r) => { if (pid === state.projectId) state.counts.sequences = r.rows.filter((s) => s.status !== "archived").length; }),
     api(`${base}/outbox`).then((r) => { if (pid === state.projectId) state.counts.outbox = r.rows.length; }),
@@ -449,7 +451,7 @@ async function onRoute() {
     || (state.projectId && known(state.projectId) && state.projectId)
     || (known(storedProject()) && storedProject())
     || (known("default") && "default")
-    || state.projects?.[0]?.id;
+    || [...(state.projects || [])].sort((a, b) => a.id.localeCompare(b.id))[0]?.id;
   if (next.scope === "project") {
     const pid = pickProject();
     if (!pid) { navigate(ihref("all")); return; }

@@ -7,6 +7,21 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Markdown headings in rendered emails no longer have a double-wrapped `style` attribute, so headings display with their intended styling.
+- Campaign `sent_count` now counts only messages handed off or sent, excluding skipped (unsubscribed, erased, or suppressed) recipients.
+- Plain-text email rendering now preserves underscores inside confirmation and action URLs instead of stripping them as Markdown emphasis, and "Send a new link" on the confirmation page re-sends for pending subscribers or shows a clear notice when throttled.
+- Public signup validation errors now show the specific reason (such as entering a valid email address or name) on the hosted page and in JSON responses without revealing whether an address is already subscribed.
+- Visiting `/p/<project>` (or `/` on the default project) now redirects to the hosted subscribe page instead of returning a bare JSON 404.
+- Opening an uncustomized template in the admin Templates screen no longer triggers a 404 console error.
+- Admin action buttons (including "Send test") are now disabled while their request is in flight so double-clicks cannot send duplicate requests.
+- Sequence detail stats now return per-step enrolled, active, completed, and exited counts even before any step emails are sent.
+- Instance email dashboard charts and breakdowns now label unknown rows "Other" and show campaign names alongside their project name instead of bare IDs.
+- Admin subscriber search now accepts `?q=` as well as `?query=`.
+- Admin now opens on the last-used project, falling back to `default` and then the first project alphabetically.
+- Newsletter projects without release categories now show neutral newsletter copy and hide app-release widgets, beta/stable channel selectors, platform filters, and the beta onboarding preset.
+- Senders that have never been checked now show "not checked" instead of "checked".
+- The Categories screen now explains next to the `welcome` category that welcome mail is sent on signup only when confirmation is off.
+- The Security screen now lists active admin sessions with per-session revoke and "Log out everywhere" controls.
 - Unsubscribe, manage, confirmation, and reconfirmation links now preserve each project's custom host or `/p/<project>` base path instead of falling back to the default project path.
 - Campaign batch delivery now excludes addresses recorded in `suppression_hashes` (previously erased addresses) so suppressed recipients never receive campaign mail.
 - The first-run setup page and the CLI authorize page rendered without styling; they now use the admin sign-in design.

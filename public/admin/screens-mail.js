@@ -11,6 +11,7 @@ import {
   fmtDateTime,
   fmtNum,
   fmtWhen,
+  hasReleaseCategories,
   href,
   markDirty,
   clearDirty,
@@ -154,6 +155,7 @@ export function renderOverview(canvas) {
   }
 
   const animate = !local.hasRevealedOverview;
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
   const c = d.cards;
   const series = d.series || [];
   const today = series.length ? series[series.length - 1].n || 0 : 0;
@@ -161,28 +163,31 @@ export function renderOverview(canvas) {
   const cumulative = series.map((p) => (running += p.n || 0));
 
   const count = (fig, val) => { if (animate && val !== null && val !== undefined) animateNumber(fig.valueEl, val, { animate: true }); return fig; };
+  const unsubFig = count(figure({ value: fmtNum(c.unsubscribed), label: `Unsubscribed · ${fmtNum(c.bounced)} bounced · ${fmtNum(c.complained)} complained`, tone: "off" }), c.unsubscribed);
   const primary = el(
     "div",
     { class: "figures" },
     count(figure({ value: fmtNum(c.subscribed), label: "Subscribed", tone: "ok", note: `+${fmtNum(today)} today`, noteTone: today > 0 ? "ok" : "", extra: sparkWithEnd(cumulative, { label: `Signups over the last ${series.length} days` }) }), c.subscribed),
     count(figure({ value: fmtNum(c.pending), label: "Pending confirmation", tone: "wait", note: `${pct(c.pending, c.pending + c.subscribed)} unconfirmed` }), c.pending),
-    count(figure({ value: fmtNum(c.skipped), label: "Skipped installs", tone: c.skipped === null ? "off" : "", note: c.skipped === null ? "quiet" : "devices" }), c.skipped),
+    releaseMode
+      ? count(figure({ value: fmtNum(c.skipped), label: "Skipped installs", tone: c.skipped === null ? "off" : "", note: c.skipped === null ? "quiet" : "devices" }), c.skipped)
+      : unsubFig,
     count(figure({ value: fmtNum(c.totalReached), label: "Total reached" }), c.totalReached),
   );
-  const secondary = el(
+  const secondary = releaseMode ? el(
     "div",
     { class: "figures is-secondary" },
     count(figure({ value: fmtNum(c.betaPreference), label: "Beta preference", tone: "beta" }), c.betaPreference),
     count(figure({ value: fmtNum(c.betaSignups), label: "Beta signups" }), c.betaSignups),
     count(figure({ value: fmtNum(c.betaCurrent), label: "Currently on beta" }), c.betaCurrent),
-    count(figure({ value: fmtNum(c.unsubscribed), label: `Unsubscribed · ${fmtNum(c.bounced)} bounced · ${fmtNum(c.complained)} complained`, tone: "off" }), c.unsubscribed),
-  );
+    unsubFig,
+  ) : null;
   canvas.appendChild(row("METER", el(
     "div",
     {},
     primary,
     secondary,
-    c.skipped === null ? el("div", { class: "figure-foot-note" }, "Skipped stays at — until an app build with the prompt reports prompt_shown.") : null,
+    releaseMode && c.skipped === null ? el("div", { class: "figure-foot-note" }, "Skipped stays at — until an app build with the prompt reports prompt_shown.") : null,
   ), { flush: true, node: "live" }));
 
   const chartBox = el("div", { class: "chart" });
@@ -198,28 +203,27 @@ export function renderOverview(canvas) {
   // Measure after insertion so the chart draws at its real width.
   requestAnimationFrame(() => { if (chartBox.isConnected) renderSignupsChart(chartBox, series, { animate, legendEl: legend, readoutEl: readout }); });
 
-  const f = d.funnel || {};
-  const shown = Number(f.promptShown || 0);
-  const funnel = barRows([
-    { label: "Prompt shown", value: shown, tone: "ink" },
-    { label: "Deferred / never", value: Number(f.deferredOrNever || 0), tone: "wait", note: pct(Number(f.deferredOrNever || 0), shown) },
-    { label: "Subscribed", value: Number(f.subscribedEvents || 0), tone: "ok", note: pct(Number(f.subscribedEvents || 0), shown) },
-  ], { animate, label: "Prompt funnel" });
-  canvas.appendChild(row("FLOW", el(
-    "div",
-    { class: "split" },
-    el("div", { class: "pane" }, sectionHead("Prompt funnel", el("span", { class: "section-meta" }, "install events")), funnel, el("p", { class: "prose-note", style: "margin-top:16px" }, "Skipped counts installs (devices), not people; one person on two devices can count twice. Website signups have no install and count only as Subscribed.")),
-    el("div", { class: "pane" }, sectionHead("Channel split", el("span", { class: "section-meta" }, `${fmtNum(c.subscribed)} confirmed`)), splitBar({ beta: c.betaPreference, stable: Math.max(0, c.subscribed - c.betaPreference) }), kvList([
-      ["Wants beta + stable (preference)", fmtNum(c.betaPreference)],
-      ["Signed up from a beta build", fmtNum(c.betaSignups)],
-      ["Currently seen on beta", fmtNum(c.betaCurrent)],
-      ["Signed up on the website", fmtNum(c.website)],
-    ], "kv-tight")),
-  ), { flush: true }));
+  if (releaseMode) {
+    const f = d.funnel || {};
+    const shown = Number(f.promptShown || 0);
+    const funnel = barRows([
+      { label: "Prompt shown", value: shown, tone: "ink" },
+      { label: "Deferred / never", value: Number(f.deferredOrNever || 0), tone: "wait", note: pct(Number(f.deferredOrNever || 0), shown) },
+      { label: "Subscribed", value: Number(f.subscribedEvents || 0), tone: "ok", note: pct(Number(f.subscribedEvents || 0), shown) },
+    ], { animate, label: "Prompt funnel" });
+    canvas.appendChild(row("FLOW", el(
+      "div",
+      { class: "split" },
+      el("div", { class: "pane" }, sectionHead("Prompt funnel", el("span", { class: "section-meta" }, "install events")), funnel, el("p", { class: "prose-note", style: "margin-top:16px" }, "Skipped counts installs (devices), not people; one person on two devices can count twice. Website signups have no install and count only as Subscribed.")),
+      el("div", { class: "pane" }, sectionHead("Channel split", el("span", { class: "section-meta" }, `${fmtNum(c.subscribed)} confirmed`)), splitBar({ beta: c.betaPreference, stable: Math.max(0, c.subscribed - c.betaPreference) }), kvList([
+        ["Wants beta + stable (preference)", fmtNum(c.betaPreference)],
+        ["Signed up from a beta build", fmtNum(c.betaSignups)],
+        ["Currently seen on beta", fmtNum(c.betaCurrent)],
+        ["Signed up on the website", fmtNum(c.website)],
+      ], "kv-tight")),
+    ), { flush: true }));
+  }
 
-  const platNode = d.platforms?.length
-    ? barRows(d.platforms.map((p) => ({ label: p.platform, value: p.n, mono: true })), { animate, label: "Confirmed subscribers by platform" })
-    : el("p", { class: "prose-note" }, "No confirmed platform records yet.");
   const used = d.sending?.sentToday ?? 0;
   const limit = d.sending?.dailyLimit ?? 90;
   const isFull = used >= limit;
@@ -230,16 +234,24 @@ export function renderOverview(canvas) {
     meterTicks(used, limit),
     el("p", { class: "prose-note" }, isFull ? "Daily limit reached. The next batch goes out after the UTC midnight reset." : `${fmtNum(limit - used)} sends left today before the daily cap pauses batches until tomorrow.`),
   );
-  canvas.appendChild(row("NODES", el("div", { class: "split" }, el("div", { class: "pane" }, sectionHead("Platforms", el("span", { class: "section-meta" }, "confirmed")), platNode), el("div", { class: "pane" }, capNode)), { flush: true }));
+  if (releaseMode) {
+    const platNode = d.platforms?.length
+      ? barRows(d.platforms.map((p) => ({ label: p.platform, value: p.n, mono: true })), { animate, label: "Confirmed subscribers by platform" })
+      : el("p", { class: "prose-note" }, "No confirmed platform records yet.");
+    canvas.appendChild(row("NODES", el("div", { class: "split" }, el("div", { class: "pane" }, sectionHead("Platforms", el("span", { class: "section-meta" }, "confirmed")), platNode), el("div", { class: "pane" }, capNode)), { flush: true }));
+  } else {
+    canvas.appendChild(row("CAP", capNode));
+  }
 
+  const recentCols = [
+    ["Subject", false, (r) => el("span", { class: "cell-primary" }, r.subject)],
+    ...(releaseMode ? [["Audience", false, (r) => el("span", { class: "cell-mono" }, `${audienceLabel(r.audience)}${r.platform ? ` · ${r.platform}` : ""}`)]] : []),
+    ["Status", false, (r) => tag(r.status, r.status)],
+    ["Progress", true, (r) => (r.status === "draft" ? "—" : `${r.sent_count}/${r.total}${r.failed_count ? ` (${r.failed_count} failed)` : ""}`)],
+    ["Created", true, (r) => fmtWhen(r.created_at)],
+  ];
   const recentNode = d.recent?.length
-    ? dataTable([
-        ["Subject", false, (r) => el("span", { class: "cell-primary" }, r.subject)],
-        ["Audience", false, (r) => el("span", { class: "cell-mono" }, `${audienceLabel(r.audience)}${r.platform ? ` · ${r.platform}` : ""}`)],
-        ["Status", false, (r) => tag(r.status, r.status)],
-        ["Progress", true, (r) => (r.status === "draft" ? "—" : `${r.sent_count}/${r.total}${r.failed_count ? ` (${r.failed_count} failed)` : ""}`)],
-        ["Created", true, (r) => fmtWhen(r.created_at)],
-      ], d.recent, { onRowClick: (r) => navigate(href("campaigns", r.id)), caption: "Recent campaigns" })
+    ? dataTable(recentCols, d.recent, { onRowClick: (r) => navigate(href("campaigns", r.id)), caption: "Recent campaigns" })
     : emptyState({ title: "No campaigns yet", body: "Drafts and sent campaigns show up here." });
   canvas.appendChild(row("MAIL", el("div", {}, sectionHead("Recent campaigns", el("a", { href: href("campaigns"), class: "section-meta" }, "All campaigns →")), recentNode)));
 
@@ -265,17 +277,18 @@ export function renderSubscribers(canvas) {
     onInput: debounce((e) => { f.query = e.target.value.trim(); f.page = 1; loadSubscribers(); }, 300),
   });
   const setFilter = (key) => (v) => { f[key] = v; f.page = 1; loadSubscribers(); };
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
 
   canvas.appendChild(row("FILTER", el(
     "div",
     { class: "filter-grid", role: "search" },
     el("div", { class: "field filter-search" }, el("label", { class: "field-label", for: "sub-search" }, "Search"), searchInput),
     makeSelect("f-status", "Status", f.status, [["", "All"], ["subscribed", "subscribed"], ["pending", "pending"], ["unsubscribed", "unsubscribed"], ["bounced", "bounced"], ["complained", "complained"]], setFilter("status")),
-    makeSelect("f-channel", "Wants", f.channel, [["", "All"], ["stable", "stable"], ["beta", "beta"]], setFilter("channel")),
-    makeSelect("f-signup", "Signup build", f.signupBuild, [["", "All"], ["stable", "stable"], ["beta", "beta"], ["website", "website"], ["unknown", "unknown"]], setFilter("signupBuild")),
-    makeSelect("f-current", "Current build", f.currentBuild, [["", "All"], ["stable", "stable"], ["beta", "beta"], ["unknown", "unknown"]], setFilter("currentBuild")),
-    makeSelect("f-platform", "Platform", f.platform, [["", "All"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["website", "website"]], setFilter("platform")),
-    makeSelect("f-source", "Source", f.source, [["", "All"], ["website", "website"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["unknown", "unknown"]], setFilter("source")),
+    releaseMode ? makeSelect("f-channel", "Wants", f.channel, [["", "All"], ["stable", "stable"], ["beta", "beta"]], setFilter("channel")) : null,
+    releaseMode ? makeSelect("f-signup", "Signup build", f.signupBuild, [["", "All"], ["stable", "stable"], ["beta", "beta"], ["website", "website"], ["unknown", "unknown"]], setFilter("signupBuild")) : null,
+    releaseMode ? makeSelect("f-current", "Current build", f.currentBuild, [["", "All"], ["stable", "stable"], ["beta", "beta"], ["unknown", "unknown"]], setFilter("currentBuild")) : null,
+    releaseMode ? makeSelect("f-platform", "Platform", f.platform, [["", "All"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["website", "website"]], setFilter("platform")) : null,
+    releaseMode ? makeSelect("f-source", "Source", f.source, [["", "All"], ["website", "website"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["unknown", "unknown"]], setFilter("source")) : null,
   )));
 
   // Results live in their own slot so typing in search never rebuilds the filter controls.
@@ -297,6 +310,7 @@ function renderSubscribersResults() {
   if (d.error) { if (headerSub) headerSub.textContent = "Subscribers did not load"; resultsSlot.replaceChildren(errorRow("Subscribers did not load.", d.error, loadSubscribers)); return; }
   if (headerSub) headerSub.replaceChildren(el("span", { class: "mono" }, fmtNum(d.total)), d.total === 1 ? " subscriber matches" : " subscribers match");
 
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
   if (!d.rows.length) {
     const hasFilters = Boolean(f.query || f.status || f.channel || f.signupBuild || f.currentBuild || f.platform || f.source);
     resultsSlot.replaceChildren(row("0", emptyState(hasFilters
@@ -305,19 +319,27 @@ function renderSubscribersResults() {
           body: "Loosen a filter or clear them all.",
           action: el("button", { type: "button", class: "btn btn-sm", onClick: () => { local.subFilters = { query: "", status: "", channel: "", signupBuild: "", currentBuild: "", platform: "", source: "", page: 1 }; render(); loadSubscribers(); } }, "Clear filters"),
         }
-      : { title: "No subscribers yet", body: "The first ones arrive from the website signup form or the in-app release-notes prompt." })));
+      : {
+          title: "No subscribers yet",
+          body: releaseMode
+            ? "The first ones arrive from the website signup form or the in-app release-notes prompt."
+            : "The first ones arrive from the signup form or an import.",
+        })));
     return;
   }
 
-  const table = dataTable([
+  const subCols = [
     ["Subscriber", false, (s) => el("div", {}, el("div", { class: "cell-primary mono" }, s.email), s.name ? el("div", { class: "cell-secondary" }, s.name) : null)],
     ["Status", false, (s) => tag(s.status, s.status)],
-    ["Signed up from", false, (s) => tag(s.signup_build_channel, s.signup_build_channel === "beta" ? "beta" : "stable")],
-    ["Wants", false, (s) => tag(s.channel === "beta" ? "beta + stable" : "stable only", s.channel)],
-    ["Platforms", false, (s) => el("span", { class: "cell-mono" }, (s.platforms?.length ? s.platforms.map((p) => p.platform).join(", ") : s.source) || "—")],
-    ["Signup ver", false, (s) => el("span", { class: "cell-mono" }, s.signup_version || "—")],
+    ...(releaseMode ? [
+      ["Signed up from", false, (s) => tag(s.signup_build_channel, s.signup_build_channel === "beta" ? "beta" : "stable")],
+      ["Wants", false, (s) => tag(s.channel === "beta" ? "beta + stable" : "stable only", s.channel)],
+      ["Platforms", false, (s) => el("span", { class: "cell-mono" }, (s.platforms?.length ? s.platforms.map((p) => p.platform).join(", ") : s.source) || "—")],
+      ["Signup ver", false, (s) => el("span", { class: "cell-mono" }, s.signup_version || "—")],
+    ] : []),
     ["Created", true, (s) => fmtWhen(s.created_at)],
-  ], d.rows, { activeId: local.activeSubId, onRowClick: openSubscriberDrawer, caption: "Subscribers" });
+  ];
+  const table = dataTable(subCols, d.rows, { activeId: local.activeSubId, onRowClick: openSubscriberDrawer, caption: "Subscribers" });
 
   const totalPages = Math.max(1, Math.ceil(d.total / d.limit));
   const pager = el("nav", { class: "pager", "aria-label": "Pages" },
@@ -362,6 +384,7 @@ function openSubscriberDrawer(sub, rowEl) {
     } catch (err) { toast(`Update failed (${err.code}).`, "error"); }
   };
 
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
   const platRows = sub.platforms?.length
     ? kvList(sub.platforms.map((p) => [p.platform, `${p.version || "—"} · ${p.build || "—"} · ${fmtWhen(p.lastSeen)}`]))
     : el("p", { class: "prose-note" }, "No app platform pings recorded.");
@@ -371,8 +394,8 @@ function openSubscriberDrawer(sub, rowEl) {
   openDrawer(sub.email, [
     section("Record", kvList([
       ["Status", tag(sub.status, sub.status)],
-      ["Wants", tag(sub.channel === "beta" ? "beta + stable" : "stable only", sub.channel)],
-      ["Linked installs", fmtNum(sub.linkedInstalls)],
+      releaseMode ? ["Wants", tag(sub.channel === "beta" ? "beta + stable" : "stable only", sub.channel)] : null,
+      releaseMode ? ["Linked installs", fmtNum(sub.linkedInstalls)] : null,
       ["Created", fmtDateTime(sub.created_at)],
       sub.confirm_expires_at ? ["Confirm link expires", fmtDateTime(sub.confirm_expires_at)] : null,
       ["Confirmed", fmtDateTime(sub.confirmed_at)],
@@ -381,17 +404,17 @@ function openSubscriberDrawer(sub, rowEl) {
       ["Updated", fmtDateTime(sub.updated_at)],
       ["ID", sub.id],
     ])),
-    section("Provenance", el("p", { class: "prose-note" }, "Where this person signed up. Never overwritten by later app updates."), kvList([
+    releaseMode ? section("Provenance", el("p", { class: "prose-note" }, "Where this person signed up. Never overwritten by later app updates."), kvList([
       ["Signed up from", sub.signup_build_channel],
       ["Signup version", sub.signup_version || "—"],
       ["Source", sub.source],
-    ])),
-    section("Platforms", platRows),
+    ])) : null,
+    releaseMode ? section("Platforms", platRows) : null,
     section("Actions", el("div", { class: "drawer-actions" },
       nameForm,
       el("div", { class: "btn-group" },
-        el("button", { type: "button", class: "btn btn-sm", disabled: sub.channel === "stable", onClick: () => patchField({ channel: "stable" }, "Switched to stable only.") }, "Switch to stable"),
-        el("button", { type: "button", class: "btn btn-sm", disabled: sub.channel === "beta", onClick: () => patchField({ channel: "beta" }, "Switched to beta + stable.") }, "Switch to beta"),
+        releaseMode ? el("button", { type: "button", class: "btn btn-sm", disabled: sub.channel === "stable", onClick: () => patchField({ channel: "stable" }, "Switched to stable only.") }, "Switch to stable") : null,
+        releaseMode ? el("button", { type: "button", class: "btn btn-sm", disabled: sub.channel === "beta", onClick: () => patchField({ channel: "beta" }, "Switched to beta + stable.") }, "Switch to beta") : null,
         sub.status !== "unsubscribed" ? el("button", { type: "button", class: "btn btn-sm", onClick: () => patchField({ status: "unsubscribed" }, `Unsubscribed ${sub.email}.`) }, "Unsubscribe") : null,
       ),
       el("div", {}, confirmButton({
@@ -425,16 +448,18 @@ export function renderCampaignsList(canvas) {
     return;
   }
 
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
   const catLabel = (id) => local.categories?.find((c) => c.id === id)?.label || id || "—";
-  canvas.appendChild(row(`${d.rows.length}`, dataTable([
+  const campCols = [
     ["Subject", false, (c) => el("div", {}, el("div", { class: "cell-primary" }, c.subject), c.preview ? el("div", { class: "cell-secondary" }, c.preview) : null)],
     ["Category", false, (c) => el("span", { class: "cell-mono" }, catLabel(c.category_id))],
-    ["Audience", false, (c) => el("span", { class: "cell-mono" }, `${audienceLabel(c.audience)}${c.platform ? ` · ${c.platform}` : ""}`)],
+    ...(releaseMode ? [["Audience", false, (c) => el("span", { class: "cell-mono" }, `${audienceLabel(c.audience)}${c.platform ? ` · ${c.platform}` : ""}`)]] : []),
     ["Status", false, (c) => tag(c.status, c.status)],
     ["Sent / total", true, (c) => (c.status === "draft" || c.status === "cancelled" ? `~${fmtNum(c.estimated)} est.` : `${fmtNum(c.sent_count)} / ${fmtNum(c.total)}${c.failed_count ? ` (${c.failed_count} failed)` : ""}`)],
     ["Created", true, (c) => fmtWhen(c.created_at)],
     ["Sent", true, (c) => (c.sent_at ? fmtWhen(c.sent_at) : c.scheduled_at ? `sched. ${fmtWhen(c.scheduled_at)}` : fmtWhen(c.sent_at))],
-  ], d.rows, { onRowClick: (c) => navigate(href("campaigns", c.id)), caption: "Campaigns" })));
+  ];
+  canvas.appendChild(row(`${d.rows.length}`, dataTable(campCols, d.rows, { onRowClick: (c) => navigate(href("campaigns", c.id)), caption: "Campaigns" })));
 }
 
 export function renderCampaignComposer(canvas) {
@@ -449,13 +474,14 @@ export function renderCampaignComposer(canvas) {
   if (comp.error) { canvas.appendChild(errorRow("The campaign did not load.", comp.error, () => loadCampaignDetail(state.route.param))); return; }
 
   const c = comp.data;
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
   const locked = c.status !== "draft";
   const scheduleLocked = c.status !== "draft" && c.status !== "queued" && c.status !== "cancelled";
-  const subjInput = el("input", { id: "c-subject", type: "text", value: c.subject, maxlength: 200, disabled: locked, placeholder: "Release notes for 1.2", onInput: () => { c.subject = subjInput.value; comp.dirty = true; markDirty("campaign edits"); } });
+  const subjInput = el("input", { id: "c-subject", type: "text", value: c.subject, maxlength: 200, disabled: locked, placeholder: releaseMode ? "Release notes for 1.2" : "Weekly update", onInput: () => { c.subject = subjInput.value; comp.dirty = true; markDirty("campaign edits"); } });
   const prevInput = el("input", { id: "c-preview", type: "text", value: c.preview, maxlength: 250, disabled: locked, placeholder: "The line inboxes show after the subject", onInput: () => { c.preview = prevInput.value; comp.dirty = true; markDirty("campaign edits"); } });
   const schedInput = el("input", { id: "c-scheduled-at", type: "text", class: "mono", value: formatScheduleInput(c.scheduled_at), disabled: scheduleLocked, placeholder: "2026-12-31T15:00Z (blank = send now)", onInput: () => { c.scheduled_at = schedInput.value; comp.dirty = true; markDirty("campaign edits"); } });
   const bodyArea = el("textarea", {
-    id: "c-body", class: "mono-area", disabled: locked, placeholder: "## What changed\n\nWrite in Markdown…", "aria-describedby": "c-body-hint",
+    id: "c-body", class: "mono-area", disabled: locked, placeholder: releaseMode ? "## What changed\n\nWrite in Markdown…" : "## Hello\n\nWrite in Markdown…", "aria-describedby": "c-body-hint",
     onInput: () => { c.body_md = bodyArea.value; comp.dirty = true; markDirty("campaign edits"); },
     onKeydown: (e) => {
       if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -601,7 +627,7 @@ export function renderCampaignComposer(canvas) {
     el("div", { class: "form-grid-2" }, catSel, laySel),
     chosenCat?.type === "important" ? el("div", { class: "alert", role: "note" }, el("div", {}, el("p", { class: "alert-title" }, "Important mail goes to everyone"), el("p", { class: "prose-note" }, "Important messages ignore topic opt-outs. Use it only for things every subscriber must know, such as a security notice."))) : null,
     fieldWrap("c-scheduled-at", "Schedule send (UTC ISO-8601, optional)", schedInput, "Leave blank to send when queued. Max 1 year ahead."),
-    el("div", { class: "form-grid-2" }, audSel, platSel),
+    releaseMode || (c.audience && c.audience !== "all") || Boolean(c.platform) ? el("div", { class: "form-grid-2" }, audSel, platSel) : null,
     el("div", { class: "field" },
       el("label", { class: "field-label", for: "c-body" }, "Body (Markdown)"),
       bodyArea,
@@ -697,7 +723,11 @@ async function openOutboxMessage(row, rowEl) {
 export async function loadOverview() {
   local.overviewData = null; render();
   try {
-    const res = await papi(`/overview?days=${local.overviewDays}`);
+    const [res, cats] = await Promise.all([
+      papi(`/overview?days=${local.overviewDays}`),
+      state.categories ? Promise.resolve(null) : papi("/categories").catch(() => ({ rows: [] })),
+    ]);
+    if (cats) { local.categories = cats.rows || []; state.categories = local.categories; }
     local.overviewData = res;
     state.counts.subscribers = res.cards.subscribed;
     render();
@@ -706,14 +736,20 @@ export async function loadOverview() {
 
 export async function loadSubscribers() {
   try {
-    const res = await papi(`/subscribers${queryString({ ...local.subFilters, limit: 25 })}`);
+    const hadCategories = Boolean(state.categories);
+    const [res, cats] = await Promise.all([
+      papi(`/subscribers${queryString({ ...local.subFilters, limit: 25 })}`),
+      hadCategories ? Promise.resolve(null) : papi("/categories").catch(() => ({ rows: [] })),
+    ]);
+    if (cats) { local.categories = cats.rows || []; state.categories = local.categories; }
     local.subData = res;
     if (local.activeSubId) {
       const updated = res.rows.find((r) => r.id === local.activeSubId);
       if (updated) openSubscriberDrawer(updated);
       else closeDrawer({ restoreFocus: false });
     }
-    renderSubscribersResults();
+    if (!hadCategories && cats) render();
+    else renderSubscribersResults();
   } catch (err) { if (err.status !== 401) { local.subData = { error: err.code }; renderSubscribersResults(); } }
 }
 
@@ -732,6 +768,7 @@ async function loadComposerLists() {
   if (local.categories && local.layouts) return;
   const [cats, lays] = await Promise.all([papi("/categories").catch(() => ({ rows: [] })), papi("/layouts").catch(() => ({ rows: [] }))]);
   local.categories = cats.rows || [];
+  state.categories = local.categories;
   local.layouts = lays.rows || [];
 }
 

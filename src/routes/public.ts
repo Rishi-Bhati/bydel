@@ -27,6 +27,7 @@ import {
 } from "../data";
 import type { ResolvedProject } from "../resolve";
 import { buildConfirmEmailUrl, buildSubscriberEmailLinks } from "../email-links";
+import { hasReleaseCategories } from "../email-config";
 import { fail, html, json, methodNotAllowed, ok, redirect, str, type Json } from "../http";
 import { sendImmediateMessage } from "../delivery";
 import {
@@ -99,6 +100,21 @@ const EVENT_WIRE_TO_DB: Record<string, DbInstallEvent> = {
   // Legacy v0 aliases accepted per SPEC §2.3
   deferred: "deferred",
   never: "never",
+};
+
+const SUBSCRIBE_ERROR_MESSAGES: Record<string, string> = {
+  invalid_email: "Enter a valid email address.",
+  invalid_name: "Enter your name.",
+  invalid_body: "Enter a valid email address.",
+  disposable_email: "Use a permanent email address rather than a disposable one.",
+  signup_closed: "New subscriptions are currently closed.",
+  rate_limited: "Too many requests. Try again in a few minutes.",
+  too_many_requests: "Too many requests. Try again in a few minutes.",
+  challenge_required: "Complete the verification check to finish subscribing.",
+  invalid_channel: "That channel is not available for this project.",
+  invalid_topics: "One or more selected topics are not available.",
+  invalid_platform: "That platform is not supported for this project.",
+  invalid_install_id: "Invalid installation identifier.",
 };
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -205,6 +221,13 @@ export async function handlePublic(
   }
 
   // --- Public Pages -------------------------------------------------------
+  if (path === "/") {
+    if (method === "GET" || method === "HEAD") {
+      return redirect(`${resolved.basePath}/subscribe${url.search}`, 302);
+    }
+    return methodNotAllowed(["GET", "HEAD"]);
+  }
+
   if (path === "/subscribe") {
     if (method !== "GET") return methodNotAllowed(["GET"]);
     return subscribeGet(env, url, db, resolved);
@@ -357,11 +380,15 @@ async function loadPageContext(
   url: URL,
   db: ProjectScope,
   resolved: ResolvedProject,
+  preloadedCategories?: CategoryRow[],
 ): Promise<PageContext> {
   const origin = url.origin || siteOrigin(env);
   const brand = brandFromConfig(resolved.config.brand, origin);
-  const rows = await db.listPageTexts();
-  const texts = resolvePageTexts(rows, brand.wordmark);
+  const [rows, categories] = await Promise.all([
+    db.listPageTexts(),
+    preloadedCategories ? Promise.resolve(preloadedCategories) : db.listCategories(),
+  ]);
+  const texts = resolvePageTexts(rows, brand.wordmark, hasReleaseCategories(categories));
   return { origin, basePath: resolved.basePath, brand, texts };
 }
 
@@ -603,7 +630,11 @@ async function getConfigV1(
     getProjectAttackModeStatus(env, db.projectId, resolved.config),
   ]);
 
-  const texts = resolvePageTexts(pageTextRows, resolved.config.brand.wordmark);
+  const texts = resolvePageTexts(
+    pageTextRows,
+    resolved.config.brand.wordmark,
+    hasReleaseCategories(categories),
+  );
   const instConfirm = instanceDefaults.confirmation;
   const attackFallbackActive = attackStatus.active && resolved.config.confirmation.attack_fallback;
   const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
@@ -1017,23 +1048,13 @@ async function subscribeV1(
       );
     }
 
-    const messageMap: Record<string, string> = {
-      invalid_email: "Please enter a valid email address.",
-      disposable_email: "Please use a permanent email address rather than a disposable one.",
-      signup_closed: "New subscriptions are currently closed.",
-      rate_limited: "Too many requests. Please try again in a few minutes.",
-      too_many_requests: "Too many requests. Please try again in a few minutes.",
-      challenge_required: "Please complete the verification check to finish subscribing.",
-      invalid_channel: "That channel is not available for this project.",
-      invalid_topics: "One or more selected topics are not available.",
-    };
     return pageResponse(
       simplePage({
         origin: ctx.origin,
         brand: ctx.brand,
         title: "Subscription error",
         heading: "Could not subscribe",
-        body: messageMap[outcome.error] ?? "Please check your details and try again.",
+        body: SUBSCRIBE_ERROR_MESSAGES[outcome.error] ?? "Check your details and try again.",
         actionLabel: "Back to signup form",
         actionHref: `${resolved.basePath}/subscribe`,
       }),
@@ -1051,7 +1072,8 @@ async function subscribeV1(
   ): Promise<Response> => {
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: code });
     if (noJsForm) return respondNoJs({ ok: false, error: code, status });
-    return json({ ok: false, error: code, ...extra }, status, { ...corsHeaders, ...extraHeaders });
+    const message = SUBSCRIBE_ERROR_MESSAGES[code] ?? "Check your details and try again.";
+    return json({ ok: false, error: code, message, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
   // Cheap checks run BEFORE any outbound Turnstile verification so invalid, closed,
@@ -1132,6 +1154,13 @@ async function subscribeV1(
     optedOutTopics = [...enabledTopicIds].filter((id) => !chosen.has(id));
   }
 
+  if (
+    body.name !== undefined &&
+    body.name !== null &&
+    (typeof body.name !== "string" || /[\r\n]/.test(body.name))
+  ) {
+    return failSubscribe("invalid_name", 400, {}, {}, platform, version);
+  }
   const name = normalizeName(body.name);
   const instanceDefaults = await getInstanceDefaults(env);
 
@@ -1256,8 +1285,15 @@ async function subscribeV1(
   }
 
   const at = now();
-  const [existing, pageTextRows] = await Promise.all([db.subscriberByEmail(email), db.listPageTexts()]);
-  const resolvedTexts = resolvePageTexts(pageTextRows, resolved.config.brand.wordmark);
+  const [existing, pageTextRows] = await Promise.all([
+    db.subscriberByEmail(email),
+    db.listPageTexts(),
+  ]);
+  const resolvedTexts = resolvePageTexts(
+    pageTextRows,
+    resolved.config.brand.wordmark,
+    hasReleaseCategories(categories),
+  );
   const consentTextVersion = await computeConsentTextVersion(resolvedTexts, resolved.config.brand);
   let next: "check_email" | "done" = confirmRequired ? "check_email" : "done";
   let subscriberId: string;
@@ -1703,19 +1739,22 @@ async function subscribeGet(
   db: ProjectScope,
   resolved: ResolvedProject,
 ): Promise<Response> {
-  const [ctx, categories, signupOpen, attackStatus] = await Promise.all([
-    loadPageContext(env, url, db, resolved),
+  const [categories, signupOpen, attackStatus] = await Promise.all([
     db.listCategories(),
     isSignupOpen(env, resolved),
     getProjectAttackModeStatus(env, db.projectId, resolved.config),
   ]);
+  const ctx = await loadPageContext(env, url, db, resolved, categories);
   const topics = categories.filter((c) => c.type === "topic" && c.enabled === 1);
+  const releaseMode = hasReleaseCategories(categories);
   const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
+  const bydelParam = url.searchParams.get("bydel") ?? "";
+  const errorMessage = SUBSCRIBE_ERROR_MESSAGES[bydelParam];
   return pageResponse(
     subscribePage({
       ctx,
       publicSignup: signupOpen,
-      channels: resolved.config.channels,
+      channels: releaseMode ? resolved.config.channels : [],
       topics,
       prefill: {
         email: str(url.searchParams.get("email"), LIMITS.email),
@@ -1724,6 +1763,7 @@ async function subscribeGet(
         installId: str(url.searchParams.get("install_id"), 64),
         source: str(url.searchParams.get("from"), 20) || "hosted_page",
       },
+      ...(errorMessage ? { errorMessage } : {}),
       turnstile: {
         mode: effectiveTurnstileMode,
         siteKey: resolved.config.turnstile?.site_key ?? null,
@@ -1804,23 +1844,30 @@ async function confirmPost(
   const lookup = await lookupConfirmation(env, db, token);
 
   if (wantsResend) {
-    if (!lookup?.hashMatches || lookup.subscriber.status !== "pending") {
+    const canResend = Boolean(
+      lookup &&
+        lookup.subscriber.status === "pending" &&
+        (lookup.hashMatches || token.startsWith("v1.")),
+    );
+    if (!canResend || !lookup) {
       return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
     }
     const throttle = await checkConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
-    if (throttle.allowed) {
-      const confirmation = await issueConfirmation(env, resolved.project.id, lookup.subscriber.id);
-      await db.updatePendingConfirmation(
-        lookup.subscriber.id,
-        null,
-        confirmation.hash,
-        confirmation.expiresAt,
-        now(),
-        true,
-      );
-      const sent = await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
-      if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
+    if (!throttle.allowed) {
+      return pageResponse(resendPage({ ctx, token, state: "throttled" }), 429);
     }
+    const confirmation = await issueConfirmation(env, resolved.project.id, lookup.subscriber.id);
+    await db.updatePendingConfirmation(
+      lookup.subscriber.id,
+      null,
+      confirmation.hash,
+      confirmation.expiresAt,
+      now(),
+      true,
+    );
+    const sent = await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
+    // A failed send must not use up the resend allowance (E2E B2).
+    if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
     return pageResponse(resendPage({ ctx, token, state: "sent" }));
   }
 
@@ -2120,6 +2167,7 @@ async function manageGet(
   ]);
   const topics = categories.filter((c) => c.type === "topic" && c.enabled === 1);
   const importantCategories = categories.filter((c) => c.type === "important" && c.enabled === 1);
+  const releaseMode = hasReleaseCategories(categories);
   return pageResponse(
     managePage({
       ctx,
@@ -2127,7 +2175,7 @@ async function manageGet(
       actionPath,
       name: subscriber.name ?? "",
       channel: subscriber.channel,
-      channels: resolved.config.channels,
+      channels: releaseMode ? resolved.config.channels : [],
       topics,
       importantCategories,
       optedOutTopics: new Set(optedOut),

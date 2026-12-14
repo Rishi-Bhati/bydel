@@ -397,6 +397,10 @@ export interface SequenceStepStatsRow {
   sent_count: number;
   skipped_count: number;
   unsubscribed_count: number;
+  enrolled: number;
+  active: number;
+  completed: number;
+  exited: number;
 }
 
 // --- Per-person export & deletion (design/13-admin.md) --------------------

@@ -230,6 +230,13 @@ export const RELEASE_CATEGORY_PRESETS: readonly CategoryPresetSpec[] = [
   },
 ] as const;
 
+const RELEASE_CATEGORY_ID_SET = new Set(RELEASE_CATEGORY_PRESETS.map((c) => c.id));
+
+/** True when a project has at least one release category (`release` or `beta_release`). */
+export function hasReleaseCategories(categories: readonly { id: string }[]): boolean {
+  return categories.some((c) => RELEASE_CATEGORY_ID_SET.has(c.id));
+}
+
 /**
  * Seed a project's built-in system categories and chosen presets (idempotent: skips existing ids).
  */

@@ -1419,17 +1419,23 @@ export function scope(env: Env, projectId: string) {
 
     async getCampaignRecipientCounts(
       campaignId: string,
-    ): Promise<{ sent: number; failed: number; left: number }> {
-      const counts = await one<{ sent: number; failed: number; left: number }>(
+    ): Promise<{ sent: number; failed: number; skipped: number; left: number }> {
+      const counts = await one<{ sent: number; failed: number; skipped: number; left: number }>(
         `SELECT
-           SUM(CASE WHEN status IN ('handed','sent','skipped') THEN 1 ELSE 0 END) AS sent,
+           SUM(CASE WHEN status IN ('handed','sent') THEN 1 ELSE 0 END) AS sent,
            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
            SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS left
          FROM campaign_recipients WHERE project_id = ? AND campaign_id = ?`,
         projectId,
         campaignId,
       );
-      return { sent: counts?.sent ?? 0, failed: counts?.failed ?? 0, left: counts?.left ?? 0 };
+      return {
+        sent: counts?.sent ?? 0,
+        failed: counts?.failed ?? 0,
+        skipped: counts?.skipped ?? 0,
+        left: counts?.left ?? 0,
+      };
     },
 
     getCampaignBreakdown(campaignId: string): Promise<{ status: string; n: number }[]> {

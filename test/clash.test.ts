@@ -559,11 +559,13 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeA.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
       sent: 1,
       failed: 0,
+      skipped: 0,
       left: 0,
     });
     expect(await scopeB.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
       sent: 0,
       failed: 0,
+      skipped: 0,
       left: 1,
     });
   },
@@ -587,11 +589,13 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeA.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
       sent: 0,
       failed: 0,
+      skipped: 0,
       left: 1,
     });
     expect(await scopeB.getCampaignRecipientCounts(fixture.sharedCampaignId)).toEqual({
       sent: 0,
       failed: 0,
+      skipped: 0,
       left: 2,
     });
   },

@@ -101,7 +101,7 @@ function paging(url: URL): { limit: number; offset: number; page: number } {
 
 function subscriberFilter(url: URL): SubscriberFilterInput {
   const filter: SubscriberFilterInput = {};
-  const q = str(url.searchParams.get("query"), 120);
+  const q = str(url.searchParams.get("query") ?? url.searchParams.get("q"), 120);
   if (q) filter.query = q;
 
   const status = str(url.searchParams.get("status"), 20);
