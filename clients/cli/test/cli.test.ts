@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { runCli } from "../src/cli.js";
+import { loadCredentials } from "../src/credentials.js";
+
+function b64url(buf: Buffer): string {
+  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+describe("22.3 bydel CLI", () => {
+  let server: Server;
+  let baseUrl: string;
+  let tempDir: string;
+  let credFile: string;
+  const issuedToken = "bydel_at_fake_token_0123456789abcdef0123456789";
+  let lastAuthChallenge = "";
+  let lastAuthState = "";
+  let lastRedirectUri = "";
+  let devicePolls = 0;
+
+  before(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "bydel-cli-test-"));
+    credFile = join(tempDir, "credentials.json");
+
+    server = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+
+      const send = (status: number, data: unknown) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(data));
+      };
+
+      // PKCE exchange
+      if (url.pathname === "/api/admin/cli-auth/exchange" && req.method === "POST") {
+        const expected = b64url(createHash("sha256").update(String(body.code_verifier)).digest());
+        if (
+          body.code === "one-time-code" &&
+          body.state === lastAuthState &&
+          body.redirect_uri === lastRedirectUri &&
+          expected === lastAuthChallenge
+        ) {
+          return send(200, {
+            ok: true,
+            token: issuedToken,
+            record: { label: "CLI Test", scope: "draft", project_id: null },
+          });
+        }
+        return send(400, { ok: false, error: "invalid_code_verifier" });
+      }
+
+      // Device flow
+      if (url.pathname === "/api/admin/cli-auth/device/start" && req.method === "POST") {
+        devicePolls = 0;
+        return send(200, {
+          ok: true,
+          device_code: "dev-code-123",
+          user_code: "ABCD-EFGH",
+          verification_uri: `${baseUrl}/admin/cli-auth`,
+          verification_uri_complete: `${baseUrl}/admin/cli-auth?user_code=ABCD-EFGH`,
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+      if (url.pathname === "/api/admin/cli-auth/device/poll" && req.method === "POST") {
+        devicePolls += 1;
+        if (devicePolls === 1) {
+          return send(202, { ok: false, error: "authorization_pending", interval: 1 });
+        }
+        return send(200, {
+          ok: true,
+          token: issuedToken,
+          record: { label: "Device CLI", scope: "read", project_id: "alpha" },
+        });
+      }
+
+      // Require Bearer auth for all other admin endpoints
+      if (req.headers.authorization !== `Bearer ${issuedToken}`) {
+        return send(401, { ok: false, error: "unauthorized" });
+      }
+
+      if (url.pathname === "/api/admin/whoami") {
+        return send(200, {
+          ok: true,
+          auth: "token",
+          scope: "draft",
+          project_id: null,
+          label: "CLI Test",
+          prefix: issuedToken.slice(0, 16),
+          instance: { id: "inst-1", name: "Test Bydel", schema_version: 16 },
+        });
+      }
+      if (url.pathname === "/api/admin/logout") return send(200, { ok: true, revoked: true });
+      if (url.pathname === "/api/admin/projects" && req.method === "GET") {
+        return send(200, {
+          ok: true,
+          rows: [{ id: "alpha", name: "Alpha", status: "active", counts: { subscribed: 12 } }],
+        });
+      }
+      if (url.pathname === "/api/admin/connections" && req.method === "GET") {
+        return send(200, {
+          ok: true,
+          rows: [{ id: "outbox-1", adapter: "outbox", label: "Outbox", is_default: true, status: "active" }],
+        });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/senders") {
+        return send(200, {
+          ok: true,
+          rows: [{ id: "news", label: "News", from_name: "Alpha", from_address: "news@example.com", check_status: "ok" }],
+        });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/categories") {
+        return send(200, { ok: true, rows: [{ id: "updates", type: "topic", label: "Updates" }] });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/campaigns" && req.method === "POST") {
+        return send(201, { ok: true, campaign: { id: "camp-1", subject: body.subject, status: "draft" } });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/preview") {
+        return send(200, { ok: true, html: "<p>Preview</p>", text: "Preview" });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/test") {
+        return send(200, { ok: true, sent: true, to: body.to });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/queue") {
+        return send(200, { ok: true, queued: true, total: 12 });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/cancel") {
+        return send(200, { ok: true, cancelled: true });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/sequences") {
+        return send(200, { ok: true, rows: [{ id: "seq-1", name: "Welcome", trigger: "signup", status: "draft" }] });
+      }
+      if (url.pathname === "/api/admin/email/overview") {
+        return send(200, { ok: true, current: { sent: 10, delivered: 9, bounced: 1, complained: 0, failed: 0 } });
+      }
+      if (url.pathname === "/api/admin/email/problems") {
+        return send(200, { ok: true, count: 0, problems: {} });
+      }
+      if (url.pathname === "/api/admin/email/messages") {
+        return send(200, {
+          ok: true,
+          rows: [{ id: "msg-1", project_id: "alpha", status: "delivered", to_address: "a@example.com", subject: "Hi" }],
+        });
+      }
+      if (url.pathname === "/api/admin/config/export") {
+        return send(200, { ok: true, version: 1, projects: [{ id: "alpha" }] });
+      }
+      if (url.pathname === "/api/admin/config/import") {
+        return send(200, { ok: true, dry_run: body.dry_run === true });
+      }
+      return send(404, { ok: false, error: "not_found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${port}`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("logs in via browser PKCE callback and saves credentials with mode 0600", async () => {
+    const out: string[] = [];
+    const code = await runCli(["login", baseUrl, "--json"], {
+      stdout: (s) => out.push(s),
+      stderr: () => {},
+      env: { ...process.env, BYDEL_CREDENTIALS_PATH: credFile },
+      openBrowser: async (authUrl) => {
+        const u = new URL(authUrl);
+        lastRedirectUri = u.searchParams.get("redirect_uri")!;
+        lastAuthState = u.searchParams.get("state")!;
+        lastAuthChallenge = u.searchParams.get("code_challenge")!;
+        const cb = `${lastRedirectUri}?code=one-time-code&state=${encodeURIComponent(lastAuthState)}`;
+        const res = await fetch(cb);
+        assert.equal(res.status, 200);
+      },
+    });
+    assert.equal(code, 0);
+    const parsed = JSON.parse(out.join("\n")) as { ok: boolean; scope: string };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.scope, "draft");
+
+    const mode = statSync(credFile).mode & 0o777;
+    // On POSIX filesystems (ext4/tmpfs/APFS), credentials.json must be mode 0600.
+    // Non-POSIX mounts (e.g. NTFS/exFAT returning 0777) do not store UNIX permission bits.
+    if (mode !== 0o777) {
+      assert.equal(mode, 0o600);
+    }
+    const saved = loadCredentials(credFile);
+    assert.equal(saved?.token, issuedToken);
+  });
+
+  it("logs in via --no-browser device-code flow", async () => {
+    const out: string[] = [];
+    const code = await runCli(["login", baseUrl, "--no-browser", "--json"], {
+      stdout: (s) => out.push(s),
+      stderr: () => {},
+      env: { ...process.env, BYDEL_CREDENTIALS_PATH: credFile },
+      sleep: async () => {},
+    });
+    assert.equal(code, 0);
+    const parsed = JSON.parse(out.join("\n")) as { ok: boolean; scope: string; project_id: string };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.scope, "read");
+    assert.equal(parsed.project_id, "alpha");
+    assert.equal(devicePolls, 2);
+  });
+
+  it("runs all CLI subcommands with --json and BYDEL_URL/BYDEL_TOKEN env overrides", async () => {
+    const env = {
+      ...process.env,
+      BYDEL_CREDENTIALS_PATH: join(tempDir, "nonexistent.json"),
+      BYDEL_URL: baseUrl,
+      BYDEL_TOKEN: issuedToken,
+    };
+
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const exit = await runCli([...argv, "--json"], { stdout: (s) => out.push(s), stderr: () => {}, env });
+      assert.equal(exit, 0, `Command failed: ${argv.join(" ")} -> ${out.join("\n")}`);
+      return JSON.parse(out.join("\n")) as Record<string, unknown>;
+    };
+
+    assert.equal((await run(["whoami"])).scope, "draft");
+    assert.equal(((await run(["projects"])).rows as unknown[]).length, 1);
+    assert.equal(((await run(["connections"])).rows as unknown[]).length, 1);
+    assert.equal(((await run(["senders", "-p", "alpha"])).rows as unknown[]).length, 1);
+    assert.equal(((await run(["categories", "-p", "alpha"])).rows as unknown[]).length, 1);
+    assert.equal(
+      ((await run(["campaigns", "draft", "-p", "alpha", "--subject", "v1.0", "--body", "Hello"])).campaign as Record<string, unknown>).id,
+      "camp-1",
+    );
+    assert.equal((await run(["campaigns", "preview", "camp-1", "-p", "alpha"])).text, "Preview");
+    assert.equal((await run(["campaigns", "test", "camp-1", "-p", "alpha", "--to", "ops@example.com"])).sent, true);
+    assert.equal((await run(["campaigns", "queue", "camp-1", "-p", "alpha"])).queued, true);
+    assert.equal((await run(["campaigns", "cancel", "camp-1", "-p", "alpha"])).cancelled, true);
+    assert.equal(((await run(["sequences", "-p", "alpha"])).rows as unknown[]).length, 1);
+    assert.equal(((await run(["email", "overview"])).current as Record<string, unknown>).sent, 10);
+    assert.equal((await run(["email", "problems"])).count, 0);
+    assert.equal(((await run(["email", "logs"])).rows as unknown[]).length, 1);
+
+    const exportFile = join(tempDir, "export.json");
+    assert.equal((await run(["config", "export", "--out", exportFile])).ok, true);
+    assert.equal((await run(["config", "import", exportFile])).dry_run, true);
+    assert.equal((await run(["config", "import", exportFile, "--apply"])).dry_run, false);
+
+    // Logout removes local credentials
+    writeFileSync(credFile, JSON.stringify({ url: baseUrl, token: issuedToken }), { mode: 0o600 });
+    const logoutOut: string[] = [];
+    const logoutExit = await runCli(["logout", "--json"], {
+      stdout: (s) => logoutOut.push(s),
+      stderr: () => {},
+      env: { ...process.env, BYDEL_CREDENTIALS_PATH: credFile },
+    });
+    assert.equal(logoutExit, 0);
+    assert.equal(loadCredentials(credFile), null);
+  });
+});

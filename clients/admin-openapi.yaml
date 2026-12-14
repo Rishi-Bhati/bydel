@@ -1,0 +1,842 @@
+openapi: 3.1.0
+info:
+  title: Bydel Admin API
+  version: 0.1.0
+  description: |
+    Multi-project Admin API for self-hosted Bydel email instances (design/13-admin.md,
+    design/17-security.md, design/22-cli-and-agents.md).
+    Supports browser session cookies (`bydel_admin` + `X-Bydel-Admin: 1` CSRF header on writes)
+    and scoped Bearer API tokens (`Authorization: Bearer bydel_at_...`, no CSRF header required).
+  license:
+    name: AGPL-3.0-only
+servers:
+  - url: https://mail.example.com
+    description: Self-hosted Bydel instance
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+paths:
+  /api/admin/login:
+    post:
+      summary: Sign in with admin password (and TOTP if enabled)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Session cookie issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: Invalid credentials or TOTP required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/logout:
+    post:
+      summary: Revoke current browser session or Bearer token
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/session:
+    get:
+      summary: Check current browser session state
+      security: []
+      responses:
+        "200":
+          description: Session status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/whoami:
+    get:
+      summary: Return current authenticated principal, scope, project restriction, and instance metadata
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Principal details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhoamiResponse"
+  /api/admin/tokens:
+    get:
+      summary: List active scoped admin API tokens (hashes and plaintexts never returned)
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Token list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenListResponse"
+    post:
+      summary: Create a scoped admin API token (plaintext returned once)
+      x-bydel-scope: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenRequest"
+      responses:
+        "201":
+          description: Token created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateTokenResponse"
+  /api/admin/tokens/{id}:
+    get:
+      summary: Get metadata for an admin token
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Token metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Revoke an admin token
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Token revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/cli-auth/approve:
+    post:
+      summary: Approve localhost-callback PKCE CLI login (interactive browser session only)
+      x-bydel-scope: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CliAuthApproveRequest"
+      responses:
+        "200":
+          description: One-time authorization code issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/cli-auth/exchange:
+    post:
+      summary: Exchange one-time PKCE code and verifier for a scoped admin token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CliAuthExchangeRequest"
+      responses:
+        "200":
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateTokenResponse"
+  /api/admin/cli-auth/device/start:
+    post:
+      summary: Start headless device-code CLI login
+      security: []
+      responses:
+        "200":
+          description: Device code and user code issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceStartResponse"
+  /api/admin/cli-auth/device/approve:
+    post:
+      summary: Approve a pending device code (interactive browser session only)
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Device code approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/cli-auth/device/deny:
+    post:
+      summary: Deny a pending device code (interactive browser session only)
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Device code denied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/cli-auth/device/poll:
+    post:
+      summary: Poll device-code approval status (rate-limited, single-use)
+      security: []
+      responses:
+        "200":
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateTokenResponse"
+        "202":
+          description: Authorization pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/instance:
+    get:
+      summary: Read instance settings, version, and schema version
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Instance details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    patch:
+      summary: Update instance settings
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Instance updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/adapters:
+    get:
+      summary: List available delivery adapters and schemas
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Adapter catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/connections:
+    get:
+      summary: List delivery connections (secrets masked)
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Connection list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a delivery connection
+      x-bydel-scope: admin
+      responses:
+        "201":
+          description: Connection created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/connections/{id}:
+    get:
+      summary: Get a delivery connection
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Connection details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    patch:
+      summary: Update a delivery connection
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Connection updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Delete a delivery connection
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Connection deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/connections/{id}/test:
+    post:
+      summary: Test a delivery connection
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Test result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects:
+    get:
+      summary: List projects (filtered to token project_id when restricted)
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Project list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a new project
+      x-bydel-scope: draft
+      responses:
+        "201":
+          description: Project created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}:
+    get:
+      summary: Get project details
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Project details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    patch:
+      summary: Update project configuration (archiving or disabling confirmation requires admin scope)
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Project updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      summary: Archive a project
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Project archived
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/senders:
+    get:
+      summary: List project senders
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Senders list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a project sender
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Sender created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/categories:
+    get:
+      summary: List project categories with resolved delivery provenance
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Categories list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a project category
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Category created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/campaigns:
+    get:
+      summary: List project campaigns
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Campaign list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Draft a new campaign
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CampaignDraftRequest"
+      responses:
+        "201":
+          description: Campaign drafted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/campaigns/{id}/preview:
+    post:
+      summary: Render HTML and plain-text preview for a campaign
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Rendered preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/campaigns/{id}/test:
+    post:
+      summary: Send a single test email for a campaign
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Test email sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/campaigns/{id}/queue:
+    post:
+      summary: Queue a campaign for mass delivery
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Campaign queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/campaigns/{id}/cancel:
+    post:
+      summary: Cancel a queued or sending campaign
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Campaign cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/projects/{projectId}/sequences:
+    get:
+      summary: List project sequences
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "200":
+          description: Sequences list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Create a sequence (active status requires admin scope)
+      x-bydel-scope: draft
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+      responses:
+        "201":
+          description: Sequence created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/overview:
+    get:
+      summary: Email dashboard overview metrics and time series
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Overview stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/problems:
+    get:
+      summary: Active delivery problems (stuck messages, bounce/complaint spikes, stalled campaigns)
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Delivery problems
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/email/messages:
+    get:
+      summary: Searchable delivery message log
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Message rows
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/suppressions:
+    get:
+      summary: List global suppressions
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Suppression rows
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    post:
+      summary: Add a global suppression
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Suppression added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/suppressions/{email}:
+    delete:
+      summary: Clear an email address from global suppressions
+      x-bydel-scope: admin
+      parameters:
+        - name: email
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Suppression removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/config/export:
+    get:
+      summary: Export instance or single-project configuration without secrets
+      x-bydel-scope: read
+      responses:
+        "200":
+          description: Exported configuration JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/config/import:
+    post:
+      summary: Import configuration (dry_run true allowed with draft scope; applying requires admin scope)
+      x-bydel-scope: draft
+      responses:
+        "200":
+          description: Import preview or applied result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/sessions:
+    get:
+      summary: List active admin browser sessions
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Active sessions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+  /api/admin/logout-all:
+    post:
+      summary: Revoke all active browser sessions and scoped admin tokens
+      x-bydel-scope: admin
+      responses:
+        "200":
+          description: Sessions and tokens revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: bydel_at_token
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: bydel_admin
+  parameters:
+    IdParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    ProjectIdParam:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    AdminScope:
+      type: string
+      enum:
+        - read
+        - draft
+        - admin
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          const: true
+    ErrorResponse:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+          const: false
+        error:
+          type: string
+    LoginRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+        totp_code:
+          type: string
+        recovery_code:
+          type: string
+    WhoamiResponse:
+      type: object
+      required: [ok, auth, scope]
+      properties:
+        ok:
+          type: boolean
+        auth:
+          type: string
+          enum: [session, token]
+        scope:
+          $ref: "#/components/schemas/AdminScope"
+        project_id:
+          type: ["string", "null"]
+        label:
+          type: string
+        prefix:
+          type: string
+    AdminTokenRecord:
+      type: object
+      required: [id, prefix, label, scope, created_at]
+      properties:
+        id:
+          type: string
+        prefix:
+          type: string
+        label:
+          type: string
+        scope:
+          $ref: "#/components/schemas/AdminScope"
+        project_id:
+          type: ["string", "null"]
+        created_at:
+          type: integer
+        expires_at:
+          type: ["integer", "null"]
+        last_used_at:
+          type: ["integer", "null"]
+        revoked_at:
+          type: ["integer", "null"]
+    TokenListResponse:
+      type: object
+      required: [ok, tokens]
+      properties:
+        ok:
+          type: boolean
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminTokenRecord"
+    CreateTokenRequest:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+        scope:
+          $ref: "#/components/schemas/AdminScope"
+        project_id:
+          type: ["string", "null"]
+        expires_in:
+          type: ["integer", "null"]
+    CreateTokenResponse:
+      type: object
+      required: [ok, token, record]
+      properties:
+        ok:
+          type: boolean
+        token:
+          type: string
+        record:
+          $ref: "#/components/schemas/AdminTokenRecord"
+    CliAuthApproveRequest:
+      type: object
+      required: [redirect_uri, state, code_challenge, label]
+      properties:
+        redirect_uri:
+          type: string
+        state:
+          type: string
+        code_challenge:
+          type: string
+        code_challenge_method:
+          type: string
+          enum: [S256]
+        label:
+          type: string
+        scope:
+          $ref: "#/components/schemas/AdminScope"
+        project_id:
+          type: ["string", "null"]
+        expires_in:
+          type: ["integer", "null"]
+    CliAuthExchangeRequest:
+      type: object
+      required: [code, code_verifier, state, redirect_uri]
+      properties:
+        code:
+          type: string
+        code_verifier:
+          type: string
+        state:
+          type: string
+        redirect_uri:
+          type: string
+    DeviceStartResponse:
+      type: object
+      required: [ok, device_code, user_code, verification_uri, expires_in, interval]
+      properties:
+        ok:
+          type: boolean
+        device_code:
+          type: string
+        user_code:
+          type: string
+        verification_uri:
+          type: string
+        verification_uri_complete:
+          type: string
+        expires_in:
+          type: integer
+        interval:
+          type: integer
+    CampaignDraftRequest:
+      type: object
+      required: [subject, body_md]
+      properties:
+        subject:
+          type: string
+        body_md:
+          type: string
+        preview:
+          type: string
+        category_id:
+          type: string
+        layout_id:
+          type: string
+        audience:
+          type: string

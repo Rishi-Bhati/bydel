@@ -1,0 +1,24 @@
+{
+  "name": "@bydel/cli",
+  "version": "0.1.0",
+  "description": "Command-line interface for Bydel self-hosted email instances.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "bydel": "./dist/src/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "check": "npm run typecheck && npm test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

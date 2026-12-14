@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-node/
 clients/typescript/dist/
+clients/cli/dist/
 target/
 *.log
 

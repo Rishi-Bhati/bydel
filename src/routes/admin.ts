@@ -29,6 +29,7 @@ import {
   recordConfigHistory,
   removeSuppression,
   revokeAdminSession,
+  revokeAdminToken,
   scope,
   setInstanceDefault,
   updateInstance,
@@ -66,24 +67,32 @@ import {
 import { fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
+  authenticateAdmin,
   checkAdminPassword,
   checkLoginLockout,
   clearCookie,
   clearLoginFailures,
   decodeVerifiedPayload,
+  extractBearerToken,
   isAdmin,
   issueAdminSession,
   jsonWithCookie,
   newPasswordProblem,
   recordLoginFailure,
-  requireAdmin,
   sessionCookie,
   sessionToken,
   setAdminPassword,
 } from "../auth";
+import {
+  classifyAdminRoute,
+  enforceAdminRoutePolicy,
+  enforceBodyGuard,
+  scopeSatisfies,
+} from "../admin-scopes";
 import { decryptString } from "../delivery/secrets";
 import { matchRecoveryCode, verifyTotpCode } from "../totp";
 import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
+import { handleCliAuthApi } from "./cli-auth";
 import { handleSetupApi } from "./setup";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
@@ -153,6 +162,15 @@ export async function handleAdmin(
   // --- auth -------------------------------------------------------------
   if (rest === "/login" && method === "POST") return login(request, env);
   if (rest === "/logout" && method === "POST") {
+    const bearer = extractBearerToken(request);
+    if (bearer !== null) {
+      const authRes = await authenticateAdmin(request, env);
+      if (!authRes.ok) return authRes.response;
+      if (authRes.principal.tokenId) {
+        await revokeAdminToken(env, authRes.principal.tokenId, Math.floor(Date.now() / 1000));
+      }
+      return json({ ok: true, revoked: true });
+    }
     const payload = await decodeVerifiedPayload(env, sessionToken(request));
     if (payload) {
       await revokeAdminSession(env, payload.jti, Math.floor(Date.now() / 1000));
@@ -166,16 +184,62 @@ export async function handleAdmin(
   }
   if (rest === "/password" && method === "POST") return changePassword(request, env);
 
+  // --- CLI auth flows (22.2: PKCE exchange & device-code flow) ----------
+  if (rest.startsWith("/cli-auth")) {
+    const cliHandled = await handleCliAuthApi(request, env, url, rest, method);
+    if (cliHandled) return cliHandled;
+    return fail("not_found", 404);
+  }
+
   // --- first-run setup API (H11; /setup/status allows default password) ---
   if (rest === "/setup" || rest.startsWith("/setup/")) {
     const setupHandled = await handleSetupApi(request, env, url, rest, method);
     if (setupHandled) return setupHandled;
   }
 
-  const denied = await requireAdmin(request, env);
-  if (denied) return denied;
+  const authRes = await authenticateAdmin(request, env);
+  if (!authRes.ok) return authRes.response;
+  const principal = authRes.principal;
 
-  // --- admin hardening: sessions, TOTP, timeouts, sign-in alerts (S4) ---
+  const policy = classifyAdminRoute(method, rest, url, projectId);
+  const policyDenied = enforceAdminRoutePolicy(principal, policy);
+  if (policyDenied) return policyDenied;
+
+  if (policy.bodyGuard && !scopeSatisfies(principal.scope, "admin")) {
+    const peekBody = await readJson(request.clone());
+    const guardDenied = enforceBodyGuard(principal, policy.bodyGuard, peekBody);
+    if (guardDenied) return guardDenied;
+  }
+
+  // --- whoami (22.1 / 22.3) ---------------------------------------------
+  if (rest === "/whoami" && method === "GET") {
+    const inst = await getInstance(env);
+    return json({
+      ok: true,
+      auth: principal.kind,
+      scope: principal.scope,
+      project_id: principal.projectId,
+      ...(principal.kind === "token"
+        ? {
+            token_id: principal.tokenId,
+            label: principal.label,
+            prefix: principal.prefix,
+            expires_at: principal.expiresAt ?? null,
+          }
+        : {}),
+      instance: inst
+        ? {
+            id: inst.id,
+            name: inst.name,
+            public_url: inst.public_url,
+            version: APP_VERSION,
+            schema_version: inst.schema_version,
+          }
+        : null,
+    });
+  }
+
+  // --- admin hardening: sessions, TOTP, timeouts, sign-in alerts, tokens (S4, 22.1) ---
   const secHandled = await handleAdminSecurityRoutes(request, env, rest, method);
   if (secHandled) return secHandled;
 
@@ -192,7 +256,14 @@ export async function handleAdmin(
 
   // --- email dashboard (H17, design/21.10) ------------------------------
   if (rest.startsWith("/email")) {
-    const handled = await handleEmailAdmin(request, env, url, rest, method);
+    const handled = await handleEmailAdmin(
+      request,
+      env,
+      url,
+      rest,
+      method,
+      principal.projectId ?? undefined,
+    );
     if (handled) return handled;
     return fail("not_found", 404);
   }
@@ -211,7 +282,7 @@ export async function handleAdmin(
 
   // --- projects & project-scoped admin API ------------------------------
   if (rest === "/projects") {
-    if (method === "GET") return listProjectsRoute(env);
+    if (method === "GET") return listProjectsRoute(env, principal.projectId);
     if (method === "POST") return createProjectRoute(request, env);
   }
   const projectMatch = /^\/projects\/([a-z0-9][a-z0-9-]{0,31})(\/.*)?$/.exec(rest);
@@ -482,7 +553,12 @@ async function login(request: Request, env: Env): Promise<Response> {
 
 async function changePassword(request: Request, env: Env): Promise<Response> {
   const state = await adminPasswordState(env);
-  const denied = await requireAdmin(request, env, { allowDefaultPassword: true, state });
+  const authRes = await authenticateAdmin(request, env, { allowDefaultPassword: true, state });
+  if (!authRes.ok) return authRes.response;
+  const denied = enforceAdminRoutePolicy(authRes.principal, {
+    requiredScope: "admin",
+    projectAccess: "instance",
+  });
   if (denied) return denied;
   if (!(await allow(env, request, "admin_password", 10, 900))) {
     return fail("too_many_attempts", 429);
@@ -1450,12 +1526,13 @@ function listAdaptersRoute(): Response {
 
 // --- projects & all-projects overview ------------------------------------
 
-async function listProjectsRoute(env: Env): Promise<Response> {
-  const [projects, allHosts, statsMap] = await Promise.all([
+async function listProjectsRoute(env: Env, restrictProjectId: string | null = null): Promise<Response> {
+  const [allProjects, allHosts, statsMap] = await Promise.all([
     listProjects(env),
     listProjectHosts(env),
     allProjectsOverviewStats(env),
   ]);
+  const projects = restrictProjectId ? allProjects.filter((p) => p.id === restrictProjectId) : allProjects;
   const hostsByProject = new Map<string, { host: string; is_primary: boolean }[]>();
   for (const h of allHosts) {
     const list = hostsByProject.get(h.project_id) ?? [];
