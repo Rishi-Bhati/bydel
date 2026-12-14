@@ -3,6 +3,9 @@ import { now } from "../env";
 import {
   ADMIN_SETTING_KEYS,
   DEFAULT_PROJECT_ID,
+  clearAdminRecoveryCodes,
+  consumeAdminRecoveryCode,
+  consumeTotpStep,
   deleteAdminSettings,
   getAdminTokenById,
   getInstance,
@@ -12,6 +15,7 @@ import {
   normalizeEmail,
   readAdminSecuritySettings,
   recordConfigHistory,
+  replaceAdminRecoveryCodes,
   revokeAdminSession,
   revokeAdminToken,
   writeAdminSettings,
@@ -39,7 +43,7 @@ import {
   sessionCookie,
   sessionToken,
 } from "../auth";
-import { isValidAdminScope } from "../admin-scopes";
+import { type AdminPrincipal, isValidAdminScope } from "../admin-scopes";
 import { decryptString, encryptString } from "../delivery/secrets";
 import { esc, fail, json, ok, readJson, str } from "../http";
 import { sendMessage } from "../mail";
@@ -49,9 +53,48 @@ import {
   generateRecoveryCodes,
   generateTotpSecret,
   hashRecoveryCode,
-  matchRecoveryCode,
+  normalizeRecoveryCode,
   verifyTotpCode,
 } from "../totp";
+
+/** Best-effort operator alert email for admin security events (design 17.6). Never throws; never includes secrets. */
+export async function sendSecurityAlertEmail(
+  env: Env,
+  request: Request,
+  alertEmail: string,
+  event: { subject: string; summary: string; detail?: string },
+): Promise<void> {
+  try {
+    const inst = await getInstance(env);
+    const instName = inst?.name || "Bydel";
+    const ua = sanitizeUserAgent(request);
+    const at = now();
+    const subject = `[${instName}] ${event.subject}`;
+    const textLines = [
+      `${event.summary} on ${instName}.`,
+      ...(event.detail ? ["", event.detail] : []),
+      "",
+      `Time (UTC): ${at}`,
+      `Client: ${ua}`,
+      "",
+      "If this was not you, sign in and use 'Log out everywhere', then change your admin password immediately.",
+    ];
+    const htmlParts = [
+      `<p>${esc(event.summary)} on <strong>${esc(instName)}</strong>.</p>`,
+      ...(event.detail ? [`<p>${esc(event.detail)}</p>`] : []),
+      `<p><strong>Time (UTC):</strong> ${esc(at)}<br /><strong>Client:</strong> ${esc(ua)}</p>`,
+      `<p>If this was not you, sign in and use <strong>Log out everywhere</strong>, then change your admin password immediately.</p>`,
+    ];
+    await sendMessage(
+      env,
+      { to: alertEmail, subject, html: htmlParts.join(""), text: textLines.join("\n") },
+      "confirm",
+      DEFAULT_PROJECT_ID,
+    );
+  } catch (err) {
+    console.warn("admin security alert email failed", err);
+  }
+}
 
 /** Best-effort operator alert email on successful admin sign-in (design 17.6). Never throws. */
 export async function sendSigninAlertEmail(
@@ -59,29 +102,104 @@ export async function sendSigninAlertEmail(
   request: Request,
   alertEmail: string,
 ): Promise<void> {
-  try {
-    const inst = await getInstance(env);
-    const instName = inst?.name || "Bydel";
-    const ua = sanitizeUserAgent(request);
-    const at = now();
-    const subject = `[${instName}] New admin sign-in`;
-    const text = [
-      `A new admin sign-in succeeded on ${instName}.`,
-      "",
-      `Time (UTC): ${at}`,
-      `Client: ${ua}`,
-      "",
-      "If this was not you, sign in and use 'Log out everywhere', then change your admin password immediately.",
-    ].join("\n");
-    const html = [
-      `<p>A new admin sign-in succeeded on <strong>${esc(instName)}</strong>.</p>`,
-      `<p><strong>Time (UTC):</strong> ${esc(at)}<br /><strong>Client:</strong> ${esc(ua)}</p>`,
-      `<p>If this was not you, sign in and use <strong>Log out everywhere</strong>, then change your admin password immediately.</p>`,
-    ].join("");
-    await sendMessage(env, { to: alertEmail, subject, html, text }, "confirm", DEFAULT_PROJECT_ID);
-  } catch (err) {
-    console.warn("admin signin alert email failed", err);
+  await sendSecurityAlertEmail(env, request, alertEmail, {
+    subject: "New admin sign-in",
+    summary: "A new admin sign-in succeeded",
+  });
+}
+
+function requireBrowserSession(principal: AdminPrincipal): Response | null {
+  if (principal.kind !== "session") {
+    return fail("session_required", 403);
   }
+  return null;
+}
+
+async function checkSecurityReauthGate(
+  env: Env,
+  request: Request,
+  rateLimitAction: string,
+): Promise<Response | null> {
+  const lock = await checkLoginLockout(env, request);
+  if (lock.locked) {
+    return json(
+      { ok: false, error: "account_locked", retry_after: lock.retryAfter },
+      429,
+      { "retry-after": String(lock.retryAfter) },
+    );
+  }
+  const rl = await checkRateLimit(env, request, rateLimitAction, 10, 900);
+  if (!rl.allowed) {
+    return json(
+      { ok: false, error: "too_many_attempts", retry_after: rl.retryAfter },
+      429,
+      { "retry-after": String(rl.retryAfter) },
+    );
+  }
+  return null;
+}
+
+async function verifyCurrentPassword(
+  env: Env,
+  request: Request,
+  password: string,
+): Promise<Response | null> {
+  if (!password) return fail("password_required", 400);
+  const state = await adminPasswordState(env);
+  if (!(await checkAdminPassword(state, password))) {
+    const rec = await recordLoginFailure(env, request);
+    if (rec.locked) {
+      return json(
+        { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+        429,
+        { "retry-after": String(rec.retryAfter) },
+      );
+    }
+    return fail("invalid_password", 401);
+  }
+  return null;
+}
+
+async function verifyAndConsumeSecondFactor(
+  env: Env,
+  request: Request,
+  totpSecretEnc: string,
+  totpLastStep: number,
+  code: string,
+  recovery: string,
+): Promise<Response | null> {
+  if (!code && !recovery) return fail("totp_required", 400);
+  if (code) {
+    const secret = await decryptString(env, totpSecretEnc);
+    const check = await verifyTotpCode(secret, code, { lastAcceptedStep: totpLastStep });
+    if (!check.valid || check.step === undefined || !(await consumeTotpStep(env, check.step))) {
+      const rec = await recordLoginFailure(env, request);
+      if (rec.locked) {
+        return json(
+          { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+          429,
+          { "retry-after": String(rec.retryAfter) },
+        );
+      }
+      return fail("invalid_totp", 401);
+    }
+    return null;
+  }
+
+  const norm = normalizeRecoveryCode(recovery);
+  const consumed = norm.length >= 8 ? await consumeAdminRecoveryCode(env, await hashRecoveryCode(norm)) : false;
+  if (!consumed) {
+    const rec = await recordLoginFailure(env, request);
+    if (rec.locked) {
+      return json(
+        { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+        429,
+        { "retry-after": String(rec.retryAfter) },
+      );
+    }
+    return fail("invalid_recovery_code", 401);
+  }
+  return null;
 }
 
 export async function handleAdminSecurityRoutes(
@@ -89,6 +207,7 @@ export async function handleAdminSecurityRoutes(
   env: Env,
   rest: string,
   method: string,
+  principal: AdminPrincipal,
 ): Promise<Response | null> {
   // --- sessions & logout-all --------------------------------------------
   if (rest === "/sessions" && method === "GET") {
@@ -110,6 +229,8 @@ export async function handleAdminSecurityRoutes(
   }
 
   if ((rest === "/sessions/revoke-all" || rest === "/logout-all") && method === "POST") {
+    const sessionDenied = requireBrowserSession(principal);
+    if (sessionDenied) return sessionDenied;
     const body = (await readJson(request)) ?? {};
     const keepCurrent = body.keep_current === true;
     const revokeTokens = body.revoke_tokens !== false;
@@ -138,6 +259,8 @@ export async function handleAdminSecurityRoutes(
 
   const sessMatch = /^\/sessions\/([a-f0-9-]{36})$/.exec(rest);
   if (sessMatch && method === "DELETE") {
+    const sessionDenied = requireBrowserSession(principal);
+    if (sessionDenied) return sessionDenied;
     const targetJti = sessMatch[1]!;
     const nowSec = Math.floor(Date.now() / 1000);
     const revoked = await revokeAdminSession(env, targetJti, nowSec);
@@ -170,26 +293,41 @@ export async function handleAdminSecurityRoutes(
       });
     }
     if (method === "PUT" || method === "PATCH") {
+      const sessionDenied = requireBrowserSession(principal);
+      if (sessionDenied) return sessionDenied;
+      const gateDenied = await checkSecurityReauthGate(env, request, "admin_security_update");
+      if (gateDenied) return gateDenied;
+
       const body = await readJson(request);
       if (!body) return fail("invalid_body", 400);
+
+      const currentPassword = typeof body.current_password === "string" ? body.current_password : "";
+      const pwDenied = await verifyCurrentPassword(env, request, currentPassword);
+      if (pwDenied) return pwDenied;
+
       const before = await readAdminSecuritySettings(env);
       const updates: [string, string][] = [];
       const deletes: string[] = [];
 
+      let nextAlertEmail: string | null = before.alertEmail;
       if (body.alert_email !== undefined) {
         if (body.alert_email === null || str(body.alert_email, 254) === "") {
           deletes.push(ADMIN_SETTING_KEYS.alertEmail);
+          nextAlertEmail = null;
         } else {
           const email = normalizeEmail(str(body.alert_email, 254));
           if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
             return fail("invalid_alert_email", 400);
           }
           updates.push([ADMIN_SETTING_KEYS.alertEmail, email]);
+          nextAlertEmail = email;
         }
       }
 
+      let nextAlertOnSignin = before.alertOnSignin;
       if (body.alert_on_signin !== undefined) {
-        updates.push([ADMIN_SETTING_KEYS.alertOnSignin, body.alert_on_signin ? "1" : "0"]);
+        nextAlertOnSignin = Boolean(body.alert_on_signin);
+        updates.push([ADMIN_SETTING_KEYS.alertOnSignin, nextAlertOnSignin ? "1" : "0"]);
       }
 
       if (body.session_idle_sec !== undefined) {
@@ -214,6 +352,23 @@ export async function handleAdminSecurityRoutes(
         updates.push([ADMIN_SETTING_KEYS.sessionAbsoluteSec, String(v)]);
       }
 
+      const turningAlertsOff = before.alertOnSignin && !nextAlertOnSignin;
+      const changingAlertEmail = body.alert_email !== undefined && nextAlertEmail !== before.alertEmail;
+      if (before.totpEnabled && before.totpSecretEnc && (turningAlertsOff || changingAlertEmail)) {
+        const code = str(body.totp_code ?? body.code, 32);
+        const recovery = str(body.recovery_code, 32);
+        const sfDenied = await verifyAndConsumeSecondFactor(
+          env,
+          request,
+          before.totpSecretEnc,
+          before.totpLastStep,
+          code,
+          recovery,
+        );
+        if (sfDenied) return sfDenied;
+      }
+
+      await clearLoginFailures(env, request);
       if (updates.length) await writeAdminSettings(env, updates);
       if (deletes.length) await deleteAdminSettings(env, deletes);
 
@@ -235,6 +390,27 @@ export async function handleAdminSecurityRoutes(
           session_absolute_sec: after.sessionAbsoluteSec,
         },
       });
+
+      const changedParts: string[] = [];
+      if (before.alertEmail !== after.alertEmail) changedParts.push("alert email");
+      if (before.alertOnSignin !== after.alertOnSignin) {
+        changedParts.push(`sign-in alerts (${after.alertOnSignin ? "on" : "off"})`);
+      }
+      if (before.sessionIdleSec !== after.sessionIdleSec || before.sessionAbsoluteSec !== after.sessionAbsoluteSec) {
+        changedParts.push("session timeouts");
+      }
+      if (changedParts.length > 0) {
+        const recipients = new Set<string>();
+        if (before.alertEmail) recipients.add(before.alertEmail);
+        if (after.alertEmail) recipients.add(after.alertEmail);
+        for (const to of recipients) {
+          await sendSecurityAlertEmail(env, request, to, {
+            subject: "Admin security settings changed",
+            summary: "Admin security settings were updated",
+            detail: `Changed: ${changedParts.join(", ")}.`,
+          });
+        }
+      }
 
       return json({
         ok: true,
@@ -261,8 +437,20 @@ export async function handleAdminSecurityRoutes(
   }
 
   if (rest === "/security/totp/setup" && method === "POST") {
+    const sessionDenied = requireBrowserSession(principal);
+    if (sessionDenied) return sessionDenied;
+    const gateDenied = await checkSecurityReauthGate(env, request, "admin_totp_setup");
+    if (gateDenied) return gateDenied;
+
+    const body = await readJson(request);
+    const currentPassword = typeof body?.current_password === "string" ? body.current_password : "";
+    const pwDenied = await verifyCurrentPassword(env, request, currentPassword);
+    if (pwDenied) return pwDenied;
+
     const sec = await readAdminSecuritySettings(env);
     if (sec.totpEnabled) return fail("totp_already_enabled", 409);
+
+    await clearLoginFailures(env, request);
     const secret = generateTotpSecret();
     const encSecret = await encryptString(env, secret);
     await writeAdminSettings(env, [[ADMIN_SETTING_KEYS.totpPendingEnc, encSecret]]);
@@ -272,23 +460,16 @@ export async function handleAdminSecurityRoutes(
   }
 
   if (rest === "/security/totp/enable" && method === "POST") {
-    const lock = await checkLoginLockout(env, request);
-    if (lock.locked) {
-      return json(
-        { ok: false, error: "account_locked", retry_after: lock.retryAfter },
-        429,
-        { "retry-after": String(lock.retryAfter) },
-      );
-    }
-    const rl = await checkRateLimit(env, request, "admin_totp_enable", 10, 900);
-    if (!rl.allowed) {
-      return json(
-        { ok: false, error: "too_many_attempts", retry_after: rl.retryAfter },
-        429,
-        { "retry-after": String(rl.retryAfter) },
-      );
-    }
+    const sessionDenied = requireBrowserSession(principal);
+    if (sessionDenied) return sessionDenied;
+    const gateDenied = await checkSecurityReauthGate(env, request, "admin_totp_enable");
+    if (gateDenied) return gateDenied;
+
     const body = await readJson(request);
+    const currentPassword = typeof body?.current_password === "string" ? body.current_password : "";
+    const pwDenied = await verifyCurrentPassword(env, request, currentPassword);
+    if (pwDenied) return pwDenied;
+
     const code = str(body?.code, 32);
     if (!code) return fail("code_required", 400);
     const sec = await readAdminSecuritySettings(env);
@@ -316,79 +497,49 @@ export async function handleAdminSecurityRoutes(
       [ADMIN_SETTING_KEYS.totpEnabled, "1"],
       [ADMIN_SETTING_KEYS.totpSecretEnc, sec.totpPendingEnc],
       [ADMIN_SETTING_KEYS.totpLastStep, String(check.step)],
-      [ADMIN_SETTING_KEYS.totpRecoveryHashes, JSON.stringify(hashes)],
     ]);
+    await replaceAdminRecoveryCodes(env, hashes);
     await deleteAdminSettings(env, [ADMIN_SETTING_KEYS.totpPendingEnc]);
+    await recordConfigHistory(env, {
+      projectId: null,
+      entity: "admin_security",
+      entityId: "totp",
+      before: { totp_enabled: false },
+      after: { totp_enabled: true, recovery_codes_remaining: hashes.length },
+    });
+    if (sec.alertEmail) {
+      await sendSecurityAlertEmail(env, request, sec.alertEmail, {
+        subject: "Two-factor sign-in enabled",
+        summary: "Two-factor sign-in was turned on for the admin account",
+      });
+    }
     return json({ ok: true, enabled: true, recovery_codes: recoveryCodes });
   }
 
   if (rest === "/security/totp/disable" && method === "POST") {
-    const lock = await checkLoginLockout(env, request);
-    if (lock.locked) {
-      return json(
-        { ok: false, error: "account_locked", retry_after: lock.retryAfter },
-        429,
-        { "retry-after": String(lock.retryAfter) },
-      );
-    }
-    const rl = await checkRateLimit(env, request, "admin_totp_disable", 10, 900);
-    if (!rl.allowed) {
-      return json(
-        { ok: false, error: "too_many_attempts", retry_after: rl.retryAfter },
-        429,
-        { "retry-after": String(rl.retryAfter) },
-      );
-    }
+    const sessionDenied = requireBrowserSession(principal);
+    if (sessionDenied) return sessionDenied;
+    const gateDenied = await checkSecurityReauthGate(env, request, "admin_totp_disable");
+    if (gateDenied) return gateDenied;
+
     const body = await readJson(request);
     const password = typeof body?.password === "string" ? body.password : "";
-    if (!password) return fail("password_required", 400);
-    const state = await adminPasswordState(env);
-    if (!(await checkAdminPassword(state, password))) {
-      const rec = await recordLoginFailure(env, request);
-      if (rec.locked) {
-        return json(
-          { ok: false, error: "account_locked", retry_after: rec.retryAfter },
-          429,
-          { "retry-after": String(rec.retryAfter) },
-        );
-      }
-      return fail("invalid_password", 401);
-    }
+    const pwDenied = await verifyCurrentPassword(env, request, password);
+    if (pwDenied) return pwDenied;
 
     const sec = await readAdminSecuritySettings(env);
-    if (sec.totpEnabled && sec.totpSecretEnc) {
-      const code = str(body?.code, 32);
-      const recovery = str(body?.recovery_code, 32);
-      if (!code && !recovery) return fail("totp_required", 400);
-      if (code) {
-        const secret = await decryptString(env, sec.totpSecretEnc);
-        const check = await verifyTotpCode(secret, code, { lastAcceptedStep: sec.totpLastStep });
-        if (!check.valid) {
-          const rec = await recordLoginFailure(env, request);
-          if (rec.locked) {
-            return json(
-              { ok: false, error: "account_locked", retry_after: rec.retryAfter },
-              429,
-              { "retry-after": String(rec.retryAfter) },
-            );
-          }
-          return fail("invalid_totp", 401);
-        }
-      } else {
-        const idx = await matchRecoveryCode(recovery, sec.totpRecoveryHashes);
-        if (idx < 0) {
-          const rec = await recordLoginFailure(env, request);
-          if (rec.locked) {
-            return json(
-              { ok: false, error: "account_locked", retry_after: rec.retryAfter },
-              429,
-              { "retry-after": String(rec.retryAfter) },
-            );
-          }
-          return fail("invalid_recovery_code", 401);
-        }
-      }
-    }
+    if (!sec.totpEnabled || !sec.totpSecretEnc) return fail("totp_not_enabled", 409);
+    const code = str(body?.code, 32);
+    const recovery = str(body?.recovery_code, 32);
+    const sfDenied = await verifyAndConsumeSecondFactor(
+      env,
+      request,
+      sec.totpSecretEnc,
+      sec.totpLastStep,
+      code,
+      recovery,
+    );
+    if (sfDenied) return sfDenied;
 
     await clearLoginFailures(env, request);
     await deleteAdminSettings(env, [
@@ -396,12 +547,26 @@ export async function handleAdminSecurityRoutes(
       ADMIN_SETTING_KEYS.totpSecretEnc,
       ADMIN_SETTING_KEYS.totpPendingEnc,
       ADMIN_SETTING_KEYS.totpLastStep,
-      ADMIN_SETTING_KEYS.totpRecoveryHashes,
     ]);
+    await clearAdminRecoveryCodes(env);
+    await recordConfigHistory(env, {
+      projectId: null,
+      entity: "admin_security",
+      entityId: "totp",
+      before: { totp_enabled: sec.totpEnabled },
+      after: { totp_enabled: false },
+    });
+    if (sec.alertEmail) {
+      await sendSecurityAlertEmail(env, request, sec.alertEmail, {
+        subject: "Two-factor sign-in disabled",
+        summary: "Two-factor sign-in was turned off for the admin account",
+      });
+    }
     return json({ ok: true, enabled: false });
   }
 
   // --- scoped admin API tokens (design/22-cli-and-agents.md 22.1) -------
+  // Kept token-accessible because `bydel tokens list/create/revoke` (clients/cli/src/client.ts) uses admin Bearer tokens.
   if (rest === "/tokens") {
     if (method === "GET") {
       const url = new URL(request.url);

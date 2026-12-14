@@ -139,7 +139,7 @@ export const newProjectScreen = {
         await reloadProjects();
         navigate(href("senders", null, res.project.id));
       } catch (ex) {
-        err.textContent = ex.code === "project_exists" ? "A project with this id exists. Choose another id." : ex.code === "host_in_use" ? "That host belongs to another project." : errText(ex, "Could not create the project");
+        err.textContent = ex.code === "project_exists" ? "A project with this id exists. Choose another id." : (ex.code === "host_taken" || ex.code === "host_in_use") ? "That host belongs to another project." : errText(ex, "Could not create the project");
       }
     });
     canvas.appendChild(row("SETUP", form, { node: "live" }));

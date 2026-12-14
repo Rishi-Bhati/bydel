@@ -3225,6 +3225,12 @@ describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectI
         `/api/admin/projects/${ctx.fixture.projectA}/hosts`,
         jsonPost({ host: "beta.example.com" }),
       );
+      const stealBHostBody = (await stealBHost.json()) as { error?: string };
+      const patchStealBHost = await ctx.adminFetch(
+        `/api/admin/projects/${ctx.fixture.projectA}`,
+        jsonPatch({ hosts: [{ host: "beta.example.com", is_primary: true }] }),
+      );
+      const patchStealBHostBody = (await patchStealBHost.json()) as { error?: string };
       const delBHostFromA = await ctx.adminFetch(
         `/api/admin/projects/${ctx.fixture.projectA}/hosts/beta.example.com`,
         { method: "DELETE" },
@@ -3233,6 +3239,9 @@ describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectI
       return {
         patchStatus: patchA.status,
         stealStatus: stealBHost.status,
+        stealError: stealBHostBody.error,
+        patchStealStatus: patchStealBHost.status,
+        patchStealError: patchStealBHostBody.error,
         delBHostStatus: delBHostFromA.status,
         projA: (await getA.json()) as { project: { name: string; hosts: { host: string }[] } },
       };
@@ -3246,6 +3255,9 @@ describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectI
     (resA, resB) => {
       expect(resA.patchStatus).toBe(200);
       expect(resA.stealStatus).toBe(409);
+      expect(resA.stealError).toBe("host_taken");
+      expect(resA.patchStealStatus).toBe(409);
+      expect(resA.patchStealError).toBe("host_taken");
       expect(resA.delBHostStatus).toBe(404);
       expect(resA.projA.project.name).toBe("Alpha Renamed");
       expect(resB.projB.project.name).not.toBe("Alpha Renamed");

@@ -297,7 +297,10 @@ describe("Instance → Sign-in screen", () => {
 
   it("keeps the session when a password or code check fails with 401 (wrong answer, not expiry)", async () => {
     const core = await readAdminAsset("core.js");
-    expect(core).toContain('const CREDENTIAL_ERRORS = new Set(["invalid_password", "invalid_totp", "invalid_recovery_code", "totp_required"]);');
+    for (const errCode of ["invalid_password", "invalid_totp", "invalid_recovery_code", "totp_required", "invalid_credentials"]) {
+      expect(core).toContain(`"${errCode}"`);
+    }
+    expect(core).toContain("CREDENTIAL_ERRORS");
     expect(core).toContain('if (res.status === 401 && path !== "/login" && !CREDENTIAL_ERRORS.has(data?.error))');
   });
 

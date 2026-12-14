@@ -82,11 +82,9 @@ function classifyProjectSubpath(method: string, subPath: string): {
     return { requiredScope: "admin" };
   }
 
-  // Project hosts
+  // Project hosts (primary custom host is used as the base URL for background email links, so writes require admin)
   if (subPath === "/hosts" || subPath.startsWith("/hosts/")) {
-    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
-    if (m === "POST" || m === "DELETE") return { requiredScope: "draft" };
-    return { requiredScope: "admin" };
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
   }
 
   // Overview / stats / diagnostics / monitoring / suppressions (read-only on project mount)
@@ -371,7 +369,7 @@ export function enforceAdminRoutePolicy(
 }
 
 /** Top-level PATCH /projects/:id fields permitted for `draft`-scoped tokens (allow-list). */
-export const DRAFT_ALLOWED_PROJECT_PATCH_KEYS = new Set(["name", "config", "hosts"]);
+export const DRAFT_ALLOWED_PROJECT_PATCH_KEYS = new Set(["name", "config"]);
 
 /** `projects.config` keys permitted for `draft`-scoped tokens (allow-list; everything else requires `admin`). */
 export const DRAFT_ALLOWED_PROJECT_CONFIG_KEYS = new Set([

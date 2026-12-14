@@ -202,21 +202,28 @@ export interface StoredAdminSecuritySettings {
 export async function readAdminSecuritySettings(env: Env): Promise<StoredAdminSecuritySettings> {
   const keys = Object.values(ADMIN_SETTING_KEYS);
   const placeholders = keys.map(() => "?").join(", ");
-  const { results } = await env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`)
-    .bind(...keys)
-    .all<{ key: string; value: string }>();
+  const [{ results }, recoveryRes] = await Promise.all([
+    env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`)
+      .bind(...keys)
+      .all<{ key: string; value: string }>(),
+    env.DB.prepare("SELECT hash FROM admin_recovery_codes").all<{ hash: string }>(),
+  ]);
   const map = new Map((results ?? []).map((r) => [r.key, r.value]));
 
-  let recoveryHashes: string[] = [];
-  const rawHashes = map.get(ADMIN_SETTING_KEYS.totpRecoveryHashes);
-  if (rawHashes) {
-    try {
-      const parsed = JSON.parse(rawHashes) as unknown;
-      if (Array.isArray(parsed)) {
-        recoveryHashes = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+  let recoveryHashes: string[] = (recoveryRes.results ?? [])
+    .map((r) => r.hash)
+    .filter((h) => typeof h === "string" && h.length > 0);
+  if (recoveryHashes.length === 0) {
+    const rawHashes = map.get(ADMIN_SETTING_KEYS.totpRecoveryHashes);
+    if (rawHashes) {
+      try {
+        const parsed = JSON.parse(rawHashes) as unknown;
+        if (Array.isArray(parsed)) {
+          recoveryHashes = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+        }
+      } catch {
+        recoveryHashes = [];
       }
-    } catch {
-      recoveryHashes = [];
     }
   }
 
@@ -255,4 +262,56 @@ export async function deleteAdminSettings(env: Env, keys: string[]): Promise<voi
   await env.DB.prepare(`DELETE FROM settings WHERE key IN (${placeholders})`)
     .bind(...keys)
     .run();
+}
+
+/**
+ * Atomically advance `admin_totp_last_step` to `step` only if the stored step is strictly less
+ * than `step` (or absent). Returns true iff exactly one row was inserted or updated.
+ */
+export async function consumeTotpStep(env: Env, step: number): Promise<boolean> {
+  if (!Number.isInteger(step) || step < 0) return false;
+  const res = await env.DB.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value
+     WHERE CAST(settings.value AS INTEGER) < CAST(excluded.value AS INTEGER)`,
+  )
+    .bind(ADMIN_SETTING_KEYS.totpLastStep, String(step))
+    .run();
+  return (res.meta?.changes ?? 0) === 1;
+}
+
+/** Replace all stored single-use recovery code hashes atomically and remove any legacy JSON entry. */
+export async function replaceAdminRecoveryCodes(env: Env, hashes: string[]): Promise<void> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare("DELETE FROM admin_recovery_codes"),
+    env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(ADMIN_SETTING_KEYS.totpRecoveryHashes),
+  ];
+  for (const hash of hashes) {
+    stmts.push(
+      env.DB.prepare("INSERT OR IGNORE INTO admin_recovery_codes (hash, created_at) VALUES (?, ?)").bind(
+        hash,
+        nowSec,
+      ),
+    );
+  }
+  await env.DB.batch(stmts);
+}
+
+/** Delete all stored recovery code hashes (used when disabling TOTP). */
+export async function clearAdminRecoveryCodes(env: Env): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM admin_recovery_codes"),
+    env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(ADMIN_SETTING_KEYS.totpRecoveryHashes),
+  ]);
+}
+
+/**
+ * Atomically consume a single-use recovery code hash.
+ * Returns true iff exactly one row was deleted.
+ */
+export async function consumeAdminRecoveryCode(env: Env, hash: string): Promise<boolean> {
+  if (!hash) return false;
+  const res = await env.DB.prepare("DELETE FROM admin_recovery_codes WHERE hash = ?").bind(hash).run();
+  return (res.meta?.changes ?? 0) === 1;
 }
