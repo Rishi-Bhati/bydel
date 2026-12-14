@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -15,6 +15,25 @@ import { createNodeSmtpTransport } from "./smtp-transport";
 
 const MIGRATIONS_DIR = path.resolve("migrations");
 const PUBLIC_DIR = path.resolve("public");
+
+describe("Dockerfile build inputs", () => {
+  it("copies every esbuild input into the builder before build:node", () => {
+    const dockerfile = readFileSync(path.resolve("Dockerfile"), "utf8");
+    const buildStep = dockerfile.indexOf("RUN npm run build:node");
+    expect(buildStep).toBeGreaterThan(-1);
+    // src/routes/public.ts imports ../../embed/v1-bundle, so embed/ must be
+    // copied into the builder stage or the bundle step fails to resolve it.
+    for (const copyLine of [
+      "COPY src ./src",
+      "COPY platform/node ./platform/node",
+      "COPY embed ./embed",
+    ]) {
+      const at = dockerfile.indexOf(copyLine);
+      expect(at, `${copyLine} must appear before RUN npm run build:node`).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(buildStep);
+    }
+  });
+});
 
 function extractCookies(res: Response): string {
   const setCookies =
@@ -110,7 +129,7 @@ describe("NodeD1Database", () => {
       expect(second.skipped).toEqual(first.applied);
 
       const inst = await db.prepare("SELECT schema_version FROM instance").first<{ schema_version: number }>();
-      expect(inst?.schema_version).toBe(12);
+      expect(inst?.schema_version).toBe(19);
     } finally {
       db.close();
     }
@@ -293,7 +312,7 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
       ok: true,
       env: "test",
       version: "0.0.0",
-      schema_version: 12,
+      schema_version: 19,
     });
 
     const adminRes = await fetch(`${running.origin}/admin`);
