@@ -84,6 +84,7 @@ import {
 import { decryptString } from "../delivery/secrets";
 import { matchRecoveryCode, verifyTotpCode } from "../totp";
 import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
+import { handleSetupApi } from "./setup";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
 import { sendMessage, sentToday } from "../mail";
@@ -163,6 +164,12 @@ export async function handleAdmin(
     return json({ ok: true, admin, ...(admin ? { must_change_password: state.isDefault } : {}) });
   }
   if (rest === "/password" && method === "POST") return changePassword(request, env);
+
+  // --- first-run setup API (H11; /setup/status allows default password) ---
+  if (rest === "/setup" || rest.startsWith("/setup/")) {
+    const setupHandled = await handleSetupApi(request, env, url, rest, method);
+    if (setupHandled) return setupHandled;
+  }
 
   const denied = await requireAdmin(request, env);
   if (denied) return denied;

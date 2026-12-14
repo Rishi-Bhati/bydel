@@ -1,0 +1,449 @@
+import type { Env } from "../env";
+import { now, siteOrigin } from "../env";
+import {
+  ADMIN_SETTING_KEYS,
+  DEFAULT_PROJECT_ID,
+  createProject,
+  deleteAdminSettings,
+  getInstance,
+  getProject,
+  listProjects,
+  normalizeEmail,
+  readAdminSecuritySettings,
+  recordConfigHistory,
+  scope,
+  updateInstance,
+  updateProject,
+  writeAdminSettings,
+} from "../data";
+import {
+  adminPasswordState,
+  requireAdmin,
+  sha256Hex,
+  timingSafeEqual,
+} from "../auth";
+import { DEFAULT_PROJECT_CONFIG, isValidProjectSlug, parseProjectConfig } from "../config";
+import { listAdapters } from "../adapters/registry";
+import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
+import {
+  createValidatedConnection,
+  getMaskedConnection,
+  listMaskedConnections,
+  makeDefaultConnection,
+  sendImmediateMessage,
+  testSavedConnection,
+  updateValidatedConnection,
+} from "../delivery";
+import { seedProjectCategories } from "../email-config";
+import {
+  ADMIN_CSP,
+  esc,
+  fail,
+  html,
+  json,
+  readJson,
+  str,
+  withAdminSecurityHeaders,
+} from "../http";
+
+export const SETUP_TOKEN_TTL_SEC = 3600; // 1 hour (design 17.6)
+
+const enc = new TextEncoder();
+
+async function hashSetupToken(token: string): Promise<string> {
+  return sha256Hex(`bydel:setup-token:v1:${token}`);
+}
+
+function renderSetupStatusPage(title: string, heading: string, body: string, status: number): Response {
+  const doc = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark light" />
+  <title>${esc(title)} — Bydel</title>
+  <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
+  <script src="/admin/theme.js"></script>
+  <link rel="stylesheet" href="/admin/admin.css" />
+</head>
+<body>
+  <main class="signin" id="main">
+    <section class="signin-card">
+      <div class="signin-head">
+        <h1>${esc(heading)}</h1>
+        <p class="muted">${esc(body)}</p>
+      </div>
+      <div class="signin-actions">
+        <a class="btn primary" href="/admin">Open admin</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>`;
+  return html(doc, status, {
+    "content-security-policy": ADMIN_CSP,
+    "x-robots-tag": "noindex, nofollow",
+  });
+}
+
+/** Serves GET /setup with 1-hour token validation and post-setup 410 lock (design 14.3, 17.6). */
+export async function handleSetupPage(request: Request, env: Env, url: URL): Promise<Response> {
+  const inst = await getInstance(env);
+  if (inst?.setup_done_at) {
+    return renderSetupStatusPage(
+      "Setup complete",
+      "Setup is already complete",
+      "This Bydel instance has finished first-run setup. Sign in at the admin console to change settings.",
+      410,
+    );
+  }
+
+  const token = url.searchParams.get("token")?.trim();
+  if (token) {
+    const sec = await readAdminSecuritySettings(env);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!sec.setupTokenHash) {
+      return renderSetupStatusPage(
+        "Invalid setup link",
+        "Setup link is invalid",
+        "This setup link is not active. Generate a new link or sign in with the admin password.",
+        403,
+      );
+    }
+    const givenHash = await hashSetupToken(token);
+    if (!timingSafeEqual(enc.encode(givenHash), enc.encode(sec.setupTokenHash))) {
+      return renderSetupStatusPage(
+        "Invalid setup link",
+        "Setup link is invalid",
+        "This setup link does not match the active setup token.",
+        403,
+      );
+    }
+    if (sec.setupTokenExpiresAt <= nowSec) {
+      return renderSetupStatusPage(
+        "Setup link expired",
+        "Setup link has expired",
+        "One-time setup links expire after 1 hour. Sign in at /setup or generate a fresh link.",
+        410,
+      );
+    }
+  }
+
+  const res = await env.ASSETS.fetch(new Request(new URL("/setup/", url), request));
+  return withAdminSecurityHeaders(res);
+}
+
+/** Handles /api/admin/setup/* and /api/newsletter/admin/setup/* routes. */
+export async function handleSetupApi(
+  request: Request,
+  env: Env,
+  url: URL,
+  rest: string,
+  method: string,
+): Promise<Response | null> {
+  if (!rest.startsWith("/setup")) return null;
+
+  // Status allows the default password so the /setup UI can show the password step first.
+  if (rest === "/setup/status" && method === "GET") {
+    const state = await adminPasswordState(env);
+    const denied = await requireAdmin(request, env, { allowDefaultPassword: true, state });
+    if (denied) return denied;
+    const [inst, connections, projects] = await Promise.all([
+      getInstance(env),
+      listMaskedConnections(env),
+      listProjects(env),
+    ]);
+    return json({
+      ok: true,
+      setup_done: Boolean(inst?.setup_done_at),
+      setup_done_at: inst?.setup_done_at ?? null,
+      must_change_password: state.isDefault,
+      instance: inst
+        ? { id: inst.id, name: inst.name, public_url: inst.public_url, schema_version: inst.schema_version }
+        : null,
+      connections,
+      projects: projects.map((p) => ({ id: p.id, name: p.name, status: p.status })),
+      adapters: listAdapters().map((a) => ({
+        kind: a.kind,
+        label: a.label,
+        capabilities: a.capabilities,
+        settings_schema: a.settingsSchema,
+      })),
+    });
+  }
+
+  // All remaining setup routes require a changed password + CSRF header.
+  const denied = await requireAdmin(request, env);
+  if (denied) return denied;
+
+  const inst = await getInstance(env);
+  if (inst?.setup_done_at) {
+    return fail("setup_already_done", 410, { setup_done_at: inst.setup_done_at });
+  }
+
+  // Mint a 1-hour one-time setup token link.
+  if (rest === "/setup/token" && method === "POST") {
+    const rawBytes = crypto.getRandomValues(new Uint8Array(24));
+    const token = [...rawBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiresAt = nowSec + SETUP_TOKEN_TTL_SEC;
+    await writeAdminSettings(env, [
+      [ADMIN_SETTING_KEYS.setupTokenHash, await hashSetupToken(token)],
+      [ADMIN_SETTING_KEYS.setupTokenExpiresAt, String(expiresAt)],
+    ]);
+    const origin = inst?.public_url && inst.public_url !== "https://example.com"
+      ? inst.public_url.replace(/\/+$/, "")
+      : url.origin;
+    return json({
+      ok: true,
+      token,
+      expires_at: expiresAt,
+      url: `${origin}/setup?token=${token}`,
+    });
+  }
+
+  // Step 2: Instance name and public URL.
+  if (rest === "/setup/instance" && method === "POST") {
+    const body = await readJson(request);
+    if (!body) return fail("invalid_body", 400);
+    const name = str(body.name, 120);
+    const publicUrl = str(body.public_url, 250).replace(/\/+$/, "");
+    if (!name) return fail("name_required", 400);
+    if (!/^https?:\/\/[^\s/]+/i.test(publicUrl)) return fail("invalid_public_url", 400);
+
+    const updated = await updateInstance(env, { name, public_url: publicUrl });
+    await recordConfigHistory(env, {
+      projectId: null,
+      entity: "instance",
+      entityId: updated?.id ?? "instance",
+      before: inst ? { name: inst.name, public_url: inst.public_url } : null,
+      after: updated ? { name: updated.name, public_url: updated.public_url } : null,
+    });
+    return json({ ok: true, instance: updated });
+  }
+
+  // Step 3: First delivery connection + optional immediate Test.
+  if (rest === "/setup/connection" && method === "POST") {
+    const body = await readJson(request);
+    if (!body) return fail("invalid_body", 400);
+    const adapter = str(body.adapter, 40).toLowerCase();
+    if (!adapter) return fail("adapter_required", 400);
+
+    const requestedId = str(body.id, 64) || (adapter === "outbox" ? "outbox-default" : `${adapter}-primary`);
+    const label = str(body.label, 120) || `${adapter.toUpperCase()} primary`;
+    const settings =
+      body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)
+        ? (body.settings as ConnectionSettings)
+        : {};
+    const secrets =
+      body.secrets && typeof body.secrets === "object" && !Array.isArray(body.secrets)
+        ? (body.secrets as ConnectionSecrets)
+        : {};
+    const maxPerMinute = typeof body.max_per_minute === "number" ? body.max_per_minute : undefined;
+    const dailyCap = typeof body.daily_cap === "number" ? body.daily_cap : undefined;
+    const setDefault = body.set_default !== false;
+    const runTest = body.test !== false;
+
+    const existing = await getMaskedConnection(env, requestedId);
+    let connId = requestedId;
+    if (existing && existing.adapter === adapter) {
+      const updated = await updateValidatedConnection(env, requestedId, {
+        label,
+        settings,
+        secrets,
+        maxPerMinute,
+        dailyCap,
+      });
+      if (!updated.ok) return fail("invalid_connection", 400, { problems: updated.problems });
+      connId = updated.connection.id;
+    } else {
+      const created = await createValidatedConnection(env, {
+        id: requestedId,
+        adapter,
+        label,
+        settings,
+        secrets,
+        maxPerMinute,
+        dailyCap,
+        isDefault: setDefault,
+      });
+      if (!created.ok) return fail("invalid_connection", 400, { problems: created.problems });
+      connId = created.connection.id;
+    }
+
+    if (setDefault) {
+      await makeDefaultConnection(env, connId);
+    }
+
+    const check = runTest ? await testSavedConnection(env, connId) : null;
+    const masked = await getMaskedConnection(env, connId);
+    return json({ ok: true, connection: masked, check });
+  }
+
+  // Step 4: First project from preset (or configure default project) + sender.
+  if (rest === "/setup/project" && method === "POST") {
+    const body = await readJson(request);
+    if (!body) return fail("invalid_body", 400);
+
+    const projectId = str(body.id, 32).toLowerCase() || DEFAULT_PROJECT_ID;
+    if (projectId !== DEFAULT_PROJECT_ID && !isValidProjectSlug(projectId)) {
+      return fail("invalid_project_slug", 400);
+    }
+    const name = str(body.name, 120);
+    if (!name) return fail("name_required", 400);
+
+    const presetRaw = str(body.preset, 20).toLowerCase() || "newsletter";
+    const preset =
+      presetRaw === "newsletter" || presetRaw === "release" || presetRaw === "empty"
+        ? presetRaw
+        : null;
+    if (!preset) return fail("invalid_preset", 400);
+
+    const fromName = str(body.from_name, 120) || name;
+    const fromAddress = normalizeEmail(str(body.from_address, 254));
+    if (!fromAddress || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromAddress)) {
+      return fail("invalid_from_address", 400);
+    }
+    const replyToRaw = str(body.reply_to, 254);
+    const replyTo = replyToRaw ? normalizeEmail(replyToRaw) : null;
+    if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
+      return fail("invalid_reply_to", 400);
+    }
+    const siteUrl = str(body.site_url, 250) || inst?.public_url || siteOrigin(env);
+    const connectionId = str(body.connection_id, 64) || null;
+
+    const existing = await getProject(env, projectId);
+    if (existing) {
+      const parsed = parseProjectConfig(existing.config);
+      parsed.brand.wordmark = name;
+      parsed.brand.site_url = siteUrl;
+      if (connectionId) parsed.defaults.connection_id = connectionId;
+      await updateProject(env, projectId, {
+        name,
+        config: JSON.stringify(parsed),
+      });
+    } else {
+      const cfg = structuredClone(DEFAULT_PROJECT_CONFIG);
+      cfg.brand.wordmark = name;
+      cfg.brand.site_url = siteUrl;
+      cfg.defaults.sender_id = "default";
+      cfg.defaults.layout_id = "default";
+      cfg.defaults.connection_id = connectionId;
+      await createProject(env, {
+        id: projectId,
+        name,
+        status: "active",
+        config: JSON.stringify(cfg),
+      });
+    }
+    const project = await getProject(env, projectId);
+
+    const db = scope(env, projectId);
+    const existingSender = await db.getSender("default");
+    if (existingSender) {
+      await db.updateSender("default", {
+        label: `${name} default`,
+        fromName,
+        fromAddress,
+        replyTo,
+        connectionId,
+      });
+    } else {
+      await db.createSender({
+        id: "default",
+        label: `${name} default`,
+        fromName,
+        fromAddress,
+        replyTo,
+        connectionId,
+      });
+    }
+    const sender = await db.getSender("default");
+
+    if (!(await db.getLayout("default"))) {
+      await db.createLayout({
+        id: "default",
+        name: "Default",
+        html: "{{content}}<p>{{footer_address}}</p><a href=\"{{unsubscribe_url}}\">Unsubscribe</a>",
+        text: "{{content}}\n{{footer_address}}\n{{unsubscribe_url}}",
+      });
+    }
+
+    if (!existing) {
+      const seedOpts =
+        preset === "empty"
+          ? { presetIds: [] as string[] }
+          : preset === "release"
+            ? { includeReleasePresets: true }
+            : { presetIds: ["updates", "promotions"] };
+      await seedProjectCategories(env, projectId, seedOpts);
+    }
+
+    return json({ ok: true, project, sender, preset }, existing ? 200 : 201);
+  }
+
+  // Step 5: Send a test email through the configured delivery connection.
+  if (rest === "/setup/test-email" && method === "POST") {
+    const body = await readJson(request);
+    if (!body) return fail("invalid_body", 400);
+    const to = normalizeEmail(str(body.to, 254));
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      return fail("invalid_recipient", 400);
+    }
+    const projectId = str(body.project_id, 32).toLowerCase() || DEFAULT_PROJECT_ID;
+    const project = await getProject(env, projectId);
+    if (!project) return fail("unknown_project", 404);
+    const connectionId = str(body.connection_id, 64) || undefined;
+
+    const instName = inst?.name || "Bydel";
+    const subject = `[${instName}] Setup test email`;
+    const text = `Your Bydel instance (${instName}) is configured and able to send email for project "${project.name}".`;
+    const htmlBody = `<p>Your Bydel instance (<strong>${esc(instName)}</strong>) is configured and able to send email for project <strong>${esc(project.name)}</strong>.</p>`;
+
+    const outcome = await sendImmediateMessage(env, {
+      projectId,
+      categoryId: "confirm",
+      to,
+      subject,
+      html: htmlBody,
+      text,
+      connectionId,
+    });
+
+    return json(
+      {
+        ok: outcome.ok,
+        project_id: projectId,
+        to,
+        outcome: {
+          ok: outcome.ok,
+          status: outcome.status,
+          message_id: outcome.messageId,
+          error: outcome.error ?? null,
+        },
+      },
+      outcome.ok ? 200 : 502,
+    );
+  }
+
+  // Step 6: Mark setup complete and lock /setup.
+  if (rest === "/setup/complete" && method === "POST") {
+    const doneAt = now();
+    const updated = await updateInstance(env, { setup_done_at: doneAt });
+    await deleteAdminSettings(env, [
+      ADMIN_SETTING_KEYS.setupTokenHash,
+      ADMIN_SETTING_KEYS.setupTokenExpiresAt,
+    ]);
+    await recordConfigHistory(env, {
+      projectId: null,
+      entity: "instance",
+      entityId: updated?.id ?? "instance",
+      before: { setup_done_at: null },
+      after: { setup_done_at: doneAt },
+    });
+    return json({ ok: true, setup_done_at: doneAt });
+  }
+
+  return fail("not_found", 404);
+}
