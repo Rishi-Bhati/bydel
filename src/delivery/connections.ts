@@ -122,6 +122,23 @@ export async function loadRuntimeConnection(
     settings,
     secrets,
   };
+  const bindingName = typeof settings.binding_name === "string" ? settings.binding_name.trim() : "";
+  if (
+    bindingName &&
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(bindingName) &&
+    bindingName !== "DB" &&
+    bindingName !== "ASSETS"
+  ) {
+    const candidate = (env as unknown as Record<string, unknown>)[bindingName];
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      "fetch" in candidate &&
+      typeof (candidate as { fetch: unknown }).fetch === "function"
+    ) {
+      conn.binding = candidate as { fetch: typeof fetch };
+    }
+  }
   if (overrides?.fetch) conn.fetch = overrides.fetch;
   return conn;
 }
