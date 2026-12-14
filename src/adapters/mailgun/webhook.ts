@@ -7,6 +7,8 @@ import { WebhookSignatureError } from "../types";
 
 /** Mailgun warns that delivery can lag; 15 minutes is the usual default window. */
 const TIMESTAMP_TOLERANCE_SECONDS = 900;
+/** Allow at most 60 seconds of future clock skew. */
+const MAX_FUTURE_SKEW_SECONDS = 60;
 
 interface SignatureBlock {
   timestamp?: string;
@@ -53,8 +55,16 @@ async function verifySignature(conn: Connection, signature: SignatureBlock | und
     throw new WebhookSignatureError("Missing Mailgun webhook signature.");
   }
 
+  if (!/^\d+$/.test(timestamp)) {
+    throw new WebhookSignatureError("The Mailgun webhook timestamp must be an integer.");
+  }
   const seconds = Number(timestamp);
-  if (!Number.isFinite(seconds) || Math.abs(Date.now() / 1000 - seconds) > TIMESTAMP_TOLERANCE_SECONDS) {
+  const nowSeconds = Date.now() / 1000;
+  if (
+    !Number.isSafeInteger(seconds) ||
+    nowSeconds - seconds > TIMESTAMP_TOLERANCE_SECONDS ||
+    seconds - nowSeconds > MAX_FUTURE_SKEW_SECONDS
+  ) {
     throw new WebhookSignatureError("The Mailgun webhook timestamp is stale or invalid.");
   }
   if (!/^[0-9a-f]{64}$/.test(provided)) {

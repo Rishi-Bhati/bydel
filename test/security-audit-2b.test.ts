@@ -4,11 +4,13 @@ import { createClashContext } from "./clash-helpers";
 import {
   addSuppression,
   hashPersonEmail,
+  isSuppressed,
   removeProjectHost,
   scope,
 } from "../src/data";
 import {
   createValidatedConnection,
+  handleConnectionWebhook,
   sendCampaignBatch,
   sendImmediateMessage,
 } from "../src/delivery";
@@ -178,5 +180,122 @@ describe("Security audit 2b regressions", () => {
     expect(sentTo).toContain(cleanEmail);
     expect(sentTo).not.toContain(plainEmail);
     expect(sentTo).not.toContain(hashEmail);
+  });
+
+  it("Finding 7: Mailgun rejects non-integer and >60s future timestamps and blocks split-replay attacks", async () => {
+    await createClashContext();
+    const signingKey = "mg-signing-key-test-1234567890";
+    const conn = await createValidatedConnection(env, {
+      id: "conn-f7-mailgun",
+      label: "Mailgun Finding 7",
+      adapter: "mailgun",
+      settings: { domain: "mg.example.com", region: "us" },
+      secrets: { api_key: "key-test-1234567890", webhook_signing_key: signingKey },
+      dailyCap: 100,
+    });
+    expect(conn.ok).toBe(true);
+    if (!conn.ok) throw new Error(conn.error);
+
+    async function signMailgun(timestamp: string, token: string): Promise<string> {
+      const key = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(signingKey),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      );
+      const mac = new Uint8Array(
+        await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(timestamp + token)),
+      );
+      return Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. Fractional timestamp ("<now>.5") must be rejected
+    const fracTs = `${nowSec}.5`;
+    const fracToken = "abc123token";
+    const fracSig = await signMailgun(fracTs, fracToken);
+    const fracRes = await handleConnectionWebhook(
+      env,
+      conn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f7-mailgun", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: { timestamp: fracTs, token: fracToken, signature: fracSig },
+          "event-data": { event: "delivered", recipient: "user@example.com", timestamp: nowSec },
+        }),
+      }),
+    );
+    expect(fracRes.status).toBe(401);
+
+    // 2. Future timestamp beyond 60s skew (+120s) must be rejected
+    const futureTs = String(nowSec + 120);
+    const futureToken = "future-token-1";
+    const futureSig = await signMailgun(futureTs, futureToken);
+    const futureRes = await handleConnectionWebhook(
+      env,
+      conn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f7-mailgun", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: { timestamp: futureTs, token: futureToken, signature: futureSig },
+          "event-data": { event: "delivered", recipient: "user@example.com", timestamp: nowSec },
+        }),
+      }),
+    );
+    expect(futureRes.status).toBe(401);
+
+    // 3. Valid integer timestamp succeeds once; replaying the same signature (even with altered event-data)
+    //    or splitting timestamp+token is rejected with 401 and never suppresses the victim.
+    const goodTs = String(nowSec);
+    const goodToken = "legit-token-12345";
+    const goodSig = await signMailgun(goodTs, goodToken);
+    const firstRes = await handleConnectionWebhook(
+      env,
+      conn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f7-mailgun", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: { timestamp: goodTs, token: goodToken, signature: goodSig },
+          "event-data": { event: "delivered", recipient: "victim-mg-split@example.com", timestamp: nowSec },
+        }),
+      }),
+    );
+    expect(firstRes.status).toBe(200);
+
+    // Direct replay with forged complained event-data -> 401
+    const replayRes = await handleConnectionWebhook(
+      env,
+      conn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f7-mailgun", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: { timestamp: goodTs, token: goodToken, signature: goodSig },
+          "event-data": { event: "complained", recipient: "victim-mg-split@example.com", timestamp: nowSec },
+        }),
+      }),
+    );
+    expect(replayRes.status).toBe(401);
+
+    // Split-replay attempt: shift leading digit from token into timestamp (or vice versa) with same signature -> 401
+    const splitRes = await handleConnectionWebhook(
+      env,
+      conn.connection.id,
+      new Request("https://example.com/api/webhooks/conn-f7-mailgun", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: { timestamp: goodTs.slice(0, -1), token: goodTs.slice(-1) + goodToken, signature: goodSig },
+          "event-data": { event: "complained", recipient: "victim-mg-split@example.com", timestamp: nowSec },
+        }),
+      }),
+    );
+    expect(splitRes.status).toBe(401);
+    expect(await isSuppressed(env, "victim-mg-split@example.com")).toBe(false);
   });
 });

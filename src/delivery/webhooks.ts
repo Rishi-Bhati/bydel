@@ -190,14 +190,20 @@ export async function handleConnectionWebhook(
   }
 
   if (mailgunClone) {
-    let mgToken = "";
+    let mgReplayKey = "";
     try {
-      const parsed = (await mailgunClone.json()) as { signature?: { token?: string; timestamp?: string } };
-      mgToken = `${parsed?.signature?.timestamp ?? ""}|${parsed?.signature?.token ?? ""}`;
+      const parsed = (await mailgunClone.json()) as {
+        signature?: { token?: string; timestamp?: string; signature?: string };
+      };
+      const sig = typeof parsed?.signature?.signature === "string" ? parsed.signature.signature.toLowerCase() : "";
+      if (!sig) return { ok: false, status: 401, error: "invalid_signature" };
+      // Key on the verified HMAC signature (which binds timestamp + token unseparated) with
+      // TTL >= 2x the 900s tolerance window so no split or delayed replay can pass.
+      mgReplayKey = sig;
     } catch {
       return { ok: false, status: 401, error: "invalid_signature" };
     }
-    const fresh = await consumeWebhookReplayToken(env, connRow.id, mgToken, 1000, now());
+    const fresh = await consumeWebhookReplayToken(env, connRow.id, mgReplayKey, 1800, now());
     if (!fresh) {
       return { ok: false, status: 401, error: "invalid_signature" };
     }
