@@ -154,6 +154,20 @@ export async function handleAdmin(
   url: URL,
   projectId = DEFAULT_PROJECT_ID,
 ): Promise<Response> {
+  try {
+    return await dispatchAdmin(request, env, url, projectId);
+  } catch (err) {
+    console.error("admin_unhandled_error", err instanceof Error ? err.message : String(err));
+    return fail("internal_error", 500);
+  }
+}
+
+async function dispatchAdmin(
+  request: Request,
+  env: Env,
+  url: URL,
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, "");
   const rest = path.startsWith("/api/newsletter/admin")
     ? path.slice("/api/newsletter/admin".length) || "/"

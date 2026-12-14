@@ -1153,6 +1153,17 @@ async function upsertTemplateRoute(
   return json({ ok: true, template: res.template });
 }
 
+function extractPreviewVars(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
 async function previewTemplateRoute(
   request: Request,
   env: Env,
@@ -1167,30 +1178,43 @@ async function previewTemplateRoute(
   const resolved = await resolveEmailConfig(env, project.id, categoryId);
   const cfg = resolved.projectConfig;
   const origin = siteOrigin(env);
+  const allowVars = cat.type === "transactional";
+  const previewVars = allowVars ? (extractPreviewVars(body.vars) ?? {}) : undefined;
 
-  const renderedTpl = renderTemplate(
-    {
-      subject: typeof body.subject === "string" ? body.subject : tpl?.subject ?? `${cat.label} preview`,
-      preheader: typeof body.preheader === "string" ? body.preheader : tpl?.preheader ?? "",
-      body_md: typeof body.body_md === "string" ? body.body_md : tpl?.body_md ?? "_Nothing written yet._",
-    },
-    {
-      brand: {
-        wordmark: cfg.brand.wordmark || project.name,
-        site_url: cfg.brand.site_url || origin,
-        privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
-        footer_address: cfg.brand.footer_address || "123 Example St",
+  let renderedTpl: ReturnType<typeof renderTemplate>;
+  try {
+    renderedTpl = renderTemplate(
+      {
+        subject: typeof body.subject === "string" ? body.subject : tpl?.subject ?? `${cat.label} preview`,
+        preheader: typeof body.preheader === "string" ? body.preheader : tpl?.preheader ?? "",
+        body_md: typeof body.body_md === "string" ? body.body_md : tpl?.body_md ?? "_Nothing written yet._",
       },
-      subscriber: {
-        name: str(body.name, LIMITS.name) || "Alex",
-        email: "alex@example.com",
-        channel: "stable",
+      {
+        brand: {
+          wordmark: cfg.brand.wordmark || project.name,
+          site_url: cfg.brand.site_url || origin,
+          privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
+          footer_address: cfg.brand.footer_address || "123 Example St",
+        },
+        subscriber: {
+          name: str(body.name, LIMITS.name) || "Alex",
+          email: "alex@example.com",
+          channel: "stable",
+        },
+        confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
+        manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
+        unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
+        ...(previewVars ? { vars: previewVars } : {}),
       },
-      confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
-      manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
-      unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
-    },
-  );
+      { allowVars },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.startsWith("unknown_placeholder:")) {
+      return fail("unknown_placeholder", 400, { detail: msg.slice("unknown_placeholder:".length) });
+    }
+    return fail("render_failed", 400);
+  }
 
   const renderedLayout = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
@@ -1241,25 +1265,39 @@ async function testTemplateRoute(
   const cfg = resolved.projectConfig;
   const origin = siteOrigin(env);
 
-  const renderedTpl = renderTemplate(
-    {
-      subject: `[TEST] ${tpl?.subject ?? cat.label}`,
-      preheader: tpl?.preheader ?? "",
-      body_md: tpl?.body_md ?? "_Test message._",
-    },
-    {
-      brand: {
-        wordmark: cfg.brand.wordmark || project.name,
-        site_url: cfg.brand.site_url || origin,
-        privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
-        footer_address: cfg.brand.footer_address || "",
+  const allowVars = cat.type === "transactional";
+  const testVars = allowVars ? (extractPreviewVars(body?.vars) ?? {}) : undefined;
+
+  let renderedTpl: ReturnType<typeof renderTemplate>;
+  try {
+    renderedTpl = renderTemplate(
+      {
+        subject: `[TEST] ${tpl?.subject ?? cat.label}`,
+        preheader: tpl?.preheader ?? "",
+        body_md: tpl?.body_md ?? "_Test message._",
       },
-      subscriber: { name: "Test", email: to, channel: "stable" },
-      confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
-      manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
-      unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
-    },
-  );
+      {
+        brand: {
+          wordmark: cfg.brand.wordmark || project.name,
+          site_url: cfg.brand.site_url || origin,
+          privacy_url: cfg.brand.privacy_url || `${origin}/privacy`,
+          footer_address: cfg.brand.footer_address || "",
+        },
+        subscriber: { name: "Test", email: to, channel: "stable" },
+        confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
+        manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
+        unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
+        ...(testVars ? { vars: testVars } : {}),
+      },
+      { allowVars },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.startsWith("unknown_placeholder:")) {
+      return fail("unknown_placeholder", 400, { detail: msg.slice("unknown_placeholder:".length) });
+    }
+    return fail("render_failed", 400);
+  }
   const rendered = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
     preheader: renderedTpl.preheader,
