@@ -25,6 +25,7 @@ import {
   type SubscriberRow,
 } from "../data";
 import type { ResolvedProject } from "../resolve";
+import { buildConfirmEmailUrl, buildSubscriberEmailLinks } from "../email-links";
 import { fail, html, json, methodNotAllowed, ok, redirect, str, type Json } from "../http";
 import { sendImmediateMessage } from "../delivery";
 import {
@@ -620,25 +621,6 @@ async function issueConfirmation(env: Env, projectId: string, subscriberId: stri
   };
 }
 
-async function trustedEmailOrigin(env: Env, url: URL, resolved: ResolvedProject): Promise<string> {
-  if (resolved.via === "host") return url.origin || siteOrigin(env);
-  if (env.SITE_ORIGIN?.trim()) return siteOrigin(env);
-  const inst = await getInstance(env);
-  const pub = inst?.public_url?.trim().replace(/\/+$/, "");
-  if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
-    return pub;
-  }
-  const hosts = await scope(env, resolved.project.id).listHosts();
-  const primary = hosts[0];
-  if (primary) {
-    return `https://${primary}`;
-  }
-  if (env.ENVIRONMENT === "production") {
-    return siteOrigin(env);
-  }
-  return url.origin || siteOrigin(env);
-}
-
 async function deliverConfirmation(
   env: Env,
   url: URL,
@@ -647,10 +629,9 @@ async function deliverConfirmation(
   token: string,
   subscriberId?: string,
 ): Promise<boolean> {
-  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const confirmUrl = `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`;
+  const confirmUrl = await buildConfirmEmailUrl(env, resolved.project.id, token, { url, resolved });
   const db = scope(env, resolved.project.id);
   const customTemplate = await db.getTemplate("confirm");
 
@@ -731,21 +712,14 @@ async function deliverWelcomeIfEnabled(
   const welcomeCat = await db.getCategory("welcome");
   if (!welcomeCat || welcomeCat.enabled !== 1) return;
 
-  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const unsubUrl = `${origin}${resolved.basePath}/subscribe/unsubscribe?t=${await linkToken(
+  const { unsubscribeUrl: unsubUrl, manageUrl } = await buildSubscriberEmailLinks(
     env,
-    subscriberId,
-    "unsubscribe",
     resolved.project.id,
-  )}`;
-  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
-    env,
     subscriberId,
-    "manage",
-    resolved.project.id,
-  )}`;
+    { url, resolved },
+  );
 
   const customTemplate = await db.getTemplate("welcome");
   let subject = `Welcome to ${wordmark}`;
@@ -812,15 +786,12 @@ async function deliverAlreadySubscribed(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
 ): Promise<void> {
-  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
-    env,
-    subscriber.id,
-    "manage",
-    resolved.project.id,
-  )}`;
+  const { manageUrl } = await buildSubscriberEmailLinks(env, resolved.project.id, subscriber.id, {
+    url,
+    resolved,
+  });
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
     body: `This address is already on the ${wordmark} list. You can change what you get at any time.`,

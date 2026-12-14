@@ -5,6 +5,7 @@
  */
 import type { Env } from "../env";
 import { now } from "../env";
+import { hashPersonEmail } from "./global";
 import type {
   DeliveryEventRow,
   InstanceRow,
@@ -314,7 +315,50 @@ export async function fetchCampaignBatchCandidates(
   )
     .bind(categoryId, projectId, campaignId, limit)
     .all<CampaignBatchCandidate>();
-  return (results ?? []) as CampaignBatchCandidate[];
+  const rows = ((results ?? []) as CampaignBatchCandidate[]).map((r) => ({ ...r }));
+
+  // Also check hash-only suppressions (`suppression_hashes`, migration 0019) for any row
+  // not already flagged by `suppressions`, so erased addresses can never receive campaign mail.
+  const uncheckedEmails = new Set<string>();
+  for (const r of rows) {
+    if (r.is_suppressed !== 1 && r.email) {
+      uncheckedEmails.add(r.email.trim().toLowerCase());
+    }
+  }
+  if (uncheckedEmails.size > 0) {
+    const emailToHash = new Map<string, string>();
+    await Promise.all(
+      [...uncheckedEmails].map(async (em) => {
+        emailToHash.set(em, await hashPersonEmail(env, em));
+      }),
+    );
+    const allHashes = [...new Set(emailToHash.values())];
+    const suppressedHashes = new Set<string>();
+    try {
+      for (let i = 0; i < allHashes.length; i += D1_BATCH_CHUNK) {
+        const chunk = allHashes.slice(i, i + D1_BATCH_CHUNK);
+        const placeholders = chunk.map(() => "?").join(", ");
+        const { results: hitRows } = await env.DB.prepare(
+          `SELECT email_hash FROM suppression_hashes WHERE email_hash IN (${placeholders})`,
+        )
+          .bind(...chunk)
+          .all<{ email_hash: string }>();
+        for (const h of hitRows ?? []) suppressedHashes.add(h.email_hash);
+      }
+    } catch (error) {
+      if (!/no such table/i.test(String((error as Error)?.message ?? error))) throw error;
+    }
+    if (suppressedHashes.size > 0) {
+      for (const r of rows) {
+        if (r.is_suppressed !== 1 && r.email) {
+          const h = emailToHash.get(r.email.trim().toLowerCase());
+          if (h && suppressedHashes.has(h)) r.is_suppressed = 1;
+        }
+      }
+    }
+  }
+
+  return rows;
 }
 
 /** Pre-send 7.6 batch write: mark skipped, set campaign sending, insert all 'sending' messages + rollup delta. */
