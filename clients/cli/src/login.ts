@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import type { AddressInfo } from "node:net";
+import { assertSafeBaseUrl } from "./client.js";
 import { saveCredentials, type AdminScope, type StoredCredentials } from "./credentials.js";
 
 function b64url(buf: Buffer): string {
@@ -48,6 +49,7 @@ export function defaultOpenBrowser(url: string): void {
 
 export interface LoginOptions {
   url: string;
+  insecure?: boolean;
   noBrowser?: boolean;
   label?: string;
   scope?: AdminScope;
@@ -61,7 +63,7 @@ export interface LoginOptions {
 }
 
 export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCredentials> {
-  const baseUrl = opts.url.replace(/\/+$/, "");
+  const baseUrl = assertSafeBaseUrl(opts.url, opts.insecure ?? false);
   const fetchImpl = opts.fetch ?? globalThis.fetch;
   const write = opts.write ?? ((s) => process.stderr.write(`${s}\n`));
   const openBrowser = opts.openBrowser ?? defaultOpenBrowser;
@@ -143,6 +145,7 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
   const exchangeRes = await fetchImpl(`${baseUrl}/api/admin/cli-auth/exchange`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    redirect: "manual",
     body: JSON.stringify({
       code,
       code_verifier: verifier,
@@ -150,6 +153,9 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
       redirect_uri: redirectUri,
     }),
   });
+  if (exchangeRes.status >= 300 && exchangeRes.status < 400) {
+    throw new Error(`Token exchange failed: unexpected_redirect (${exchangeRes.status})`);
+  }
   const data = (await exchangeRes.json().catch(() => ({}))) as {
     ok?: boolean;
     error?: string;
@@ -172,7 +178,7 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
 }
 
 export async function loginWithDeviceCode(opts: LoginOptions): Promise<StoredCredentials> {
-  const baseUrl = opts.url.replace(/\/+$/, "");
+  const baseUrl = assertSafeBaseUrl(opts.url, opts.insecure ?? false);
   const fetchImpl = opts.fetch ?? globalThis.fetch;
   const write = opts.write ?? ((s) => process.stderr.write(`${s}\n`));
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -180,12 +186,16 @@ export async function loginWithDeviceCode(opts: LoginOptions): Promise<StoredCre
   const startRes = await fetchImpl(`${baseUrl}/api/admin/cli-auth/device/start`, {
     method: "POST",
     headers: { "content-type": "application/json" },
+    redirect: "manual",
     body: JSON.stringify({
       label: opts.label ?? "bydel CLI",
       scope: opts.scope ?? "draft",
       project_id: opts.project ?? null,
     }),
   });
+  if (startRes.status >= 300 && startRes.status < 400) {
+    throw new Error(`Device login start failed: unexpected_redirect (${startRes.status})`);
+  }
   const started = (await startRes.json().catch(() => ({}))) as {
     ok?: boolean;
     error?: string;
@@ -211,8 +221,12 @@ export async function loginWithDeviceCode(opts: LoginOptions): Promise<StoredCre
     const pollRes = await fetchImpl(`${baseUrl}/api/admin/cli-auth/device/poll`, {
       method: "POST",
       headers: { "content-type": "application/json" },
+      redirect: "manual",
       body: JSON.stringify({ device_code: started.device_code }),
     });
+    if (pollRes.status >= 300 && pollRes.status < 400) {
+      throw new Error(`Device login poll failed: unexpected_redirect (${pollRes.status})`);
+    }
     const polled = (await pollRes.json().catch(() => ({}))) as {
       ok?: boolean;
       error?: string;

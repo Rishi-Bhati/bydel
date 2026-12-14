@@ -14,6 +14,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- `bydel` CLI now refuses plaintext `http://` URLs for non-loopback hosts unless `--insecure` is passed, and disables automatic redirect following (`redirect: "manual"`) so Bearer tokens are never forwarded to redirect targets.
 - `bydel login` on Windows now opens the browser with `rundll32.exe url.dll,FileProtocolHandler` via `execFile` instead of `cmd /c start`, and validates that the URL is `http://` or `https://`.
 - `draft`-scoped admin tokens can no longer create projects or modify project security, confirmation, Turnstile, or rate-limit settings.
 - `/admin/cli-auth` now validates `redirect_uri` (loopback HTTP only: `127.0.0.1`, `[::1]`, or `localhost`) both on the server and in `cli-auth.js` before approving or denying, preventing open redirects.
