@@ -272,3 +272,96 @@ export function meterTicks(used, limit, { segments = 30 } = {}) {
   for (let i = 0; i < segments; i++) node.appendChild(el("span", { class: i < on ? "is-on" : "" }));
   return node;
 }
+
+/**
+ * Hourly security chart (S5): signups as ticks above the line, refused requests as red ticks below it,
+ * confirmations as green dots on the signup ticks. series: [{ hour, signups, confirmed, blocked }].
+ */
+export function renderHourlyChart(container, series, { legendEl, readoutEl } = {}) {
+  const data = Array.isArray(series) ? series : [];
+  const sum = (k) => data.reduce((a, p) => a + (Number(p[k]) || 0), 0);
+  const totals = { signups: sum("signups"), confirmed: sum("confirmed"), blocked: sum("blocked") };
+  const hourLabel = (h) => `${h.slice(5, 10)} ${h.slice(11, 13)}:00`;
+  if (legendEl) {
+    legendEl.replaceChildren(
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "Signups ", el("b", {}, fmt(totals.signups))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-ok", "aria-hidden": "true" }), "Confirmed ", el("b", {}, fmt(totals.confirmed))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-fail", "aria-hidden": "true" }), "Refused ", el("b", {}, fmt(totals.blocked))),
+    );
+  }
+  const defaultReadout = () => readoutEl?.replaceChildren(`${data.length} hours · `, el("span", {}, "point at an hour for its counts"));
+  defaultReadout();
+  if (!data.length) { container.replaceChildren(el("p", { class: "prose-note" }, "No requests in this window.")); return; }
+
+  let lastWidth = 0;
+  const draw = () => {
+    const width = Math.max(280, Math.round(container.clientWidth || 680));
+    if (Math.abs(width - lastWidth) < 2) return;
+    lastWidth = width;
+    const narrow = width < 520;
+    const height = narrow ? 190 : 230;
+    const padL = 2, padR = 30, padT = 14, padB = 24;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const upH = plotH * 0.68, downH = plotH - upH - 8;
+    const baseY = padT + upH;
+    const maxUp = niceMax(Math.max(1, ...data.map((p) => Math.max(p.signups || 0, p.confirmed || 0))));
+    const maxDown = niceMax(Math.max(1, ...data.map((p) => p.blocked || 0)));
+    const slot = plotW / data.length;
+    const sw = Math.max(1, Math.min(4, slot * 0.5));
+    const xAt = (i) => padL + slot * (i + 0.5);
+    const root = svg("svg", { class: "chart-svg", width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": `Hourly public signups over ${data.length} hours: ${totals.signups} signups, ${totals.confirmed} confirmed, ${totals.blocked} refused` });
+    const gridUp = baseY - upH;
+    root.appendChild(svg("line", { class: "cx-grid", x1: padL, x2: padL + plotW, y1: Math.round(gridUp) + 0.5, y2: Math.round(gridUp) + 0.5 }));
+    root.appendChild(svg("text", { class: "cx-axis", x: width, y: gridUp + 3.5, "text-anchor": "end" })).textContent = fmt(maxUp);
+    root.appendChild(svg("line", { class: "cx-base", x1: padL, x2: padL + plotW, y1: baseY + 0.5, y2: baseY + 0.5 }));
+    root.appendChild(svg("text", { class: "cx-axis", x: width, y: baseY + 3.5, "text-anchor": "end" })).textContent = "0";
+    root.appendChild(svg("text", { class: "cx-axis is-fail", x: width, y: baseY + 8 + downH, "text-anchor": "end" })).textContent = `−${fmt(maxDown)}`;
+    const ticks = [];
+    data.forEach((p, i) => {
+      const x = xAt(i);
+      const up = svg("line", { class: `cx-tick${p.signups ? "" : " is-zero"}${i === data.length - 1 ? " is-today" : ""}`, x1: x, x2: x, y1: baseY - 1, y2: p.signups ? baseY - Math.max(2, (p.signups / maxUp) * upH) : baseY - 1.5, "stroke-width": sw });
+      root.appendChild(up);
+      if (p.blocked) root.appendChild(svg("line", { class: "cx-tick is-blocked", x1: x, x2: x, y1: baseY + 9, y2: baseY + 8 + Math.max(2, (p.blocked / maxDown) * downH), "stroke-width": sw }));
+      if (p.confirmed) root.appendChild(svg("circle", { class: "cx-confirmed", cx: x, cy: baseY - (p.confirmed / maxUp) * upH, r: Math.max(1.6, Math.min(3, sw * 0.8)) }));
+      ticks.push(up);
+    });
+    const labelIdx = narrow ? [0, data.length - 1] : [0, Math.floor((data.length - 1) / 2), data.length - 1];
+    labelIdx.forEach((i, k) => {
+      const anchor = k === 0 ? "start" : k === labelIdx.length - 1 ? "end" : "middle";
+      const x = k === 0 ? padL : k === labelIdx.length - 1 ? padL + plotW : xAt(i);
+      root.appendChild(svg("text", { class: "cx-axis", x, y: height - 5, "text-anchor": anchor })).textContent = hourLabel(data[i].hour);
+    });
+    data.forEach((p, i) => {
+      const words = `${hourLabel(p.hour)} UTC: ${p.signups} signups, ${p.confirmed} confirmed, ${p.blocked} refused`;
+      const hit = svg("rect", { class: "cx-hit", x: padL + slot * i, y: padT, width: Math.max(slot, 1), height: plotH, tabindex: i === data.length - 1 ? "0" : "-1", role: "img", "aria-label": words });
+      const on = () => { ticks.forEach((t, j) => t.classList.toggle("is-hover", j === i)); readoutEl?.replaceChildren(el("b", {}, `${hourLabel(p.hour)} UTC`), ` · ${p.signups} signups · ${p.confirmed} confirmed · ${p.blocked} refused`); };
+      const off = () => { ticks[i].classList.remove("is-hover"); defaultReadout(); };
+      hit.addEventListener("pointerenter", on);
+      hit.addEventListener("pointerleave", off);
+      hit.addEventListener("focus", on);
+      hit.addEventListener("blur", off);
+      hit.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const hits = root.querySelectorAll(".cx-hit");
+        const next = hits[Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowLeft" ? -1 : 1)))];
+        hits.forEach((h) => h.setAttribute("tabindex", "-1"));
+        next.setAttribute("tabindex", "0");
+        next.focus();
+      });
+      root.appendChild(hit);
+    });
+    container.replaceChildren(root);
+  };
+  draw();
+  if ("ResizeObserver" in window) {
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (!container.isConnected) { ro.disconnect(); return; }
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(draw);
+    });
+    ro.observe(container);
+  }
+}
