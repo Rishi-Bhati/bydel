@@ -679,6 +679,17 @@ export async function importConfig(
       summary.senders_imported++;
     }
 
+    // Ensure project defaults.sender_id points at an existing sender or is empty (B2).
+    const sendersAfterImport = await db.listSenders();
+    const senderIdsAfter = new Set(sendersAfterImport.map((s) => s.id));
+    if (vp.config.defaults.sender_id && !senderIdsAfter.has(vp.config.defaults.sender_id)) {
+      vp.config.defaults.sender_id = sendersAfterImport[0]?.id ?? "";
+      await updateProject(env, vp.id, { config: JSON.stringify(vp.config) });
+    } else if (!vp.config.defaults.sender_id && sendersAfterImport.length > 0) {
+      vp.config.defaults.sender_id = sendersAfterImport[0]!.id;
+      await updateProject(env, vp.id, { config: JSON.stringify(vp.config) });
+    }
+
     for (const l of vp.layouts) {
       const lid = String(l.id).trim();
       const exists = await db.getLayout(lid);

@@ -14,6 +14,7 @@ import {
   normalizeEmail,
   recordConfigHistory,
   scope,
+  updateProject,
   type SenderRow,
 } from "../data";
 import { loadRuntimeConnection, resolveConnectionRow } from "../delivery/connections";
@@ -113,6 +114,18 @@ export async function createValidatedSender(
   });
 
   const created = (await db.getSender(input.id))!;
+
+  // If the project has no valid default sender yet, make this newly added sender the default (B2).
+  const proj = await getProject(env, projectId);
+  if (proj) {
+    const cfg = parseProjectConfig(proj.config);
+    const currentDefault = cfg.defaults.sender_id ? await db.getSender(cfg.defaults.sender_id) : null;
+    if (!currentDefault) {
+      cfg.defaults.sender_id = created.id;
+      await updateProject(env, projectId, { config: JSON.stringify(cfg) });
+    }
+  }
+
   await recordConfigHistory(env, {
     projectId,
     entity: "sender",

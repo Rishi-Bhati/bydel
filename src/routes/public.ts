@@ -18,6 +18,7 @@ import {
   LIMITS,
   normalizeEmail,
   normalizeName,
+  recordConfigHistory,
   scope,
   type BuildChannel,
   type CategoryRow,
@@ -51,6 +52,7 @@ import {
   checkSubscribeRateLimit,
   clientIp,
   DEFAULT_RATE_LIMIT_TIERS,
+  releaseConfirmationThrottle,
 } from "../ratelimit";
 import { getProjectAttackModeStatus, recordSignupAndEvaluateAttackMode } from "../attack-mode";
 import { isBlockedDisposableEmail } from "../disposable";
@@ -778,8 +780,33 @@ async function deliverConfirmation(
       text: renderedText,
       subscriberId: subscriberId ?? null,
     });
-    return result.ok;
-  } catch {
+    if (!result.ok) {
+      const reason = result.error || "send_failed";
+      await Promise.all([
+        db.recordPublicRequest({ endpoint: "subscribe", result: `confirm_mail_failed:${reason}` }),
+        recordConfigHistory(env, {
+          projectId: resolved.project.id,
+          entity: "confirmation_delivery",
+          entityId: "confirm",
+          before: null,
+          after: { error: reason, at: now() },
+        }),
+      ]).catch(() => {});
+      return false;
+    }
+    return true;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message.slice(0, 120) : "send_failed";
+    await Promise.all([
+      db.recordPublicRequest({ endpoint: "subscribe", result: "confirm_mail_failed:exception" }),
+      recordConfigHistory(env, {
+        projectId: resolved.project.id,
+        entity: "confirmation_delivery",
+        entityId: "confirm",
+        before: null,
+        after: { error: reason, at: now() },
+      }),
+    ]).catch(() => {});
     return false;
   }
 }
@@ -876,7 +903,7 @@ async function deliverAlreadySubscribed(
   url: URL,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
-): Promise<void> {
+): Promise<boolean> {
   const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
@@ -896,7 +923,7 @@ async function deliverAlreadySubscribed(
     reason: `This address is on the ${wordmark} newsletter list.`,
   });
   try {
-    await sendImmediateMessage(env, {
+    const result = await sendImmediateMessage(env, {
       projectId: resolved.project.id,
       categoryId: "already_subscribed",
       to: subscriber.email,
@@ -905,8 +932,10 @@ async function deliverAlreadySubscribed(
       text: rendered.text,
       subscriberId: subscriber.id,
     });
+    return result.ok;
   } catch {
     // Public response must never leak delivery errors.
+    return false;
   }
 }
 
@@ -1312,9 +1341,10 @@ async function subscribeV1(
       });
       const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
       if (throttle.allowed) {
-        await runMailTask(env, execCtx, () =>
-          deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId),
-        );
+        await runMailTask(env, execCtx, async () => {
+          const sent = await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
+          if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, email);
+        });
       }
     } else {
       next = "done";
@@ -1374,9 +1404,10 @@ async function refreshPending(
 
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
   await db.updatePendingConfirmation(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
-  await runMailTask(env, execCtx, () =>
-    deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id),
-  );
+  await runMailTask(env, execCtx, async () => {
+    const sent = await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
+    if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, subscriber.email);
+  });
 }
 
 async function refreshSubscribed(
@@ -1391,7 +1422,10 @@ async function refreshSubscribed(
   await db.refreshSubscribedSubscriber(subscriber.id, null, at);
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (throttle.allowed) {
-    await runMailTask(env, execCtx, () => deliverAlreadySubscribed(env, url, resolved, subscriber));
+    await runMailTask(env, execCtx, async () => {
+      const sent = await deliverAlreadySubscribed(env, url, resolved, subscriber);
+      if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, subscriber.email);
+    });
   }
 }
 
@@ -1414,9 +1448,10 @@ async function restartSubscription(
     consentSource,
     consentTextVersion,
   });
-  await runMailTask(env, execCtx, () =>
-    deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id),
-  );
+  await runMailTask(env, execCtx, async () => {
+    const sent = await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
+    if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, subscriber.email);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1806,7 +1841,8 @@ async function confirmPost(
         now(),
         true,
       );
-      await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
+      const sent = await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
+      if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
     }
     return pageResponse(resendPage({ ctx, token, state: "sent" }));
   }

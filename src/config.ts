@@ -290,7 +290,9 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     errors.push({ path: "defaults", message: "defaults must be an object" });
   } else {
     if (defaultsIn.sender_id !== undefined) {
-      if (typeof defaultsIn.sender_id !== "string" || !ID_SLUG_RE.test(defaultsIn.sender_id)) {
+      if (defaultsIn.sender_id === "" || defaultsIn.sender_id === null) {
+        defaults.sender_id = "";
+      } else if (typeof defaultsIn.sender_id !== "string" || !ID_SLUG_RE.test(defaultsIn.sender_id)) {
         errors.push({ path: "defaults.sender_id", message: "must be a valid slug" });
       } else {
         defaults.sender_id = defaultsIn.sender_id;

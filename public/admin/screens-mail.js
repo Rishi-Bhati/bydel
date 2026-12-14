@@ -146,6 +146,12 @@ export function renderOverview(canvas) {
       el("a", { class: "btn btn-sm", href: href("security") }, "Open Security"),
     ), { node: "error" }));
   }
+  for (const w of d.warnings || []) {
+    canvas.appendChild(row("WARN", el("div", { class: "alert is-error", role: "alert" },
+      el("div", {}, el("p", { class: "alert-title" }, w.message)),
+      w.code === "no_sender" ? el("a", { class: "btn btn-sm", href: href("senders") }, "Open Senders") : null,
+    ), { node: "error" }));
+  }
 
   const animate = !local.hasRevealedOverview;
   const c = d.cards;

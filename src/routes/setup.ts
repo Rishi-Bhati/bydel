@@ -332,6 +332,12 @@ export async function handleSetupApi(
       const parsed = parseProjectConfig(existing.config);
       parsed.brand.wordmark = name;
       parsed.brand.site_url = siteUrl;
+      const existingDefaultSender = parsed.defaults.sender_id
+        ? await scope(env, projectId).getSender(parsed.defaults.sender_id)
+        : null;
+      if (!existingDefaultSender) {
+        parsed.defaults.sender_id = "default";
+      }
       if (connectionId) parsed.defaults.connection_id = connectionId;
       await updateProject(env, projectId, {
         name,

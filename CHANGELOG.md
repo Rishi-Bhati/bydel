@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Projects created from presets or imported config no longer point `defaults.sender_id` at a missing `"default"` sender; adding a sender to a project with no valid default makes it the default, failed confirmation sends no longer consume the 24-hour resend throttle and are logged in config history and request logs, and project Overview/Integrate screens warn when no sender is configured.
 - Emailed confirmation/manage links and connection webhook URLs now prefer the operator-configured instance `public_url` over `SITE_ORIGIN`.
 - CLI `sequences create` now defaults `--trigger` to `confirmed`, validates trigger names, and requires at least one step (via `--subject`/`--body` or `--steps-file`).
 - CLI `projects get` now formats nested confirmation settings cleanly instead of printing `[object Object]`.

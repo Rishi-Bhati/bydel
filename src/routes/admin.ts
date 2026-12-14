@@ -1747,6 +1747,9 @@ async function createProjectRoute(request: Request, env: Env): Promise<Response>
     }
   }
 
+  // Newly created projects have no senders yet; leave defaults.sender_id empty until a sender is added (B2).
+  validated.value.defaults.sender_id = "";
+
   await createProject(env, { id, name, status, config: JSON.stringify(validated.value) });
   for (const h of hostsToAdd) {
     await addProjectHost(env, h.host, id, h.isPrimary);

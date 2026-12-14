@@ -165,6 +165,13 @@ export const integrateScreen = {
     const p = d.project;
     const url = projectUrl({ ...currentProject(), ...p });
 
+    for (const w of p.warnings || []) {
+      canvas.appendChild(row("WARN", el("div", { class: "alert is-error", role: "alert" },
+        el("div", {}, el("p", { class: "alert-title" }, w.message)),
+        w.code === "no_sender" ? el("a", { class: "btn btn-sm", href: href("senders") }, "Open Senders") : null,
+      ), { node: "error" }));
+    }
+
     // 1. Project URL + Test
     const testOut = el("div", { class: "result-line", "aria-live": "polite" }, d.configTest || "");
     canvas.appendChild(row("URL", el("div", { class: "stack" },

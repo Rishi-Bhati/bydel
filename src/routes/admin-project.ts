@@ -446,12 +446,39 @@ export async function handleProjectAdmin(
 
 // --- project handlers ----------------------------------------------------
 
+type ProjectWarning = { code: string; message: string };
+
+async function computeProjectWarnings(env: Env, projectId: string): Promise<ProjectWarning[]> {
+  const warnings: ProjectWarning[] = [];
+  const emailCfg = await resolveEmailConfig(env, projectId, "confirm");
+  if (!emailCfg.sender.value) {
+    warnings.push({
+      code: "no_sender",
+      message: "No sender: confirmation emails cannot be sent",
+    });
+    return warnings;
+  }
+  try {
+    await resolveConnectionRow(env, {
+      senderConnectionId: emailCfg.sender.value.connection_id,
+      projectConnectionId: emailCfg.connection.value?.id ?? null,
+    });
+  } catch {
+    warnings.push({
+      code: "no_connection",
+      message: "No mail connection: confirmation emails cannot be sent",
+    });
+  }
+  return warnings;
+}
+
 async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope): Promise<Response> {
   const cfg = parseProjectConfig(project.config);
-  const [hosts, instConfirm, stats] = await Promise.all([
+  const [hosts, instConfirm, stats, warnings] = await Promise.all([
     listProjectHosts(env, project.id),
     getInstanceDefault(env, "confirmation"),
     db.overviewStats(new Date(Date.now() - 29 * DAY_MS).toISOString().slice(0, 10)),
+    computeProjectWarnings(env, project.id),
   ]);
   const effectiveConfirmation = resolveEffectiveConfirmationFromConfig(instConfirm, cfg);
   return json({
@@ -464,6 +491,7 @@ async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope)
       hosts: hosts.map((h) => ({ host: h.host, is_primary: h.is_primary === 1 })),
       effective_confirmation: effectiveConfirmation,
       effective_confirmation_summary: formatConfirmationSummary(effectiveConfirmation),
+      warnings,
       counts: {
         subscribed: stats.counts?.subscribed ?? 0,
         pending: stats.counts?.pending ?? 0,
@@ -657,12 +685,13 @@ async function projectOverview(env: Env, project: ProjectRow, db: ProjectScope, 
   const days = Math.min(Math.max(int(url.searchParams.get("days"), 30), 7), 90);
   const since = new Date(Date.now() - (days - 1) * DAY_MS).toISOString().slice(0, 10);
 
-  const [stats, consentSplit, sent, config, attackMode] = await Promise.all([
+  const [stats, consentSplit, sent, config, attackMode, warnings] = await Promise.all([
     db.overviewStats(since),
     db.consentSplit(),
     sentToday(env),
     mailConfig(env),
     getProjectAttackModeStatus(env, project.id, parseProjectConfig(project.config)),
+    computeProjectWarnings(env, project.id),
   ]);
 
   const map = new Map(stats.series.map((r) => [r.day, r.n]));
@@ -703,6 +732,7 @@ async function projectOverview(env: Env, project: ProjectRow, db: ProjectScope, 
     recent: stats.recentCampaigns,
     sending: { sentToday: sent, dailyLimit: config.dailySendLimit },
     attackMode,
+    warnings,
   });
 }
 
