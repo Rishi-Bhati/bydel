@@ -11,6 +11,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- Run Bydel without Cloudflare: a Node.js + SQLite runtime (`npm run build:node`, `npm run start:node`), a Docker image, and a `docker-compose.yml` that can pair Bydel with Unsent on a private network.
 - One-command install (`install.sh`, with a dry-run mode) and a `/setup` first-run page, plus a self-hosting guide.
 - Admin hardening: optional TOTP, lockout after failed sign-ins, session timeouts, sign out everywhere, sign-in alerts and a strict Content Security Policy.
 - The client contract documents `attack_mode` in `/v1/config` and the `disposable_email` error, with conformance fixtures.
