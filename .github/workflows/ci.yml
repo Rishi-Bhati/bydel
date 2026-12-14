@@ -28,6 +28,8 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+      - name: Installer dry-run test
+        run: npm run test:install
       - name: Build check (bundle without deploying)
         run: |
           cp wrangler.example.jsonc wrangler.jsonc

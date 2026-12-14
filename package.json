@@ -18,6 +18,7 @@
     "check": "npm run typecheck && npm run check:rules && node embed/build.mjs --check",
     "test": "vitest run",
     "test:node": "vitest --config vitest.node.config.ts run",
+    "test:install": "node --test test/install-stack.test.mjs",
     "seed:local": "node scripts/seed-dev.mjs",
     "migrate:local": "wrangler d1 migrations apply DB --local --persist-to \"${BYDEL_DATA_DIR:-.bydel-data}/wrangler\"",
     "migrate:remote": "wrangler d1 migrations apply DB --remote",
