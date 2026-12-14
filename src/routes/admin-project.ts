@@ -46,7 +46,12 @@ import {
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
 import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
-import { enforceQueuedCampaignScope, scopeSatisfies, type AdminPrincipal } from "../admin-scopes";
+import {
+  enforceQueuedCampaignScope,
+  projectConfigChangesRequireAdmin,
+  scopeSatisfies,
+  type AdminPrincipal,
+} from "../admin-scopes";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
@@ -524,6 +529,13 @@ async function patchProjectRoute(
   if (body.status !== undefined) {
     const status = str(body.status, 20) as ProjectStatus;
     if (!PROJECT_STATUSES.has(status)) return fail("invalid_status", 400);
+    if (!scopeSatisfies(principal.scope, "admin")) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "changing project status requires admin scope",
+      });
+    }
     if (project.id === DEFAULT_PROJECT_ID && status === "archived") {
       return fail("cannot_archive_default", 409);
     }
@@ -544,6 +556,20 @@ async function patchProjectRoute(
         : body.config;
     const validated = validateProjectConfig(merged);
     if (!validated.ok) return fail("invalid_config", 400, { errors: validated.errors });
+
+    if (
+      !scopeSatisfies(principal.scope, "admin") &&
+      projectConfigChangesRequireAdmin(
+        currentCfg as unknown as Record<string, unknown>,
+        validated.value as unknown as Record<string, unknown>,
+      )
+    ) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "changing project security, CORS, signup, quota, confirmation, or Turnstile settings requires admin scope",
+      });
+    }
 
     const beforeEff = resolveEffectiveConfirmationFromConfig(instConfirm, currentCfg);
     const afterEff = resolveEffectiveConfirmationFromConfig(instConfirm, validated.value);

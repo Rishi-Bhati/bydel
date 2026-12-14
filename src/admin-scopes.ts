@@ -370,23 +370,55 @@ export function enforceAdminRoutePolicy(
   return null;
 }
 
+/** Top-level PATCH /projects/:id fields permitted for `draft`-scoped tokens (allow-list). */
+export const DRAFT_ALLOWED_PROJECT_PATCH_KEYS = new Set(["name", "config", "hosts"]);
+
+/** `projects.config` keys permitted for `draft`-scoped tokens (allow-list; everything else requires `admin`). */
+export const DRAFT_ALLOWED_PROJECT_CONFIG_KEYS = new Set([
+  "brand",
+  "defaults",
+  "channels",
+  "platforms",
+  "unsubscribe_mailto",
+  "prompt_policy",
+  "sequences",
+  "send_window",
+]);
+
 /**
- * Inspect whether a `PATCH /projects/:id` body attempts to archive the project or modify
- * security, confirmation, Turnstile, rate-limit, or attack-mode settings.
- * Draft-scoped tokens cannot archive projects or change project security settings (design 22.1).
+ * Inspect whether a `PATCH /projects/:id` body attempts to modify any field outside the
+ * `draft` allow-list (such as project `status` or security/CORS/signup/quota/confirmation/Turnstile config).
+ * Draft-scoped tokens may only change editorial project metadata and non-security config (design 22.1).
  */
 export function projectPatchRequiresAdmin(body: Json): boolean {
-  if (body.status === "archived") return true;
-  const cfg = body.config;
-  if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
-    const c = cfg as Json;
-    if (
-      c.confirmation !== undefined ||
-      c.turnstile !== undefined ||
-      c.security !== undefined ||
-      c.rate_limits !== undefined ||
-      c.attack_mode !== undefined
-    ) {
+  for (const [key, value] of Object.entries(body)) {
+    if (value === undefined) continue;
+    if (!DRAFT_ALLOWED_PROJECT_PATCH_KEYS.has(key)) return true;
+  }
+  if (body.config !== undefined) {
+    if (!body.config || typeof body.config !== "object" || Array.isArray(body.config)) {
+      return true;
+    }
+    for (const [key, value] of Object.entries(body.config as Json)) {
+      if (value === undefined) continue;
+      if (!DRAFT_ALLOWED_PROJECT_CONFIG_KEYS.has(key)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Defense-in-depth check on parsed/validated `ProjectConfig` objects: returns true if any
+ * config key outside `DRAFT_ALLOWED_PROJECT_CONFIG_KEYS` differs between `before` and `after`.
+ */
+export function projectConfigChangesRequireAdmin(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): boolean {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const key of keys) {
+    if (DRAFT_ALLOWED_PROJECT_CONFIG_KEYS.has(key)) continue;
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
       return true;
     }
   }

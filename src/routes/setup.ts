@@ -82,22 +82,46 @@ function renderSetupStatusPage(title: string, heading: string, body: string, sta
   </main>
 </body>
 </html>`;
-  return html(doc, status, {
-    "content-security-policy": ADMIN_CSP,
-    "x-robots-tag": "noindex, nofollow",
-  });
+  return withAdminSecurityHeaders(
+    html(doc, status, {
+      "content-security-policy": ADMIN_CSP,
+      "x-robots-tag": "noindex, nofollow",
+    }),
+  );
 }
 
-/** Serves GET /setup with 1-hour token validation and post-setup 410 lock (design 14.3, 17.6). */
+/** Serves GET /setup and /setup/* with 1-hour token validation, post-setup 410 lock, and admin security headers (design 14.3, 17.6). */
 export async function handleSetupPage(request: Request, env: Env, url: URL): Promise<Response> {
+  let decodedPathname = url.pathname;
+  try {
+    decodedPathname = decodeURIComponent(url.pathname);
+  } catch {
+    // Keep raw pathname if percent-encoding is malformed.
+  }
+  const canonPath = decodedPathname.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  const isSetupDoc = canonPath === "/setup" || canonPath === "/setup/index.html";
+
   const inst = await getInstance(env);
   if (inst?.setup_done_at) {
-    return renderSetupStatusPage(
-      "Setup complete",
-      "Setup is already complete",
-      "This Bydel instance has finished first-run setup. Sign in at the admin console to change settings.",
-      410,
+    if (isSetupDoc) {
+      return renderSetupStatusPage(
+        "Setup complete",
+        "Setup is already complete",
+        "This Bydel instance has finished first-run setup. Sign in at the admin console to change settings.",
+        410,
+      );
+    }
+    return withAdminSecurityHeaders(
+      new Response("Gone", {
+        status: 410,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      }),
     );
+  }
+
+  if (!isSetupDoc) {
+    const assetRes = await env.ASSETS.fetch(new Request(new URL(canonPath, url), request));
+    return withAdminSecurityHeaders(assetRes);
   }
 
   const token = url.searchParams.get("token")?.trim();

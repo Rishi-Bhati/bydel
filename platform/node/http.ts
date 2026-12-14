@@ -122,6 +122,45 @@ function hostHeaderHostname(hostValue: string): string {
   return (colon >= 0 ? hostValue.slice(0, colon) : hostValue).toLowerCase();
 }
 
+function hostHeaderPort(hostValue: string): string | null {
+  if (hostValue.startsWith("[")) {
+    const end = hostValue.indexOf("]");
+    if (end > 0 && hostValue[end + 1] === ":") {
+      return hostValue.slice(end + 2) || null;
+    }
+    return null;
+  }
+  const colon = hostValue.indexOf(":");
+  return colon >= 0 ? hostValue.slice(colon + 1) || null : null;
+}
+
+function formatBareHost(hostname: string): string {
+  const clean = hostname.startsWith("[") && hostname.endsWith("]")
+    ? hostname.slice(1, -1)
+    : hostname;
+  return clean.includes(":") ? `[${clean}]` : clean;
+}
+
+/**
+ * Resolve the client-facing scheme from `X-Forwarded-Proto`.
+ * - When `trustProxy` is false, always ignore forwarded headers.
+ * - When `trustProxy` is true, use the right-most non-empty value appended by the trusted proxy.
+ */
+export function resolveNodeForwardedProto(
+  headers: Headers,
+  trustProxy: boolean,
+): "http" | "https" | undefined {
+  if (!trustProxy) return undefined;
+  const raw = headers.get("x-forwarded-proto");
+  if (!raw) return undefined;
+  const parts = raw
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0);
+  const rightMost = parts[parts.length - 1];
+  return rightMost === "https" || rightMost === "http" ? rightMost : undefined;
+}
+
 function parseConfiguredOrigin(raw: string | undefined): URL | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
@@ -139,7 +178,7 @@ async function resolveTrustedRequestOrigin(
   env: Env,
   rawHostHeader: string | null,
   trustProxy: boolean,
-  protoHeader: string | undefined,
+  protoHeader: "http" | "https" | undefined,
   fallbackHost: string,
 ): Promise<{ proto: string; host: string }> {
   const rawHost = rawHostHeader?.trim() ?? "";
@@ -164,21 +203,22 @@ async function resolveTrustedRequestOrigin(
     trustProxy && (protoHeader === "https" || protoHeader === "http") ? protoHeader : undefined;
 
   if (configured) {
+    const configuredHostname = hostHeaderHostname(configured.hostname);
     if (rawHost) {
       const incomingHostname = hostHeaderHostname(rawHost);
-      if (incomingHostname === configured.hostname.toLowerCase()) {
+      if (incomingHostname === configuredHostname) {
         return {
           proto: forwardedProto ?? configured.protocol.slice(0, -1),
-          host: rawHost,
+          host: configured.host,
         };
       }
-      // Allow registered custom project hosts to keep their Host header for project resolution.
+      // Allow registered custom project hosts to keep their hostname (dropping any odd client port).
       try {
         const matchedProject = await getProjectByHost(env, incomingHostname);
         if (matchedProject) {
           return {
             proto: forwardedProto ?? configured.protocol.slice(0, -1),
-            host: rawHost,
+            host: formatBareHost(incomingHostname),
           };
         }
       } catch {
@@ -192,7 +232,19 @@ async function resolveTrustedRequestOrigin(
   }
 
   const proto = forwardedProto ?? "http";
-  return { proto, host: rawHost || fallbackHost };
+  if (!rawHost) {
+    return { proto, host: fallbackHost };
+  }
+  const incomingPort = hostHeaderPort(rawHost);
+  if (!incomingPort) {
+    return { proto, host: formatBareHost(hostHeaderHostname(rawHost)) };
+  }
+  const fallbackPort = hostHeaderPort(fallbackHost);
+  const standardPort = proto === "https" ? "443" : "80";
+  if (incomingPort === fallbackPort || incomingPort === standardPort) {
+    return { proto, host: `${formatBareHost(hostHeaderHostname(rawHost))}:${incomingPort}` };
+  }
+  return { proto, host: formatBareHost(hostHeaderHostname(rawHost)) };
 }
 
 async function toWebRequest(
@@ -220,7 +272,11 @@ async function toWebRequest(
     headers.set("x-forwarded-for", resolvedIp);
   }
 
-  const protoHeader = trustProxy ? headers.get("x-forwarded-proto")?.split(",")[0]?.trim() : undefined;
+  const protoHeader = resolveNodeForwardedProto(headers, trustProxy);
+  headers.delete("x-forwarded-proto");
+  if (trustProxy && protoHeader) {
+    headers.set("x-forwarded-proto", protoHeader);
+  }
   const { proto, host } = await resolveTrustedRequestOrigin(
     env,
     headers.get("host"),

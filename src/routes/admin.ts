@@ -589,6 +589,14 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
     projectAccess: "instance",
   });
   if (denied) return denied;
+  const lock = await checkLoginLockout(env, request);
+  if (lock.locked) {
+    return json(
+      { ok: false, error: "account_locked", retry_after: lock.retryAfter },
+      429,
+      { "retry-after": String(lock.retryAfter) },
+    );
+  }
   const pwRl = await checkRateLimit(env, request, "admin_password", 10, 900);
   if (!pwRl.allowed) {
     return json(
@@ -600,9 +608,20 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
   const body = await readJson(request);
   const current = typeof body?.current_password === "string" ? body.current_password : "";
   const next = typeof body?.new_password === "string" ? body.new_password : "";
-  if (!(await checkAdminPassword(state, current))) return fail("invalid_password", 401);
+  if (!(await checkAdminPassword(state, current))) {
+    const rec = await recordLoginFailure(env, request);
+    if (rec.locked) {
+      return json(
+        { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+        429,
+        { "retry-after": String(rec.retryAfter) },
+      );
+    }
+    return fail("invalid_password", 401);
+  }
   const problem = newPasswordProblem(next, current);
   if (problem) return fail(problem, 400);
+  await clearLoginFailures(env, request);
   const generation = await setAdminPassword(env, state, next);
   const issued = await issueAdminSession(env, request, generation);
   return jsonWithCookie(

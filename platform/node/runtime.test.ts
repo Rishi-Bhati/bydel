@@ -10,7 +10,7 @@ import { SmtpTimeoutError } from "../../src/adapters/smtp/transport";
 import { createAssetsFetcher } from "./assets";
 import { applyMigrations, openSqliteDatabase } from "./d1";
 import { buildNodeEnv } from "./env";
-import { resolveNodeClientIp, type RunningNodeServer, startNodeServer } from "./http";
+import { resolveNodeClientIp, resolveNodeForwardedProto, type RunningNodeServer, startNodeServer } from "./http";
 import { createNodeSmtpTransport } from "./smtp-transport";
 
 const MIGRATIONS_DIR = path.resolve("migrations");
@@ -563,6 +563,13 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
 
     // trustProxy=true falls back to socket peer when neither header is present
     expect(resolveNodeClientIp("::ffff:198.51.100.7", new Headers(), true)).toBe("198.51.100.7");
+
+    // resolveNodeForwardedProto: ignored when trustProxy=false; right-most value when trustProxy=true
+    const protoHeaders = new Headers({ "x-forwarded-proto": "http, https" });
+    expect(resolveNodeForwardedProto(protoHeaders, false)).toBeUndefined();
+    expect(resolveNodeForwardedProto(protoHeaders, true)).toBe("https");
+    expect(resolveNodeForwardedProto(new Headers({ "x-forwarded-proto": "https, http" }), true)).toBe("http");
+    expect(resolveNodeForwardedProto(new Headers({ "x-forwarded-proto": "ftp" }), true)).toBeUndefined();
   });
 
   it("isolates per-IP admin login lockout in ENVIRONMENT=production with TRUST_PROXY=true and blocks CF-Connecting-IP spoofing", async () => {
@@ -656,6 +663,170 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
       const leakDirIndex = await assets.fetch("http://127.0.0.1/leak-dir/index.html");
       expect(leakDirIndex.status).toBe(404);
     } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F2 (Node): /setup/* assets carry security headers before setup and return 410 after setup", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-setup-lock-"));
+    const running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: path.join(tmpDir, "bydel.sqlite"),
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      processEnv: {
+        ENVIRONMENT: "development",
+        SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+        MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+        SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+        MAIL_MODE: "outbox",
+      },
+    });
+    try {
+      const preIndex = await fetch(`${running.origin}/setup/index.html`);
+      expect(preIndex.status).toBe(200);
+      expect(preIndex.headers.get("x-frame-options")).toBe("DENY");
+      expect(preIndex.headers.get("cache-control")).toBe("no-store");
+      expect(preIndex.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+      expect(preIndex.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+
+      const preJs = await fetch(`${running.origin}/setup/setup.js`);
+      expect(preJs.status).toBe(200);
+      expect(preJs.headers.get("x-frame-options")).toBe("DENY");
+      expect(preJs.headers.get("cache-control")).toBe("no-store");
+
+      const badTok = await fetch(`${running.origin}/setup/index.html?token=invalid`);
+      expect(badTok.status).toBe(403);
+      expect(badTok.headers.get("x-frame-options")).toBe("DENY");
+
+      // Mark setup complete directly in SQLite
+      await running.db
+        .prepare("UPDATE instance SET setup_done_at = ? WHERE id = (SELECT id FROM instance LIMIT 1)")
+        .bind("2026-12-14T00:00:00.000Z")
+        .run();
+
+      for (const p of ["/setup", "/setup/", "/setup/index.html", "/setup/setup.js"]) {
+        const res = await fetch(`${running.origin}${p}`);
+        expect(res.status).toBe(410);
+        expect(res.headers.get("x-frame-options")).toBe("DENY");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+      }
+    } finally {
+      await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F4 (Node): honours right-most X-Forwarded-Proto only when trustProxy=true and drops odd client ports in Host", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-f4-"));
+    const running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: path.join(tmpDir, "bydel.sqlite"),
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      trustProxy: true,
+      processEnv: {
+        ENVIRONMENT: "production",
+        SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+        MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+        SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+        MAIL_MODE: "outbox",
+        SITE_ORIGIN: "https://mail.example.com",
+      },
+    });
+    try {
+      // Register a custom project host
+      await running.db
+        .prepare("INSERT INTO project_hosts (host, project_id, is_primary) VALUES (?, ?, 1)")
+        .bind("custom.example.com", "default")
+        .run();
+
+      // 1. Right-most X-Forwarded-Proto wins (client sent "http", trusted proxy appended "https")
+      const protoRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: running.port,
+            path: "/embed/v1.js",
+            method: "GET",
+            headers: {
+              host: "mail.example.com",
+              "x-forwarded-proto": "http, https",
+            },
+          },
+          (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (c) => (data += c));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(protoRes.status).toBe(200);
+      expect(protoRes.body).toContain("https://mail.example.com");
+      expect(protoRes.body).not.toContain("http://mail.example.com");
+
+      // 2. Odd client port on configured host is dropped
+      const configuredPortRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: running.port,
+            path: "/embed/v1.js",
+            method: "GET",
+            headers: {
+              host: "mail.example.com:9999",
+              "x-forwarded-proto": "https",
+            },
+          },
+          (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (c) => (data += c));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(configuredPortRes.status).toBe(200);
+      expect(configuredPortRes.body).toContain("https://mail.example.com");
+      expect(configuredPortRes.body).not.toContain(":9999");
+
+      // 3. Odd client port on registered custom project host is dropped
+      const customPortRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: running.port,
+            path: "/embed/v1.js",
+            method: "GET",
+            headers: {
+              host: "custom.example.com:9999",
+              "x-forwarded-proto": "https",
+            },
+          },
+          (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (c) => (data += c));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(customPortRes.status).toBe(200);
+      expect(customPortRes.body).toContain("https://custom.example.com");
+      expect(customPortRes.body).not.toContain(":9999");
+    } finally {
+      await running.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
