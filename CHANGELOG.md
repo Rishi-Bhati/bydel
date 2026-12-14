@@ -7,10 +7,15 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- The admin pages now carry the full security headers, and email previews render in a sandboxed frame.
+- The default layout's plain-text version had a literal `\n` instead of line breaks.
 - Connections that use a Worker service binding now receive it at send time.
 
 ### Added
 
+- `bydel` command-line tool with `bydel login` (browser or device code), scoped admin API tokens (read, draft, admin, optionally limited to one project) and an Admin API OpenAPI spec.
+- Export everything stored about one email address across all projects, or erase it everywhere while keeping a keyed hash so it is never mailed again.
+- Daily security summary email to an operator address when something unusual happens.
 - `install.sh --with-unsent <path-or-git-url>`: deploys Unsent and Bydel together on one Cloudflare account, adds the service binding, creates the Unsent API key and signed webhook, and saves an encrypted Unsent connection as the default. `--dry-run` prints the whole plan.
 - Run Bydel without Cloudflare: a Node.js + SQLite runtime (`npm run build:node`, `npm run start:node`), a Docker image, and a `docker-compose.yml` that can pair Bydel with Unsent on a private network.
 - One-command install (`install.sh`, with a dry-run mode) and a `/setup` first-run page, plus a self-hosting guide.
