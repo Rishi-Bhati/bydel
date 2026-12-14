@@ -12,6 +12,10 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - The default layout's plain-text version had a literal `\n` instead of line breaks.
 - Connections that use a Worker service binding now receive it at send time.
 
+### Security
+
+- Fixes for all 18 findings of the first security audit, among them: double opt-in could be bypassed by a two-step re-subscribe or a spoofed source; SES/SNS and Mailgun webhooks could be spoofed or replayed; SSRF gaps in outgoing URL checks and config import; link injection from subscriber names into emails; cross-project leaks in email dashboard figures and suppressions; CSV formula injection in exports; spoofable `X-Forwarded-For`; short or empty secrets are now refused.
+
 ### Added
 
 - `bydel` command-line tool with `bydel login` (browser or device code), scoped admin API tokens (read, draft, admin, optionally limited to one project) and an Admin API OpenAPI spec.
