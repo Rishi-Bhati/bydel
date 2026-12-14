@@ -5,7 +5,7 @@
  * delivery events, and config history.
  */
 import type { Env } from "../env";
-import { now } from "../env";
+import { now, requireSecret } from "../env";
 import type {
   ConfigHistoryRow,
   DeliveryEventRow,
@@ -734,7 +734,7 @@ export async function hashPersonEmail(env: Env, email: string): Promise<string> 
   const normalized = email.trim().toLowerCase();
   const key = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(env.MANAGE_SECRET),
+    encoder.encode(requireSecret(env.MANAGE_SECRET, "MANAGE_SECRET")),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],

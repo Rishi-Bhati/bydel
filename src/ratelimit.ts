@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { requireSecret } from "./env";
 import type { ProjectConfig } from "./config";
 import {
   cleanupRateLimits,
@@ -64,11 +65,16 @@ async function hmacHex(secret: string, message: string): Promise<string> {
 }
 
 async function bucketId(env: Env, subject: string, action: string, windowStart: number): Promise<string> {
-  return hmacHex(env.SESSION_SECRET, `${subject}|${action}|${windowStart}`);
+  return hmacHex(requireSecret(env.SESSION_SECRET, "SESSION_SECRET"), `${subject}|${action}|${windowStart}`);
 }
 
-export function clientIp(request: Request): string {
-  return request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for") ?? "0.0.0.0";
+export function clientIp(request: Request, env?: Pick<Env, "ENVIRONMENT">): string {
+  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+  // In production behind Cloudflare, never trust spoofable X-Forwarded-For when CF-Connecting-IP is absent.
+  if ((env?.ENVIRONMENT ?? "").trim().toLowerCase() === "production") return "0.0.0.0";
+  const xff = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return xff || "0.0.0.0";
 }
 
 async function checkBucket(
@@ -105,7 +111,7 @@ export async function checkRateLimit(
   windowSeconds: number,
   nowMs = Date.now(),
 ): Promise<RateLimitResult> {
-  return checkBucket(env, clientIp(request), action, limit, windowSeconds, nowMs);
+  return checkBucket(env, clientIp(request, env), action, limit, windowSeconds, nowMs);
 }
 
 /**
@@ -144,7 +150,7 @@ export async function checkPublicRateLimit(
 ): Promise<RateLimitResult> {
   const globalCheck = await checkBucket(
     env,
-    clientIp(request),
+    clientIp(request, env),
     "global:public",
     globalLimit,
     globalWindowSeconds,
@@ -154,7 +160,7 @@ export async function checkPublicRateLimit(
 
   const ipProjectCheck = await checkBucket(
     env,
-    clientIp(request),
+    clientIp(request, env),
     `${projectId}:${endpoint}`,
     projectLimit,
     windowSeconds,
@@ -212,7 +218,7 @@ export async function checkSubscribeRateLimit(
 
   const globalCheck = await checkBucket(
     env,
-    clientIp(request),
+    clientIp(request, env),
     "global:public",
     globalLimit,
     globalWindowSeconds,
@@ -222,7 +228,7 @@ export async function checkSubscribeRateLimit(
 
   const ipProjectCheck = await checkBucket(
     env,
-    clientIp(request),
+    clientIp(request, env),
     ipAction,
     ipProjectLimit,
     windowSeconds,
@@ -269,9 +275,10 @@ export async function checkConfirmationThrottle(
   nowMs = Date.now(),
 ): Promise<ConfirmationThrottleCheck> {
   const normalized = email.trim().toLowerCase();
+  const sessionSecret = requireSecret(env.SESSION_SECRET, "SESSION_SECRET");
   const [projectDigest, instanceDigest] = await Promise.all([
-    hmacHex(env.SESSION_SECRET, `confirm-project|${projectId}|${normalized}`),
-    hmacHex(env.SESSION_SECRET, `confirm-instance|${normalized}`),
+    hmacHex(sessionSecret, `confirm-project|${projectId}|${normalized}`),
+    hmacHex(sessionSecret, `confirm-instance|${normalized}`),
   ]);
   const nowSec = Math.floor(nowMs / 1000);
   const res = await consumeRollingThrottleBuckets(env, {

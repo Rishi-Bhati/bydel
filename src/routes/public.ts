@@ -1017,7 +1017,7 @@ async function subscribeV1(
       db.projectId,
       turnstileToken,
       allowedHostnames,
-      clientIp(request),
+      clientIp(request, env),
     );
     turnstileVerified = verification.ok;
   }

@@ -256,8 +256,10 @@ export function classifyAdminRoute(
     };
   }
 
-  // Global suppressions, history, settings, connections, disposable domains
+  // Global suppressions, history, settings, connections, disposable domains, cross-project people
   if (
+    rest === "/people" ||
+    rest.startsWith("/people/") ||
     rest === "/suppressions" ||
     rest === "/suppressions.csv" ||
     rest.startsWith("/suppressions/") ||

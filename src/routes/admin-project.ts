@@ -43,7 +43,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { fail, int, json, ok, readJson, str } from "../http";
+import { csvCell, fail, int, json, ok, readJson, str } from "../http";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
@@ -119,11 +119,6 @@ function subscriberFilter(url: URL): SubscriberFilterInput {
   if (["stable", "beta", "unknown"].includes(currentBuild)) filter.currentBuild = currentBuild;
 
   return filter;
-}
-
-function csvCell(value: unknown): string {
-  const s = String(value ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 function summarizeResolvedConfig(resolved: Awaited<ReturnType<typeof resolveEmailConfig>>) {

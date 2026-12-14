@@ -4,6 +4,7 @@
  * from `env.SESSION_SECRET` with a one-time warning.
  */
 import type { Env } from "../env";
+import { requireSecret } from "../env";
 import type { ConnectionSecrets } from "../adapters/types";
 
 const PREFIX = "v1:";
@@ -30,7 +31,7 @@ async function deriveKey(env: Env): Promise<CryptoKey> {
   let rawMaterial: Uint8Array;
   const configuredKey = env.SECRETS_KEY?.trim() || env.BYDEL_ENCRYPTION_KEY?.trim();
   if (configuredKey) {
-    rawMaterial = encoder.encode(`bydel:secrets-key:v1:${configuredKey}`);
+    rawMaterial = encoder.encode(`bydel:secrets-key:v1:${requireSecret(configuredKey, "SECRETS_KEY")}`);
   } else {
     if (!warnedFallback) {
       warnedFallback = true;
@@ -38,7 +39,9 @@ async function deriveKey(env: Env): Promise<CryptoKey> {
         "bydel: SECRETS_KEY is not set; deriving connection encryption key from SESSION_SECRET. Set SECRETS_KEY for production.",
       );
     }
-    rawMaterial = encoder.encode(`bydel:secrets-fallback:v1:${env.SESSION_SECRET}`);
+    rawMaterial = encoder.encode(
+      `bydel:secrets-fallback:v1:${requireSecret(env.SESSION_SECRET, "SESSION_SECRET")}`,
+    );
   }
   const digest = await crypto.subtle.digest("SHA-256", rawMaterial);
   return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);

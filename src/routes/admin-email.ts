@@ -6,7 +6,7 @@
  */
 import type { Env } from "../env";
 import { now } from "../env";
-import { fail, json, ok, readJson, str } from "../http";
+import { csvCell, fail, json, ok, readJson, str } from "../http";
 import {
   getConnectionHealth,
   getDashboardBreakdowns,
@@ -96,11 +96,6 @@ async function messagesRoute(env: Env, url: URL, forcedProjectId?: string): Prom
 
 const CSV_HEADER = "id,created_at,project_id,category_id,campaign_id,to_address,subject,connection_id,status,attempts,remote_id,error\n";
 
-function csvEscape(v: unknown): string {
-  const s = v === null || v === undefined ? "" : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
 async function messagesCsvRoute(env: Env, url: URL, forcedProjectId?: string): Promise<Response> {
   const f = parseFilter(url, forcedProjectId);
   const state = str(url.searchParams.get("state"), 32) || undefined;
@@ -117,7 +112,7 @@ async function messagesCsvRoute(env: Env, url: URL, forcedProjectId?: string): P
             controller.enqueue(
               encoder.encode(
                 [r.id, r.created_at, r.project_id, r.category_id, r.campaign_id, r.to_address, r.subject, r.connection_id, r.status, r.attempts, r.remote_id, r.error]
-                  .map(csvEscape)
+                  .map(csvCell)
                   .join(",") + "\n",
               ),
             );

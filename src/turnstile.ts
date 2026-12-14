@@ -3,6 +3,7 @@
  * timing check, suspicious-risk heuristics, and per-project settings (design/17-security.md 17.3, 17.4, task S2).
  */
 import type { Env } from "./env";
+import { requireSecret } from "./env";
 import { now } from "./env";
 import {
   parseProjectConfig,
@@ -161,7 +162,7 @@ export function resolveAllowedTurnstileHostnames(
 async function hashTurnstileToken(env: Env, projectId: string, token: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(env.SESSION_SECRET),
+    enc.encode(requireSecret(env.SESSION_SECRET, "SESSION_SECRET")),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],

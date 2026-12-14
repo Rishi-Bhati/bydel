@@ -64,7 +64,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { fail, int, json, ok, readJson, str } from "../http";
+import { csvCell, fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
   authenticateAdmin,
@@ -94,7 +94,7 @@ import { matchRecoveryCode, verifyTotpCode } from "../totp";
 import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
 import { handleCliAuthApi } from "./cli-auth";
 import { handleSetupApi } from "./setup";
-import { allow } from "../ratelimit";
+import { checkRateLimit } from "../ratelimit";
 import { renderEmail } from "../template";
 import { sendMessage, sentToday } from "../mail";
 import { estimate, queueCampaign, sendBatch } from "../campaigns";
@@ -474,8 +474,13 @@ async function login(request: Request, env: Env): Promise<Response> {
       { "retry-after": String(lock.retryAfter) },
     );
   }
-  if (!(await allow(env, request, "admin_login", 20, 900))) {
-    return fail("too_many_attempts", 429);
+  const loginRl = await checkRateLimit(env, request, "admin_login", 20, 900);
+  if (!loginRl.allowed) {
+    return json(
+      { ok: false, error: "too_many_attempts", retry_after: loginRl.retryAfter },
+      429,
+      { "retry-after": String(loginRl.retryAfter) },
+    );
   }
   const body = await readJson(request);
   const password = str(body?.password, 200);
@@ -560,8 +565,13 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
     projectAccess: "instance",
   });
   if (denied) return denied;
-  if (!(await allow(env, request, "admin_password", 10, 900))) {
-    return fail("too_many_attempts", 429);
+  const pwRl = await checkRateLimit(env, request, "admin_password", 10, 900);
+  if (!pwRl.allowed) {
+    return json(
+      { ok: false, error: "too_many_attempts", retry_after: pwRl.retryAfter },
+      429,
+      { "retry-after": String(pwRl.retryAfter) },
+    );
   }
   const body = await readJson(request);
   const current = typeof body?.current_password === "string" ? body.current_password : "";
@@ -690,11 +700,6 @@ const CSV_COLUMNS = [
   "confirmed_at",
   "unsubscribed_at",
 ] as const;
-
-function csvCell(value: unknown): string {
-  const s = String(value ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
 
 async function subscriberCsv(db: ProjectScope, url: URL): Promise<Response> {
   const filter = subscriberFilter(url);

@@ -499,4 +499,269 @@ describe("Security audit regressions", () => {
     expect(outbox?.html).not.toContain("https://evil.example");
     await updateInstance(env, { public_url: "https://example.com" });
   });
+
+  it("Findings 13, 14, 16: neutralizes CSV formulas, ignores X-Forwarded-For in production, and rejects empty/short secrets", async () => {
+    const { csvCell } = await import("../src/http");
+    const { clientIp } = await import("../src/ratelimit");
+    const { requireSecret } = await import("../src/env");
+
+    // Finding 13: CSV formula injection & CR quoting
+    expect(csvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
+    expect(csvCell("+1+1")).toBe("'+1+1");
+    expect(csvCell("-2+3")).toBe("'-2+3");
+    expect(csvCell("@SUM(A1:A2)")).toBe("'@SUM(A1:A2)");
+    expect(csvCell("line1\rline2")).toBe('"line1\rline2"');
+
+    // Finding 14: X-Forwarded-For ignored in production when CF-Connecting-IP is absent
+    const spoofReq = new Request("https://example.com/", {
+      headers: { "x-forwarded-for": "1.2.3.4, 5.6.7.8" },
+    });
+    expect(clientIp(spoofReq, { ENVIRONMENT: "production" })).toBe("0.0.0.0");
+    expect(clientIp(spoofReq, { ENVIRONMENT: "dev" })).toBe("1.2.3.4");
+
+    // Finding 16: empty/short secrets fail closed
+    expect(() => requireSecret("", "SESSION_SECRET")).toThrow("missing_or_weak_secret:SESSION_SECRET");
+    expect(() => requireSecret("short", "MANAGE_SECRET")).toThrow("missing_or_weak_secret:MANAGE_SECRET");
+    expect(requireSecret("0123456789abcdef", "SECRETS_KEY")).toBe("0123456789abcdef");
+
+    const { encryptString } = await import("../src/delivery/secrets");
+    const { hashPersonEmail } = await import("../src/data");
+    const { linkToken } = await import("../src/tokens");
+    const weakEnv = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "SECRETS_KEY" || prop === "BYDEL_ENCRYPTION_KEY") return undefined;
+        if (prop === "SESSION_SECRET" || prop === "MANAGE_SECRET") return "short";
+        return Reflect.get(target, prop, target);
+      },
+    });
+    await expect(encryptString(weakEnv, "secret")).rejects.toThrow("missing_or_weak_secret:SESSION_SECRET");
+    await expect(hashPersonEmail(weakEnv, "person@example.com")).rejects.toThrow("missing_or_weak_secret:MANAGE_SECRET");
+    await expect(linkToken(weakEnv, "default", "sub-1", "manage")).rejects.toThrow("missing_or_weak_secret:MANAGE_SECRET");
+  });
+
+  it("Finding 13 (HTTP): admin CSV exports neutralize spreadsheet formulas in subscriber, suppression, and message exports", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const formulaName = '=HYPERLINK("https://evil.example","Click")';
+    const nowIso = new Date().toISOString();
+    await ctx.scopeA.createSubscriber({
+      id: "33333333-3333-4333-8333-333333333333",
+      email: "formula-csv@example.com",
+      name: formulaName,
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "stable",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      confirmedAt: nowIso,
+      at: nowIso,
+    });
+
+    const subCsvRes = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/subscribers.csv`);
+    expect(subCsvRes.status).toBe(200);
+    const subCsv = await subCsvRes.text();
+    expect(subCsv).toContain('"\'=HYPERLINK(""https://evil.example"",""Click"")"');
+
+    // Insert a message with a formula-prefixed subject and verify /api/admin/email/messages.csv neutralizes it
+    await env.DB.prepare(
+      `INSERT INTO messages (id, project_id, category_id, sender_id, idempotency_key, to_address, subject, connection_id, status, attempts, created_at, updated_at)
+       VALUES ('msg-csv-formula', ?, ?, ?, 'idem-csv-formula', 'formula-csv@example.com', '=1+1', 'outbox-default', 'outbox', 1, ?, ?)`,
+    )
+      .bind(ctx.fixture.projectA, ctx.fixture.sharedCategoryId, ctx.fixture.sharedSenderId, nowIso, nowIso)
+      .run();
+
+    const msgCsvRes = await ctx.adminFetch(`/api/admin/email/messages.csv?project=${ctx.fixture.projectA}`);
+    expect(msgCsvRes.status).toBe(200);
+    const msgCsv = await msgCsvRes.text();
+    expect(msgCsv).toContain(",'=1+1,");
+  });
+
+  it("Finding 14 & 18: requestIpHash ignores X-Forwarded-For in production and auth/cli-auth 429s include Retry-After", async () => {
+    const { requestIpHash } = await import("../src/auth");
+    const prodEnv = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "ENVIRONMENT") return "production";
+        return Reflect.get(target, prop, target);
+      },
+    });
+    const req1 = new Request("https://example.com/api/admin/login", {
+      headers: { "x-forwarded-for": "198.51.100.1" },
+    });
+    const req2 = new Request("https://example.com/api/admin/login", {
+      headers: { "x-forwarded-for": "198.51.100.2" },
+    });
+    expect(await requestIpHash(prodEnv, req1)).toBe(await requestIpHash(prodEnv, req2));
+
+    // Trigger cli-auth/device/start rate limit (15/600s) and verify Retry-After header is present
+    let limited: Response | null = null;
+    for (let i = 0; i < 17; i++) {
+      const res = await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.201",
+        },
+        body: JSON.stringify({ label: "test-cli", scope: "read" }),
+      });
+      if (res.status === 429) {
+        limited = res;
+        break;
+      }
+    }
+    expect(limited).not.toBeNull();
+    expect(Number(limited!.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+
+  it("Finding 18: sequence topic_opted_out skip respects following step delay_minutes", async () => {
+    const ctx = await createClashContext({ withAdmin: false });
+    const { sequenceScope } = await import("../src/data");
+    const { runSequencesCron } = await import("../src/sequences/engine");
+
+    const seqDb = sequenceScope(env, ctx.fixture.projectA);
+    const seqId = "seq-audit18";
+    const subId = "44444444-4444-4444-8444-444444444444";
+    const baseMs = Date.parse("2026-12-14T12:00:00.000Z");
+    const baseIso = new Date(baseMs).toISOString();
+
+    await ctx.scopeA.createSubscriber({
+      id: subId,
+      email: "seq-optout@example.com",
+      name: null,
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "stable",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      confirmedAt: baseIso,
+      at: baseIso,
+    });
+    await ctx.scopeA.setSubscriberOptedOutTopics(subId, [ctx.fixture.sharedCategoryId], baseIso);
+
+    await seqDb.createSequence({
+      id: seqId,
+      name: "Opt-out Pacing Sequence",
+      trigger: "confirmed",
+      triggerFilter: null,
+      exitChannels: null,
+      allowReentry: false,
+      status: "active",
+      at: baseIso,
+    });
+    await seqDb.replaceSequenceSteps(seqId, [
+      {
+        position: 1,
+        delayMinutes: 0,
+        categoryId: ctx.fixture.sharedCategoryId,
+        subject: "Step 1 (opted-out topic)",
+        preheader: "",
+        bodyMd: "Body 1",
+        conditions: null,
+      },
+      {
+        position: 2,
+        delayMinutes: 1440,
+        categoryId: "welcome",
+        subject: "Step 2 (delayed 24h)",
+        preheader: "",
+        bodyMd: "Body 2",
+        conditions: null,
+      },
+    ]);
+    await seqDb.upsertEnrollment({
+      sequenceId: seqId,
+      subscriberId: subId,
+      runNumber: 1,
+      nextDueAt: baseIso,
+      startedAt: baseIso,
+    });
+
+    const summary = await runSequencesCron(env, { nowMs: baseMs });
+    expect(summary.skipped).toBeGreaterThanOrEqual(1);
+    expect(summary.sent).toBe(0);
+
+    const enrollment = await seqDb.getEnrollment(seqId, subId);
+    expect(enrollment?.status).toBe("active");
+    expect(enrollment?.current_step).toBe(1);
+    expect(enrollment?.next_due_at).toBe(new Date(baseMs + 1440 * 60_000).toISOString());
+  });
+
+  it("New endpoints (/admin/cli-auth, /setup, /api/admin/people/*, Bearer tokens): enforce CSP, scope, and project isolation", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const { mintAdminToken } = await import("../src/auth");
+
+    // /admin/cli-auth sends strict ADMIN_CSP
+    const cliPage = await SELF.fetch("https://example.com/admin/cli-auth");
+    expect(cliPage.status).toBe(200);
+    const cliCsp = cliPage.headers.get("content-security-policy") ?? "";
+    expect(cliCsp).toContain("frame-ancestors 'none'");
+    expect(cliCsp).not.toContain("unsafe-inline");
+
+    // Project-scoped admin token cannot access cross-project /api/admin/people/export or /delete
+    const projToken = await mintAdminToken(env, {
+      label: "alpha-admin",
+      scope: "admin",
+      projectId: ctx.fixture.projectA,
+    });
+    const expProj = await SELF.fetch(
+      `https://example.com/api/admin/people/export?email=${encodeURIComponent(ctx.fixture.sharedEmail)}`,
+      { headers: { authorization: `Bearer ${projToken.token}` } },
+    );
+    expect(expProj.status).toBe(403);
+
+    const delProj = await SELF.fetch("https://example.com/api/admin/people/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${projToken.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ email: ctx.fixture.sharedEmail, confirm: ctx.fixture.sharedEmail }),
+    });
+    expect(delProj.status).toBe(403);
+
+    // Instance-wide read token can export a person but cannot delete
+    const readToken = await mintAdminToken(env, {
+      label: "instance-read",
+      scope: "read",
+      projectId: null,
+    });
+    const expRead = await SELF.fetch(
+      `https://example.com/api/admin/people/export?email=${encodeURIComponent(ctx.fixture.sharedEmail)}`,
+      { headers: { authorization: `Bearer ${readToken.token}` } },
+    );
+    expect(expRead.status).toBe(200);
+
+    const delRead = await SELF.fetch("https://example.com/api/admin/people/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${readToken.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ email: ctx.fixture.sharedEmail, confirm: ctx.fixture.sharedEmail }),
+    });
+    expect(delRead.status).toBe(403);
+
+    // Bearer admin token cannot approve CLI auth (interactive browser session required)
+    const adminToken = await mintAdminToken(env, {
+      label: "instance-admin",
+      scope: "admin",
+      projectId: null,
+    });
+    const cliApprove = await SELF.fetch("https://example.com/api/admin/cli-auth/approve", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        redirect_uri: "http://127.0.0.1:43210/callback",
+        state: "0123456789abcdef0123456789abcdef",
+        code_challenge: "0123456789abcdef0123456789abcdef0123456789a",
+        code_challenge_method: "S256",
+      }),
+    });
+    expect(cliApprove.status).toBe(403);
+  });
 });
