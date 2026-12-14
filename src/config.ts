@@ -2,6 +2,9 @@
  * Pure project configuration validator (design/06-schema.md).
  * Validates `projects.config` JSON, fills defaults, and returns path-addressed errors.
  */
+import { isValidIanaTimeZone, type SendWindowConfig } from "./send-window";
+
+export type { SendWindowConfig };
 
 export type ConfirmationChoice = "inherit" | "on" | "off";
 
@@ -97,6 +100,7 @@ export interface ProjectConfig {
   attack_mode?: AttackModeConfig;
   security?: SecurityConfig;
   sequences?: SequencesConfig;
+  send_window?: SendWindowConfig;
 }
 
 export interface ConfigValidationError {
@@ -763,6 +767,112 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     }
   }
 
+  // --- send_window (optional) ---------------------------------------------
+  let sendWindow: SendWindowConfig | undefined;
+  if (input.send_window !== undefined && input.send_window !== null) {
+    if (!isPlainObject(input.send_window)) {
+      errors.push({ path: "send_window", message: "send_window must be an object" });
+    } else {
+      const rawSw = input.send_window;
+      let enabled = true;
+      if (rawSw.enabled !== undefined) {
+        if (typeof rawSw.enabled !== "boolean") {
+          errors.push({ path: "send_window.enabled", message: "must be a boolean" });
+        } else {
+          enabled = rawSw.enabled;
+        }
+      }
+
+      const dayAliases: Record<string, number> = {
+        sun: 0, sunday: 0,
+        mon: 1, monday: 1,
+        tue: 2, tuesday: 2,
+        wed: 3, wednesday: 3,
+        thu: 4, thursday: 4,
+        fri: 5, friday: 5,
+        sat: 6, saturday: 6,
+      };
+      let days: number[] = enabled ? [] : [1, 2, 3, 4, 5];
+      if (rawSw.days === undefined) {
+        if (enabled) {
+          errors.push({ path: "send_window.days", message: "must be a non-empty array of weekdays (0-6)" });
+        }
+      } else if (!Array.isArray(rawSw.days)) {
+        errors.push({ path: "send_window.days", message: "must be an array of weekdays (0-6)" });
+      } else {
+        const seenDays = new Set<number>();
+        rawSw.days.forEach((d, idx) => {
+          let num: number | null = null;
+          if (typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6) {
+            num = d;
+          } else if (typeof d === "string") {
+            const mapped = dayAliases[d.trim().toLowerCase()];
+            if (mapped !== undefined) num = mapped;
+          }
+          if (num === null) {
+            errors.push({ path: `send_window.days[${idx}]`, message: "must be an integer 0..6 (Sun..Sat)" });
+          } else {
+            seenDays.add(num);
+          }
+        });
+        days = [...seenDays].sort((a, b) => a - b);
+        if (enabled && days.length === 0) {
+          errors.push({ path: "send_window.days", message: "must include at least one day when enabled" });
+        }
+      }
+
+      let startHour = 9;
+      if (rawSw.start_hour === undefined) {
+        if (enabled) {
+          errors.push({ path: "send_window.start_hour", message: "must be an integer between 0 and 23" });
+        }
+      } else if (
+        typeof rawSw.start_hour !== "number" ||
+        !Number.isInteger(rawSw.start_hour) ||
+        rawSw.start_hour < 0 ||
+        rawSw.start_hour > 23
+      ) {
+        errors.push({ path: "send_window.start_hour", message: "must be an integer between 0 and 23" });
+      } else {
+        startHour = rawSw.start_hour;
+      }
+
+      let endHour = 17;
+      if (rawSw.end_hour === undefined) {
+        if (enabled) {
+          errors.push({ path: "send_window.end_hour", message: "must be an integer between 1 and 24" });
+        }
+      } else if (
+        typeof rawSw.end_hour !== "number" ||
+        !Number.isInteger(rawSw.end_hour) ||
+        rawSw.end_hour < 1 ||
+        rawSw.end_hour > 24
+      ) {
+        errors.push({ path: "send_window.end_hour", message: "must be an integer between 1 and 24" });
+      } else {
+        endHour = rawSw.end_hour;
+      }
+
+      if (endHour <= startHour) {
+        errors.push({ path: "send_window.end_hour", message: "must be greater than start_hour" });
+      }
+
+      let timezone = "UTC";
+      if (rawSw.timezone === undefined) {
+        if (enabled) {
+          errors.push({ path: "send_window.timezone", message: "must be a named IANA time zone" });
+        }
+      } else if (typeof rawSw.timezone !== "string" || !isValidIanaTimeZone(rawSw.timezone)) {
+        errors.push({ path: "send_window.timezone", message: "must be a valid IANA time zone (e.g. Europe/Berlin)" });
+      } else {
+        const trimmedTz = rawSw.timezone.trim();
+        timezone = trimmedTz.toUpperCase() === "UTC" ? "UTC" : trimmedTz;
+      }
+
+      sendWindow = { enabled, days, start_hour: startHour, end_hour: endHour, timezone };
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -782,6 +892,7 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       ...(attackMode ? { attack_mode: attackMode } : {}),
       ...(security ? { security } : {}),
       ...(sequences ? { sequences } : {}),
+      ...(sendWindow ? { send_window: sendWindow } : {}),
     },
   };
 }

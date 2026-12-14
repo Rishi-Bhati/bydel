@@ -44,11 +44,12 @@ import {
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
 import { csvCell, fail, int, json, ok, readJson, str } from "../http";
+import { enforceQueuedCampaignScope, type AdminPrincipal } from "../admin-scopes";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
 import { sentToday } from "../mail";
-import { estimate, queueCampaign, sendBatch } from "../campaigns";
+import { estimate, queueCampaign, rescheduleQueuedCampaign, sendBatch, validateScheduledAt } from "../campaigns";
 import { mailConfig } from "../settings";
 import { resolveConnectionRow, sendImmediateMessage } from "../delivery";
 import {
@@ -168,6 +169,7 @@ export async function handleProjectAdmin(
   project: ProjectRow,
   subPath: string,
   method: string,
+  principal: AdminPrincipal = { kind: "session", scope: "admin", projectId: null },
 ): Promise<Response> {
   const db = scope(env, project.id);
 
@@ -367,11 +369,11 @@ export async function handleProjectAdmin(
     const id = campMatch[1]!;
     const action = campMatch[2] ?? "";
     if (action === "" && method === "GET") return getProjectCampaign(env, db, id);
-    if (action === "" && method === "PATCH") return patchProjectCampaign(request, db, id);
+    if (action === "" && method === "PATCH") return patchProjectCampaign(request, db, id, principal);
     if (action === "" && method === "DELETE") return deleteProjectCampaign(db, id);
     if (action === "/preview" && method === "POST") return previewProjectCampaign(request, env, project, db, id);
     if (action === "/test" && method === "POST") return testProjectCampaign(request, env, project, db, id);
-    if (action === "/queue" && method === "POST") return queueProjectCampaign(env, db.projectId, id);
+    if (action === "/queue" && method === "POST") return queueProjectCampaign(request, env, db.projectId, id);
     if (action === "/batch" && method === "POST") return batchProjectCampaign(request, env, db.projectId, id);
     if (action === "/cancel" && method === "POST") return cancelProjectCampaign(db, id);
   }
@@ -1450,6 +1452,8 @@ async function createProjectCampaign(request: Request, db: ProjectScope): Promis
   const platform = ["linux", "windows", "android", "website"].includes(str(body.platform, 20))
     ? str(body.platform, 20)
     : null;
+  const sched = validateScheduledAt(body.scheduled_at);
+  if (!sched.ok) return fail(sched.code, 400, { message: sched.message });
 
   const id = uuid();
   await db.createCampaign({
@@ -1461,12 +1465,14 @@ async function createProjectCampaign(request: Request, db: ProjectScope): Promis
     bodyMd,
     audience,
     platform,
+    scheduledAt: sched.value,
     at: now(),
   });
   return json(
     {
       ok: true,
       id,
+      scheduled_at: sched.value,
       ...(category.type === "important" ? { warning: IMPORTANT_WARNING_TEXT } : {}),
     },
     201,
@@ -1490,11 +1496,25 @@ async function getProjectCampaign(env: Env, db: ProjectScope, id: string): Promi
   });
 }
 
-async function patchProjectCampaign(request: Request, db: ProjectScope, id: string): Promise<Response> {
+async function patchProjectCampaign(
+  request: Request,
+  db: ProjectScope,
+  id: string,
+  principal: AdminPrincipal,
+): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const existing = await db.getCampaign(id);
   if (!existing) return fail("not_found", 404);
+
+  if (existing.status === "queued") {
+    const scopeDenied = enforceQueuedCampaignScope(principal);
+    if (scopeDenied) return scopeDenied;
+    const res = await rescheduleQueuedCampaign(db, existing, body);
+    if (!res.ok) return fail(res.code, res.status, res.extra ?? {});
+    return json({ ok: true, campaign: res.campaign });
+  }
+
   if (existing.status !== "draft") return fail("campaign_locked", 409, { status: existing.status });
 
   const sets: string[] = [];
@@ -1547,6 +1567,12 @@ async function patchProjectCampaign(request: Request, db: ProjectScope, id: stri
     }
     sets.push("platform = ?");
     args.push(platform || null);
+  }
+  if (body.scheduled_at !== undefined) {
+    const sched = validateScheduledAt(body.scheduled_at);
+    if (!sched.ok) return fail(sched.code, 400, { message: sched.message });
+    sets.push("scheduled_at = ?");
+    args.push(sched.value);
   }
 
   if (!sets.length) return fail("nothing_to_update", 400);
@@ -1669,13 +1695,34 @@ async function testProjectCampaign(
   });
 }
 
-async function queueProjectCampaign(env: Env, projectId: string, id: string): Promise<Response> {
+async function queueProjectCampaign(
+  request: Request,
+  env: Env,
+  projectId: string,
+  id: string,
+): Promise<Response> {
+  const body = (await readJson(request)) ?? {};
   try {
-    const res = await queueCampaign(env, id, projectId);
-    return ok({ id, total: res.total, ...(res.warning ? { warning: res.warning } : {}) });
+    const hasScheduledAt = Object.prototype.hasOwnProperty.call(body, "scheduled_at");
+    const res = await queueCampaign(env, id, projectId, {
+      scheduledAt: body.scheduled_at,
+      hasScheduledAt,
+    });
+    return ok({
+      id,
+      total: res.total,
+      scheduled_at: res.scheduledAt,
+      ...(res.warning ? { warning: res.warning } : {}),
+    });
   } catch (error) {
     const code = error instanceof Error ? error.message : "queue_failed";
-    return fail(code, code === "campaign_not_found" ? 404 : 409);
+    const status =
+      code === "campaign_not_found"
+        ? 404
+        : code === "invalid_scheduled_at" || code === "scheduled_at_in_past" || code === "scheduled_at_too_far"
+          ? 400
+          : 409;
+    return fail(code, status);
   }
 }
 

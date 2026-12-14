@@ -129,7 +129,7 @@ describe("NodeD1Database", () => {
       expect(second.skipped).toEqual(first.applied);
 
       const inst = await db.prepare("SELECT schema_version FROM instance").first<{ schema_version: number }>();
-      expect(inst?.schema_version).toBe(19);
+      expect(inst?.schema_version).toBe(20);
     } finally {
       db.close();
     }
@@ -312,7 +312,7 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
       ok: true,
       env: "test",
       version: "0.0.0",
-      schema_version: 19,
+      schema_version: 20,
     });
 
     const adminRes = await fetch(`${running.origin}/admin`);

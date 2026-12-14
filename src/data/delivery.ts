@@ -807,12 +807,19 @@ export interface PendingCampaignItem {
   category_id: string;
   priority: Priority;
   queued_at: string | null;
+  scheduled_at?: string | null;
+  status?: "queued" | "sending";
+  total?: number;
+  sent_count?: number;
+  failed_count?: number;
+  project_config?: string;
 }
 
 /** List pending campaigns across active projects with category priority for cron scheduling (section 9). */
 export async function listPendingCampaignsPrioritized(
   env: Env,
   limit = 50,
+  nowIso = now(),
 ): Promise<PendingCampaignItem[]> {
   const { results } = await env.DB.prepare(
     `SELECT
@@ -820,18 +827,26 @@ export async function listPendingCampaignsPrioritized(
        c.id,
        c.category_id,
        COALESCE(cat.priority, 'normal') AS priority,
-       c.queued_at
+       c.queued_at,
+       c.scheduled_at,
+       c.status,
+       c.total,
+       c.sent_count,
+       c.failed_count,
+       p.config AS project_config
      FROM campaigns c
      JOIN projects p ON p.id = c.project_id
      LEFT JOIN categories cat ON cat.project_id = c.project_id AND cat.id = c.category_id
-     WHERE p.status = 'active' AND c.status IN ('queued', 'sending')
+     WHERE p.status = 'active'
+       AND c.status IN ('queued', 'sending')
+       AND (c.scheduled_at IS NULL OR c.scheduled_at <= ?)
      ORDER BY
        CASE COALESCE(cat.priority, 'normal') WHEN 'immediate' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
        c.queued_at ASC,
        c.id ASC
      LIMIT ?`,
   )
-    .bind(limit)
+    .bind(nowIso, limit)
     .all<PendingCampaignItem>();
   return (results ?? []) as PendingCampaignItem[];
 }
@@ -1384,8 +1399,8 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
   const byProject = await rateProblems("s.project_id", "project");
   const byConn = await rateProblems("s.connection_id", "connection");
 
-  const stallClauses = ["status IN ('queued','sending')", "updated_at < ?"];
-  const stallArgs: unknown[] = [weekAgo];
+  const stallClauses = ["status IN ('queued','sending')", "updated_at < ?", "(scheduled_at IS NULL OR scheduled_at <= ?)"];
+  const stallArgs: unknown[] = [weekAgo, nowIso];
   if (opts.projectId) { stallClauses.push("project_id = ?"); stallArgs.push(opts.projectId); }
   const { results: stalled } = await env.DB.prepare(
     `SELECT project_id, id AS campaign_id, status, updated_at FROM campaigns WHERE ${stallClauses.join(" AND ")} ORDER BY updated_at ASC LIMIT 50`,

@@ -91,7 +91,7 @@ export interface OutboxInsert {
 }
 
 const CAMPAIGN_SELECT = `project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform,
-  status, total, sent_count, failed_count, queued_at, sent_at, source_url, idempotency_key, created_at, updated_at`;
+  status, total, sent_count, failed_count, queued_at, sent_at, scheduled_at, source_url, idempotency_key, created_at, updated_at`;
 
 export function scope(env: Env, projectId: string) {
   const db = env.DB;
@@ -1130,15 +1130,16 @@ export function scope(env: Env, projectId: string) {
       bodyMd: string;
       audience: CampaignRow["audience"];
       platform: string | null;
+      scheduledAt?: string | null;
       sourceUrl?: string | null;
       idempotencyKey?: string | null;
       at: string;
     }): Promise<void> {
       await run(
         `INSERT INTO campaigns
-           (project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform, status,
+           (project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform, scheduled_at, status,
             source_url, idempotency_key, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
         projectId,
         input.id,
         input.categoryId ?? "updates",
@@ -1148,6 +1149,7 @@ export function scope(env: Env, projectId: string) {
         input.bodyMd,
         input.audience,
         input.platform,
+        input.scheduledAt ?? null,
         input.sourceUrl ?? null,
         input.idempotencyKey ?? null,
         input.at,
@@ -1184,7 +1186,7 @@ export function scope(env: Env, projectId: string) {
 
     async cancelCampaign(id: string, at: string): Promise<number> {
       await run(
-        "UPDATE campaigns SET status = 'cancelled', updated_at = ? WHERE project_id = ? AND id = ?",
+        "UPDATE campaigns SET status = 'cancelled', scheduled_at = NULL, updated_at = ? WHERE project_id = ? AND id = ?",
         at,
         projectId,
         id,
@@ -1221,6 +1223,7 @@ export function scope(env: Env, projectId: string) {
       audience: CampaignRow["audience"],
       platform: string | null,
       at: string,
+      scheduledAt?: string | null,
     ): Promise<number> {
       const where = ["s.project_id = ?", "s.status = 'subscribed'"];
       const args: unknown[] = [projectId];
@@ -1238,6 +1241,14 @@ export function scope(env: Env, projectId: string) {
         ...args,
       );
 
+      // Clear previously un-sent recipients if re-queuing a cancelled campaign.
+      await run(
+        `DELETE FROM campaign_recipients
+         WHERE project_id = ? AND campaign_id = ? AND status IN ('queued', 'skipped')`,
+        projectId,
+        campaignId,
+      );
+
       const stmt = db.prepare(
         `INSERT OR IGNORE INTO campaign_recipients (project_id, campaign_id, subscriber_id, status)
          VALUES (?, ?, ?, 'queued')`,
@@ -1247,16 +1258,30 @@ export function scope(env: Env, projectId: string) {
         await db.batch(chunk.map((r) => stmt.bind(projectId, campaignId, r.id)));
       }
 
-      await run(
-        `UPDATE campaigns SET status = 'queued', queued_at = ?, total = ?, sent_count = 0,
-           failed_count = 0, sent_at = NULL, updated_at = ?
-         WHERE project_id = ? AND id = ?`,
-        at,
-        recipients.length,
-        at,
-        projectId,
-        campaignId,
-      );
+      if (scheduledAt !== undefined) {
+        await run(
+          `UPDATE campaigns SET status = 'queued', queued_at = ?, scheduled_at = ?, total = ?, sent_count = 0,
+             failed_count = 0, sent_at = NULL, updated_at = ?
+           WHERE project_id = ? AND id = ?`,
+          at,
+          scheduledAt,
+          recipients.length,
+          at,
+          projectId,
+          campaignId,
+        );
+      } else {
+        await run(
+          `UPDATE campaigns SET status = 'queued', queued_at = ?, total = ?, sent_count = 0,
+             failed_count = 0, sent_at = NULL, updated_at = ?
+           WHERE project_id = ? AND id = ?`,
+          at,
+          recipients.length,
+          at,
+          projectId,
+          campaignId,
+        );
+      }
       return recipients.length;
     },
 

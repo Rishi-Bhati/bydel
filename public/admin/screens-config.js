@@ -744,7 +744,22 @@ export const projectSettingsScreen = {
     if (d.error) { canvas.appendChild(errorRow("Project settings did not load.", d.error, () => loadProjectSettings())); return; }
     const p = d.project;
     const cfg = p.config;
-    const draft = { name: p.name, status: p.status, brand: { ...cfg.brand }, public_signup: cfg.public_signup, confirmation: { ...cfg.confirmation }, defaults: { ...cfg.defaults } };
+    const winRaw = cfg.send_window || {};
+    const draft = {
+      name: p.name,
+      status: p.status,
+      brand: { ...cfg.brand },
+      public_signup: cfg.public_signup,
+      confirmation: { ...cfg.confirmation },
+      defaults: { ...cfg.defaults },
+      send_window: {
+        enabled: winRaw.enabled === true,
+        days: Array.isArray(winRaw.days) ? [...winRaw.days] : [1, 2, 3, 4, 5],
+        start_hour: Number.isInteger(winRaw.start_hour) ? winRaw.start_hour : 9,
+        end_hour: Number.isInteger(winRaw.end_hour) ? winRaw.end_hour : 17,
+        timezone: typeof winRaw.timezone === "string" && winRaw.timezone ? winRaw.timezone : "UTC",
+      },
+    };
     const dirty = () => markDirty("project settings");
     const err = formError();
     const bind = (obj, key, node, cast = (v) => v) => { node.addEventListener("input", () => { obj[key] = cast(node.value); dirty(); }); node.addEventListener("change", () => { obj[key] = cast(node.value); dirty(); }); return node; };
@@ -758,7 +773,11 @@ export const projectSettingsScreen = {
     const save = async () => {
       err.textContent = "";
       try {
-        const res = await papi("", { method: "PATCH", body: { name: draft.name, status: draft.status, config: { brand: draft.brand, public_signup: draft.public_signup, confirmation: draft.confirmation, defaults: draft.defaults } } });
+        const winToSave = {
+          ...draft.send_window,
+          timezone: (draft.send_window.timezone || "").trim() || (draft.send_window.enabled ? "" : "UTC"),
+        };
+        const res = await papi("", { method: "PATCH", body: { name: draft.name, status: draft.status, config: { brand: draft.brand, public_signup: draft.public_signup, confirmation: draft.confirmation, defaults: draft.defaults, send_window: winToSave } } });
         clearDirty();
         warnBlock(res);
         toast("Project saved.", "success");
@@ -805,6 +824,59 @@ export const projectSettingsScreen = {
         switchControl({ id: "ps-fallback", checked: draft.confirmation.attack_fallback, label: "Attack fallback", onChange: (on) => { draft.confirmation.attack_fallback = on; dirty(); } })),
     )));
 
+    const tzZones = typeof Intl.supportedValuesOf === "function" ? ["UTC", ...Intl.supportedValuesOf("timeZone")] : ["UTC", "Europe/Berlin", "Europe/London", "America/New_York", "America/Los_Angeles", "Asia/Tokyo"];
+    const tzList = el("datalist", { id: "ps-win-tz-list" }, tzZones.map((z) => el("option", { value: z })));
+    const tzInput = bind(draft.send_window, "timezone", el("input", { id: "ps-win-tz", type: "text", class: "mono", list: "ps-win-tz-list", value: draft.send_window.timezone, placeholder: "Europe/Berlin" }), (v) => v.trim());
+    const startInput = bind(draft.send_window, "start_hour", el("input", { id: "ps-win-start", type: "number", min: 0, max: 23, value: String(draft.send_window.start_hour) }), (v) => (v.trim() === "" ? null : Number(v)));
+    const endInput = bind(draft.send_window, "end_hour", el("input", { id: "ps-win-end", type: "number", min: 1, max: 24, value: String(draft.send_window.end_hour) }), (v) => (v.trim() === "" ? null : Number(v)));
+    const daySet = new Set(draft.send_window.days);
+    const weekdays = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
+    const dayBoxes = [];
+    const dayChecks = weekdays.map(([dayNum, label]) => {
+      const box = el("input", {
+        type: "checkbox",
+        checked: daySet.has(dayNum),
+        onChange: () => {
+          if (box.checked) daySet.add(dayNum);
+          else daySet.delete(dayNum);
+          draft.send_window.days = [...daySet].sort((a, b) => a - b);
+          dirty();
+        },
+      });
+      dayBoxes.push(box);
+      return el("label", { class: "check-inline" }, box, label);
+    });
+    const syncWinDisabled = (on) => {
+      tzInput.disabled = !on;
+      startInput.disabled = !on;
+      endInput.disabled = !on;
+      for (const b of dayBoxes) b.disabled = !on;
+    };
+    syncWinDisabled(draft.send_window.enabled);
+    canvas.appendChild(row("WINDOW", el("div", { class: "form-grid measure" },
+      el("p", { class: "prose-note" }, "Defer campaign and sequence sends outside these hours. Transactional emails ignore the window."),
+      switchControl({
+        id: "ps-win-enabled",
+        checked: draft.send_window.enabled,
+        label: "Restrict to send window",
+        onChange: (on) => {
+          draft.send_window.enabled = on;
+          syncWinDisabled(on);
+          dirty();
+        },
+      }),
+      el("div", { class: "conf-grid" },
+        fieldWrap("ps-win-tz", "Time zone", tzInput, "Named IANA zone, e.g. Europe/Berlin or UTC."),
+        fieldWrap("ps-win-start", "Start hour (0–23)", startInput),
+        fieldWrap("ps-win-end", "End hour (1–24)", endInput),
+      ),
+      el("fieldset", { class: "fieldset" },
+        el("legend", { class: "field-label" }, "Days"),
+        el("div", { class: "check-group" }, dayChecks),
+      ),
+      tzList,
+    ), { node: "live" }));
+
     canvas.appendChild(row("DEFAULT", el("div", { class: "form-grid measure" },
       el("p", { class: "prose-note" }, "Used by every category that does not set its own."),
       el("div", { class: "conf-grid" },
@@ -813,7 +885,7 @@ export const projectSettingsScreen = {
         fieldWrap("ps-def-conn", "Connection", bind(draft.defaults, "connection_id", el("select", { id: "ps-def-conn" }, el("option", { value: "", selected: !draft.defaults.connection_id }, "Instance default"), (lists.connections || []).map((c) => el("option", { value: c.id, selected: draft.defaults.connection_id === c.id }, connectionWords(c)))), nullIfEmpty)),
       ),
       err,
-      el("div", { class: "composer-bar" }, el("button", { type: "button", class: "btn btn-primary", onClick: save }, "Save project"), el("span", { class: "prose-note" }, "Saves name, brand, signup and defaults together.")),
+      el("div", { class: "composer-bar" }, el("button", { type: "button", class: "btn btn-primary", onClick: save }, "Save project"), el("span", { class: "prose-note" }, "Saves name, brand, signup, window and defaults together.")),
     ), { node: "live" }));
 
     // Hosts

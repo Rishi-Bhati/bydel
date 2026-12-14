@@ -26,6 +26,8 @@ import {
 } from "./delivery";
 import { sweepAttackMode } from "./attack-mode";
 import { sendDailySecurityDigest, type DailyDigestResult } from "./security-monitoring";
+import { parseProjectConfig, type ProjectConfig } from "./config";
+import { isInsideSendWindow, nextWindowOpenIso } from "./send-window";
 import { runSequencesCron, type SequencesCronResult } from "./sequences";
 
 /**
@@ -106,20 +108,54 @@ export async function runCron(
   const { recovered } = await recoverStaleSending(env, { staleMs: opts.staleMs, nowMs: opts.nowMs });
 
   // 2. Pending subscriber clean-up after 7 days without confirmation (17.2)
-  const nowIso = new Date(opts.nowMs ?? Date.now()).toISOString();
+  const effectiveNowMs = opts.nowMs ?? Date.now();
+  const nowIso = new Date(effectiveNowMs).toISOString();
   let deletedPending = 0;
   const projectsWithExpired = await listProjectsWithExpiredPending(env, nowIso);
   for (const projectId of projectsWithExpired) {
     deletedPending += await scope(env, projectId).cleanupExpiredPending(nowIso);
   }
 
-  // 3. Campaign batches: normal before bulk, round-robin over projects
-  const pending = await listPendingCampaignsPrioritized(env, opts.maxCampaigns ?? 50);
-  const scheduled = orderCampaignsRoundRobin(pending);
+  // 3. Campaign batches: normal before bulk, round-robin over projects (respecting scheduled_at & send windows)
+  const maxCampaigns = Math.min(Math.max(opts.maxCampaigns ?? 50, 1), 200);
+  const fetchLimit = Math.min(Math.max(maxCampaigns * 4, maxCampaigns), 200);
+  const pending = await listPendingCampaignsPrioritized(env, fetchLimit, nowIso);
+
+  const projectConfigCache = new Map<string, ProjectConfig | null>();
+  const outcomes: CampaignBatchOutcome[] = [];
+  const openCampaigns: PendingCampaignItem[] = [];
+
+  for (const item of pending) {
+    let cfg = projectConfigCache.get(item.project_id);
+    if (cfg === undefined) {
+      cfg = item.project_config ? parseProjectConfig(item.project_config) : null;
+      projectConfigCache.set(item.project_id, cfg);
+    }
+    const sendWindow = cfg?.send_window;
+    if (sendWindow?.enabled && !isInsideSendWindow(effectiveNowMs, sendWindow)) {
+      outcomes.push({
+        campaignId: item.id,
+        projectId: item.project_id,
+        connectionId: cfg?.defaults.connection_id ?? "",
+        attempted: 0,
+        sent: 0,
+        failed: 0,
+        skipped: 0,
+        remaining: Math.max(0, (item.total ?? 0) - (item.sent_count ?? 0) - (item.failed_count ?? 0)),
+        status: item.status ?? "queued",
+        cappedByDailyLimit: false,
+        deferredByWindow: true,
+        nextWindowAt: nextWindowOpenIso(effectiveNowMs, sendWindow),
+      });
+      continue;
+    }
+    openCampaigns.push(item);
+  }
+
+  const scheduled = orderCampaignsRoundRobin(openCampaigns).slice(0, maxCampaigns);
 
   const usedPerConnection = new Map<string, number>();
   const connMaxPerMinute = new Map<string, number>();
-  const outcomes: CampaignBatchOutcome[] = [];
 
   for (const item of scheduled) {
     try {

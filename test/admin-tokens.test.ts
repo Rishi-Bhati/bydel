@@ -399,4 +399,100 @@ describe("22.1 Scoped Admin API tokens", () => {
     const campB = (await checkB.json()) as { campaign: { subject: string } };
     expect(campB.campaign.subject).toBe("Beta Project Issue 1");
   });
+
+  it("enforces admin scope for scheduling and rescheduling queued campaigns, while allowing draft send_window config edits", async () => {
+    const readTok = (await createToken(cookie, { label: "Read", scope: "read" })).token;
+    const draftTok = (await createToken(cookie, { label: "Draft", scope: "draft" })).token;
+    const adminTok = (await createToken(cookie, { label: "Admin", scope: "admin" })).token;
+    const projATok = (await createToken(cookie, { label: "ProjA Admin", scope: "admin", project_id: fx.projectA })).token;
+
+    const future1 = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const future2 = new Date(Date.now() + 4 * 3_600_000).toISOString();
+
+    // draft token can update project send_window; read token cannot
+    const winRead = await bearerFetch(readTok, `/api/admin/projects/${fx.projectA}`, {
+      method: "PATCH",
+      body: { config: { send_window: { enabled: true, days: [1, 2, 3, 4, 5], start_hour: 9, end_hour: 17, timezone: "Europe/Berlin" } } },
+    });
+    expect(winRead.status).toBe(403);
+    const winDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}`, {
+      method: "PATCH",
+      body: { config: { send_window: { enabled: true, days: [1, 2, 3, 4, 5], start_hour: 9, end_hour: 17, timezone: "Europe/Berlin" } } },
+    });
+    expect(winDraft.status).toBe(200);
+
+    // draft token can create/edit a draft with scheduled_at (not queued yet)
+    const createDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/campaigns`, {
+      method: "POST",
+      body: { subject: "Scheduled Draft", body_md: "Hello", category_id: fx.sharedCategoryId, scheduled_at: future1 },
+    });
+    expect(createDraft.status).toBe(201);
+    const { id: campId } = (await createDraft.json()) as { id: string };
+
+    // draft token CANNOT queue (schedule a real send) -> 403 insufficient_scope
+    const queueByDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/campaigns/${campId}/queue`, {
+      method: "POST",
+      body: { scheduled_at: future1 },
+    });
+    expect(queueByDraft.status).toBe(403);
+    expect(((await queueByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // admin token queues the scheduled campaign -> 200
+    const queueByAdmin = await bearerFetch(adminTok, `/api/admin/projects/${fx.projectA}/campaigns/${campId}/queue`, {
+      method: "POST",
+      body: { scheduled_at: future1 },
+    });
+    expect(queueByAdmin.status).toBe(200);
+
+    // draft token CANNOT reschedule or clear scheduled_at on a queued campaign -> 403 insufficient_scope
+    for (const body of [{ scheduled_at: future2 }, { scheduled_at: null }]) {
+      const reschedByDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/campaigns/${campId}`, {
+        method: "PATCH",
+        body,
+      });
+      expect(reschedByDraft.status).toBe(403);
+      expect(((await reschedByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+    }
+
+    // Legacy default-project queued campaign reschedule is also blocked for draft tokens
+    const defDraft = await bearerFetch(draftTok, "/api/admin/campaigns", {
+      method: "POST",
+      body: { subject: "Legacy Scheduled", body_md: "Hi", scheduled_at: future1 },
+    });
+    expect(defDraft.status).toBe(201);
+    const { id: defCampId } = (await defDraft.json()) as { id: string };
+    expect((await bearerFetch(adminTok, `/api/admin/campaigns/${defCampId}/queue`, { method: "POST", body: { scheduled_at: future1 } })).status).toBe(200);
+    const legacyDraftResched = await bearerFetch(draftTok, `/api/admin/campaigns/${defCampId}`, {
+      method: "PATCH",
+      body: { scheduled_at: null },
+    });
+    expect(legacyDraftResched.status).toBe(403);
+    expect(((await legacyDraftResched.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // projectA-restricted admin token CANNOT reschedule/cancel projectB's queued campaign -> 403 project_forbidden
+    expect((await bearerFetch(adminTok, `/api/admin/projects/${fx.projectB}/campaigns/${fx.sharedCampaignId}/queue`, { method: "POST", body: { scheduled_at: future1 } })).status).toBe(200);
+    expect((await bearerFetch(projATok, `/api/admin/projects/${fx.projectB}/campaigns/${fx.sharedCampaignId}`, { method: "PATCH", body: { scheduled_at: future2 } })).status).toBe(403);
+    expect((await bearerFetch(projATok, `/api/admin/projects/${fx.projectB}/campaigns/${fx.sharedCampaignId}/cancel`, { method: "POST", body: {} })).status).toBe(403);
+
+    // admin token CAN reschedule, clear, and cancel projectA's queued campaign
+    const reschedByAdmin = await bearerFetch(adminTok, `/api/admin/projects/${fx.projectA}/campaigns/${campId}`, {
+      method: "PATCH",
+      body: { scheduled_at: future2 },
+    });
+    expect(reschedByAdmin.status).toBe(200);
+    expect(((await reschedByAdmin.json()) as { campaign: { scheduled_at: string } }).campaign.scheduled_at).toBe(future2);
+
+    const clearByAdmin = await bearerFetch(adminTok, `/api/admin/projects/${fx.projectA}/campaigns/${campId}`, {
+      method: "PATCH",
+      body: { scheduled_at: null },
+    });
+    expect(clearByAdmin.status).toBe(200);
+    expect(((await clearByAdmin.json()) as { campaign: { scheduled_at: string | null } }).campaign.scheduled_at).toBeNull();
+
+    const cancelByAdmin = await bearerFetch(adminTok, `/api/admin/projects/${fx.projectA}/campaigns/${campId}/cancel`, {
+      method: "POST",
+      body: {},
+    });
+    expect(cancelByAdmin.status).toBe(200);
+  });
 });
