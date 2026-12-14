@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import {
   cleanupAllTurnstileUsedTokens,
+  cleanupPublicRequestHourly,
   listDueAutoUnsubscribeReconfirmCampaigns,
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
@@ -135,6 +136,8 @@ export async function runCron(
   const attackSweep = await sweepAttackMode(env);
   const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
   await cleanupAllTurnstileUsedTokens(env, nowSec - TOKEN_REUSE_TTL_SEC);
+  // S5 monitoring rollup keeps 90 days of hourly counts.
+  await cleanupPublicRequestHourly(env, new Date(nowSec * 1000 - 90 * 86_400_000).toISOString().slice(0, 13));
 
   // 6. Auto-finalize due re-confirm campaigns (11.5, S6)
   let reconfirmFinalized = 0;

@@ -67,6 +67,7 @@ describe("S2: Turnstile siteverify, hostname match, honeypot, timing, and challe
       env.DB.prepare("DELETE FROM project_turnstile"),
       env.DB.prepare("DELETE FROM turnstile_used_tokens"),
       env.DB.prepare("DELETE FROM public_request_log"),
+      env.DB.prepare("DELETE FROM public_request_hourly"),
     ]);
   });
 

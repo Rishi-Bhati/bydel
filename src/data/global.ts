@@ -585,6 +585,11 @@ export async function cleanupAllSignupRateWindows(env: Env, olderThanWindowStart
     .run();
 }
 
+/** Deletes S5 hourly public request counts older than `beforeHour` ('YYYY-MM-DDTHH'). */
+export async function cleanupPublicRequestHourly(env: Env, beforeHour: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM public_request_hourly WHERE hour < ?").bind(beforeHour).run();
+}
+
 export async function listDisposableDomains(
   env: Env,
   opts: { query?: string; limit?: number; offset?: number } = {},

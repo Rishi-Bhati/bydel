@@ -1190,6 +1190,30 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeB.listPublicRequests()).map((r) => r.endpoint)).toEqual(["events"]);
   },
 
+  async listPublicRequestHourly({ scopeA, scopeB }) {
+    await scopeA.recordPublicRequest({ endpoint: "subscribe", result: "check_email", at: T1 });
+    await scopeA.recordPublicRequest({ endpoint: "subscribe", result: "check_email", at: T1 });
+    await scopeB.recordPublicRequest({ endpoint: "subscribe", result: "honeypot", at: T1 });
+    expect(await scopeA.listPublicRequestHourly("2026-12-14T00")).toEqual([
+      { hour: "2026-12-14T01", endpoint: "subscribe", result: "check_email", count: 2 },
+    ]);
+    expect(await scopeB.listPublicRequestHourly("2026-12-14T00")).toEqual([
+      { hour: "2026-12-14T01", endpoint: "subscribe", result: "honeypot", count: 1 },
+    ]);
+  },
+
+  async listConfirmationsHourly({ scopeA, scopeB, fixture }) {
+    // Both projects hold the same subscriber id and email; confirm it only in A.
+    await env.DB.prepare(
+      "UPDATE subscribers SET confirmed_at = ?, consent_method = 'double_opt_in' WHERE project_id = ? AND id = ?",
+    )
+      .bind(T2, fixture.projectA, fixture.sharedSubscriberId)
+      .run();
+    await env.DB.prepare("UPDATE subscribers SET confirmed_at = NULL WHERE project_id = ?").bind(fixture.projectB).run();
+    expect(await scopeA.listConfirmationsHourly(T1)).toEqual([{ hour: "2026-12-14T02", n: 1 }]);
+    expect(await scopeB.listConfirmationsHourly(T1)).toEqual([]);
+  },
+
   async listHosts({ scopeA, scopeB }) {
     expect(await scopeA.listHosts()).toEqual(["alpha.example.com"]);
     expect(await scopeB.listHosts()).toEqual(["beta.example.com"]);
@@ -3670,4 +3694,39 @@ describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectI
     const instB = await (await ctx.adminFetch(`/api/admin/email/messages?project=${ctx.fixture.projectB}&limit=50`)).json() as { rows: { id: string }[] };
     expect(instB.rows.map((r) => r.id)).toEqual(["h17-msg-b1"]);
   });
+});
+
+describe("H10/S5 admin monitoring and page texts clash", () => {
+  clashCase(
+    "GET /api/admin/projects/:id/security/monitoring and /pages see only their own project",
+    async (ctx) => {
+      await ctx.fetchA("/v1/subscribe", jsonPost({ email: ctx.fixture.sharedEmail }, { "cf-connecting-ip": "198.51.100.60" }));
+      await ctx.fetchA("/v1/subscribe", jsonPost({ email: "bad" }, { "cf-connecting-ip": "198.51.100.61" }));
+      await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/pages`, jsonPut({ page: "subscribe", key: "heading", value: "A only" }));
+      const mon = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/security/monitoring`)).json()) as {
+        totals: { requests: number; blocked: number };
+      };
+      const pages = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/pages`)).json()) as {
+        pages: Record<string, Record<string, string>>;
+      };
+      return { mon, pages };
+    },
+    async (ctx) => {
+      const mon = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/security/monitoring`)).json()) as {
+        totals: { requests: number; blocked: number };
+      };
+      const pages = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/pages`)).json()) as {
+        pages: Record<string, Record<string, string>>;
+      };
+      return { mon, pages };
+    },
+    (a, b) => {
+      expect(a.mon.totals.requests).toBe(2);
+      expect(a.mon.totals.blocked).toBe(1);
+      expect(a.pages.pages.subscribe?.heading).toBe("A only");
+      expect(b.mon.totals.requests).toBe(0);
+      expect(b.pages.pages.subscribe?.heading).toBeUndefined();
+    },
+    { withAdmin: true },
+  );
 });

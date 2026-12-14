@@ -157,6 +157,13 @@ export interface PublicRequestLogRow {
   created_at: string;
 }
 
+export interface PublicRequestHourlyRow {
+  hour: string;
+  endpoint: string;
+  result: string;
+  count: number;
+}
+
 export interface ProjectAttackStateRow {
   project_id: string;
   manual_enabled: number;
