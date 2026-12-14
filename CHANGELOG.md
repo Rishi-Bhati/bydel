@@ -5,8 +5,15 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Connections that use a Worker service binding now receive it at send time.
+
 ### Added
 
+- One-command install (`install.sh`, with a dry-run mode) and a `/setup` first-run page, plus a self-hosting guide.
+- Admin hardening: optional TOTP, lockout after failed sign-ins, session timeouts, sign out everywhere, sign-in alerts and a strict Content Security Policy.
+- The client contract documents `attack_mode` in `/v1/config` and the `disposable_email` error, with conformance fixtures.
 - Email sequences: project-scoped automated series started by confirmation, channel change, topic opt-in, first platform seen or by hand, with per-step conditions, exits on unsubscribe or suppression, one sequence email per person per day by default, pause/resume/delete, outbox test runs and an admin API. Three presets to copy: welcome, beta onboarding and re-confirm.
 - Multi-project database (`0002_multi_project.sql`). An existing single-project database upgrades with no
   data loss into the `default` project.
