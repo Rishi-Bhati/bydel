@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- CLI `sequences create` now defaults `--trigger` to `confirmed`, validates trigger names, and requires at least one step (via `--subject`/`--body` or `--steps-file`).
 - CLI `projects get` now formats nested confirmation settings cleanly instead of printing `[object Object]`.
 - Public JSON and form endpoints now reject request bodies larger than 16 KB with `413 Payload Too Large`.
 - Template preview and test sends now render transactional `{{vars.*}}` placeholders (using supplied sample values or leaving missing ones blank) and return a clean 400 on unknown placeholders, and admin endpoints no longer leak stack traces on unexpected errors.

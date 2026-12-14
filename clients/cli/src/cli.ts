@@ -107,7 +107,7 @@ Resources:
   bydel senders [list | create <id> --label <l> --from-name <n> --from-address <a> | check <id> | delete <id>] [-p <project>]
   bydel categories [list | create <id> --type topic|transactional|important --label <l> | delete <id>] [-p <project>]
   bydel campaigns [list | get <id> | draft --subject <s> (--from-file <post> | --body <md> | --body-file <path>) [--category <c>] [--source-url <url>] [--idempotency-key <k>] | preview <id> | test <id> --to <email> | queue <id> | cancel <id>] [-p <project>]
-  bydel sequences [list | get <id> | create --name <n> --trigger signup | activate <id> | pause <id> | resume <id> | test-run <id> --to <email>] [-p <project>]
+  bydel sequences [list | get <id> | create --name <n> [--trigger confirmed|channel_changed|topic_on|platform_seen|manual] (--steps-file <file.json> | --subject <s> (--body <md> | --body-file <path>) [--category <c>] [--delay <min>]) | activate <id> | pause <id> | resume <id> | test-run <id> --to <email>] [-p <project>]
   bydel email overview|problems|logs [-p <project>] [--period 24h|7d|30d|90d] [--state <s>] [--limit <n>]
   bydel config export [-p <project>] [--out <file>]
   bydel config import <file> [--apply]
@@ -636,17 +636,61 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return 0;
       }
       if (action === "create") {
+        const VALID_TRIGGERS = ["confirmed", "channel_changed", "topic_on", "platform_seen", "manual"];
         const name = strFlag(flags, "name");
-        const trigger = strFlag(flags, "trigger") ?? "signup";
-        if (!name) throw new Error("Usage: bydel sequences create --name <n> [--trigger signup|manual] -p <project>");
+        const trigger = strFlag(flags, "trigger") ?? "confirmed";
+        if (!name) {
+          throw new Error(
+            "Usage: bydel sequences create --name <n> [--trigger confirmed|channel_changed|topic_on|platform_seen|manual] (--steps-file <file.json> | --subject <s> (--body <md> | --body-file <path>) [--category <c>] [--delay <min>]) -p <project>",
+          );
+        }
+        if (!VALID_TRIGGERS.includes(trigger)) {
+          throw new Error(`Invalid --trigger "${trigger}". Valid triggers: ${VALID_TRIGGERS.join(", ")}.`);
+        }
+
+        let steps: JsonObject[] = [];
+        const stepsFile = strFlag(flags, "steps-file");
+        if (stepsFile) {
+          const parsedSteps = JSON.parse(readFileSync(stepsFile, "utf8")) as unknown;
+          if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
+            throw new Error("Steps file must contain a non-empty JSON array of sequence steps.");
+          }
+          steps = parsedSteps as JsonObject[];
+        } else {
+          const subject = strFlag(flags, "subject");
+          const bodyFile = strFlag(flags, "body-file");
+          const bodyMd = bodyFile ? readFileSync(bodyFile, "utf8") : strFlag(flags, "body");
+          if (subject && bodyMd) {
+            const delayRaw = strFlag(flags, "delay");
+            const delayMinutes = delayRaw !== undefined ? Number.parseInt(delayRaw, 10) : 0;
+            if (!Number.isFinite(delayMinutes) || delayMinutes < 0) {
+              throw new Error("--delay must be a non-negative integer (minutes).");
+            }
+            steps = [
+              {
+                delay_minutes: delayMinutes,
+                category_id: strFlag(flags, "category") ?? "updates",
+                subject,
+                body_md: bodyMd,
+              },
+            ];
+          }
+        }
+
+        if (steps.length === 0) {
+          throw new Error(
+            "At least one step is required. Pass --subject <s> --body <md> (or --body-file <path>) [--category <c>] [--delay <min>], or --steps-file <steps.json>.",
+          );
+        }
+
         const res = await client.createSequence(projectId, {
           name,
           trigger,
           status: strFlag(flags, "status") ?? "draft",
-          steps: [],
+          steps,
         });
         const s = (res.sequence ?? {}) as JsonObject;
-        print(res, () => `Created sequence ${String(s.id ?? "")}: ${name}`);
+        print(res, () => `Created sequence ${String(s.id ?? "")}: ${name} (${steps.length} step${steps.length === 1 ? "" : "s"})`);
         return 0;
       }
       if (action === "activate") {
