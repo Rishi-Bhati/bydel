@@ -384,7 +384,14 @@ export function scope(env: Env, projectId: string) {
       version: string | null,
       buildChannel: string | null,
       seenAt: string,
-    ): Promise<void> {
+    ): Promise<{ inserted: boolean }> {
+      const existing = await one<{ hit: number }>(
+        `SELECT 1 AS hit FROM subscriber_platforms
+         WHERE project_id = ? AND subscriber_id = ? AND platform = ?`,
+        projectId,
+        subscriberId,
+        platform,
+      );
       await run(
         `INSERT INTO subscriber_platforms
            (project_id, subscriber_id, platform, last_version, last_build_channel, last_seen_at)
@@ -400,6 +407,16 @@ export function scope(env: Env, projectId: string) {
         buildChannel,
         seenAt,
       );
+      return { inserted: !existing };
+    },
+
+    async listSubscriberPlatforms(subscriberId: string): Promise<string[]> {
+      const rows = await all<{ platform: string }>(
+        "SELECT platform FROM subscriber_platforms WHERE project_id = ? AND subscriber_id = ? ORDER BY platform",
+        projectId,
+        subscriberId,
+      );
+      return rows.map((r) => r.platform);
     },
 
     async linkInstall(

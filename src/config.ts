@@ -76,6 +76,11 @@ export interface SecurityConfig {
   disposable_block: string[];
 }
 
+export interface SequencesConfig {
+  /** Max sequence emails per person per UTC day in this project (default 1; 0 disables cap). */
+  daily_cap_per_subscriber: number;
+}
+
 export interface ProjectConfig {
   brand: BrandConfig;
   defaults: ProjectDefaults;
@@ -91,6 +96,7 @@ export interface ProjectConfig {
   rate_limits?: RateLimitConfig;
   attack_mode?: AttackModeConfig;
   security?: SecurityConfig;
+  sequences?: SequencesConfig;
 }
 
 export interface ConfigValidationError {
@@ -731,6 +737,32 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     }
   }
 
+  let sequences: SequencesConfig | undefined;
+  if (input.sequences !== undefined && input.sequences !== null) {
+    if (typeof input.sequences !== "object" || Array.isArray(input.sequences)) {
+      errors.push({ path: "sequences", message: "must be an object" });
+    } else {
+      const rawSeq = input.sequences as Record<string, unknown>;
+      let dailyCap = 1;
+      if (rawSeq.daily_cap_per_subscriber !== undefined) {
+        if (
+          typeof rawSeq.daily_cap_per_subscriber !== "number" ||
+          !Number.isInteger(rawSeq.daily_cap_per_subscriber) ||
+          rawSeq.daily_cap_per_subscriber < 0 ||
+          rawSeq.daily_cap_per_subscriber > 100
+        ) {
+          errors.push({
+            path: "sequences.daily_cap_per_subscriber",
+            message: "must be an integer between 0 and 100",
+          });
+        } else {
+          dailyCap = rawSeq.daily_cap_per_subscriber;
+        }
+      }
+      sequences = { daily_cap_per_subscriber: dailyCap };
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -749,6 +781,7 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       ...(rateLimits ? { rate_limits: rateLimits } : {}),
       ...(attackMode ? { attack_mode: attackMode } : {}),
       ...(security ? { security } : {}),
+      ...(sequences ? { sequences } : {}),
     },
   };
 }

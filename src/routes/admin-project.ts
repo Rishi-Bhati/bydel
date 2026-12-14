@@ -6,6 +6,8 @@
  */
 import type { Env } from "../env";
 import { handleEmailAdmin } from "./admin-email";
+import { handleSequencesAdmin } from "./admin-sequences";
+import { onSubscriberChannelChanged, onSubscriberUnsubscribed } from "../sequences";
 import { now, siteOrigin, uuid } from "../env";
 import {
   DEFAULT_PROJECT_ID,
@@ -179,6 +181,13 @@ export async function handleProjectAdmin(
     return fail("not_found", 404);
   }
 
+  // --- sequences (Q1/Q3) -------------------------------------------------
+  if (subPath === "/sequences" || subPath.startsWith("/sequences/")) {
+    const handled = await handleSequencesAdmin(request, env, url, project, subPath);
+    if (handled) return handled;
+    return fail("not_found", 404);
+  }
+
   // --- project detail / update / archive ---------------------------------
   if (subPath === "" || subPath === "/") {
     if (method === "GET") return getProjectDetail(env, project, db);
@@ -223,7 +232,7 @@ export async function handleProjectAdmin(
   const subMatch = /^\/subscribers\/([^/]+)$/.exec(subPath);
   if (subMatch) {
     const id = decodeURIComponent(subMatch[1]!);
-    if (method === "PATCH") return patchProjectSubscriber(request, db, id);
+    if (method === "PATCH") return patchProjectSubscriber(request, env, db, id);
     if (method === "DELETE") {
       await db.deleteSubscriber(id);
       return ok({ id, deleted: true });
@@ -834,14 +843,15 @@ async function projectSubscriberCsv(project: ProjectRow, db: ProjectScope, url: 
   });
 }
 
-async function patchProjectSubscriber(request: Request, db: ProjectScope, id: string): Promise<Response> {
+async function patchProjectSubscriber(request: Request, env: Env, db: ProjectScope, id: string): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const sub = await db.subscriberById(id);
   if (!sub) return fail("not_found", 404);
 
+  const at = now();
   const patch: { name?: string | null; channel?: "stable" | "beta"; status?: SubscriberStatus; at: string } = {
-    at: now(),
+    at,
   };
   if (body.name !== undefined) patch.name = normalizeName(body.name);
   if (body.channel !== undefined) {
@@ -856,6 +866,13 @@ async function patchProjectSubscriber(request: Request, db: ProjectScope, id: st
   }
   const updated = await db.updateSubscriberFields(id, patch);
   if (!updated) return fail("nothing_to_update");
+
+  if (patch.status === "unsubscribed" && sub.status !== "unsubscribed") {
+    await onSubscriberUnsubscribed(env, db.projectId, id, at);
+  }
+  if (patch.channel && patch.channel !== sub.channel) {
+    await onSubscriberChannelChanged(env, db.projectId, id, sub.channel, patch.channel, at);
+  }
   return ok({ id });
 }
 

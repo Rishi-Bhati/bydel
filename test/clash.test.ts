@@ -1134,6 +1134,12 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeB.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([]);
   },
 
+  async listSubscriberPlatforms({ fixture, scopeA, scopeB }) {
+    await scopeA.touchSeenPlatform(fixture.sharedSubscriberId, "android", "1.0.0", "stable", T1);
+    expect(await scopeA.listSubscriberPlatforms(fixture.sharedSubscriberId)).toContain("android");
+    expect(await scopeB.listSubscriberPlatforms(fixture.sharedSubscriberId)).not.toContain("android");
+  },
+
   async setSubscriberOptedOutTopics({ fixture, scopeA, scopeB }) {
     await scopeA.setSubscriberOptedOutTopics(fixture.sharedSubscriberId, [fixture.sharedCategoryId], T1);
     expect(await scopeA.listSubscriberOptedOutTopics(fixture.sharedSubscriberId)).toEqual([fixture.sharedCategoryId]);

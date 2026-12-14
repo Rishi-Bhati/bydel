@@ -329,6 +329,66 @@ export interface DeliveryEventRow {
 
 export type MessageLatencyKind = "created_to_handed" | "handed_to_delivered" | "immediate_to_handed";
 
+export type SequenceTrigger = "confirmed" | "channel_changed" | "topic_on" | "platform_seen" | "manual";
+export type SequenceStatus = "draft" | "active" | "paused" | "archived";
+export type SequenceEnrollmentStatus = "active" | "paused" | "finished" | "exited";
+export type SequenceEndReason =
+  | "finished"
+  | "unsubscribed"
+  | "suppressed"
+  | "channel_changed"
+  | "sequence_deleted"
+  | "manual";
+
+export interface SequenceRow {
+  project_id: string;
+  id: string;
+  name: string;
+  trigger: SequenceTrigger;
+  trigger_filter: string | null;
+  exit_channels: string | null;
+  allow_reentry: number;
+  status: SequenceStatus;
+  paused_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SequenceStepRow {
+  project_id: string;
+  sequence_id: string;
+  position: number;
+  delay_minutes: number;
+  category_id: string;
+  subject: string;
+  preheader: string;
+  body_md: string;
+  conditions: string | null;
+}
+
+export interface SequenceEnrollmentRow {
+  project_id: string;
+  sequence_id: string;
+  subscriber_id: string;
+  run_number: number;
+  current_step: number;
+  last_sent_step: number | null;
+  next_due_at: string | null;
+  status: SequenceEnrollmentStatus;
+  started_at: string;
+  ended_at: string | null;
+  end_reason: SequenceEndReason | null;
+}
+
+export interface SequenceStepStatsRow {
+  project_id: string;
+  sequence_id: string;
+  position: number;
+  sent_count: number;
+  skipped_count: number;
+  unsubscribed_count: number;
+}
+
 /** Derive the build channel from a version string when the client did not send one. */
 export function buildChannelFromVersion(version: string, fallback: BuildChannel = "unknown"): BuildChannel {
   if (!version) return fallback;
