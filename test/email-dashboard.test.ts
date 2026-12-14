@@ -96,12 +96,12 @@ describe("H17 email dashboard API", () => {
     await insertMessage({ projectId: a, status: "unknown" });
     await insertMessage({ projectId: a, status: "delivered", createdHoursAgo: 24 * 10 });
     await insertMessage({ projectId: a, status: "delivered", createdHoursAgo: 24 * 11 });
-    // Latency samples for outbox-default.
+    // Latency samples for outbox-default (scoped to project a).
     for (let i = 0; i < 10; i++) {
       await env.DB.prepare(
-        "INSERT INTO message_latency (bucket_hour, connection_id, kind, ms) VALUES (?, 'outbox-default', 'handed_to_delivered', ?)",
+        "INSERT INTO message_latency (bucket_hour, project_id, connection_id, kind, ms) VALUES (?, ?, 'outbox-default', 'handed_to_delivered', ?)",
       )
-        .bind(`${iso(1).slice(0, 13)}:00:00Z`, 100 + i * 10)
+        .bind(`${iso(1).slice(0, 13)}:00:00Z`, a, 100 + i * 10)
         .run();
     }
 

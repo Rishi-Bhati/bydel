@@ -418,15 +418,13 @@ describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-se
     expect(newRow?.consent_at).toBeTruthy();
     expect(newRow?.consent_text_version).toMatch(/^v1:[0-9a-f]{12}$/);
 
-    // 2. OFF + Pending -> becomes subscribed at once, next: done
+    // 2. OFF + Pending -> stays pending, confirmation email re-sent (throttled), next: check_email
+    // (Preserves rule 11.4.7 and 11.5: turning confirmation off never auto-promotes pending rows)
     const rPend = await subscribeJson(baseUrl, { email: "off-pending@example.com", source: "api" }, "198.51.100.41");
-    expect(await rPend.json()).toEqual({ ok: true, next: "done" });
+    expect(await rPend.json()).toEqual({ ok: true, next: "check_email" });
     const pendRow = await db.subscriberByEmail("off-pending@example.com");
-    expect(pendRow?.status).toBe("subscribed");
-    expect(pendRow?.consent_method).toBe("single_opt_in");
-    expect(pendRow?.consent_source).toBe("api");
-    expect(pendRow?.consent_at).toBeTruthy();
-    expect(pendRow?.consent_text_version).toMatch(/^v1:[0-9a-f]{12}$/);
+    expect(pendRow?.status).toBe("pending");
+    expect(pendRow?.consent_method).toBe("double_opt_in");
 
     // 3. OFF + Subscribed -> nothing changes, no email, next: done
     const rSub = await subscribeJson(baseUrl, { email: "off-subscribed@example.com", source: "app" }, "198.51.100.42");

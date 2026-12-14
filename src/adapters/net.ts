@@ -3,11 +3,66 @@
 /** Hostnames that must never be reached from operator-entered settings. */
 const BLOCKED_HOSTNAMES = new Set(["localhost", "metadata.google.internal", "metadata", "instance-data"]);
 
-function ipv4Parts(host: string): number[] | null {
+function ipv4Parts(host: string): [number, number, number, number] | null {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!m) return null;
   const parts = m.slice(1).map(Number);
-  return parts.every((p) => p >= 0 && p <= 255) ? parts : null;
+  return parts.every((p) => p >= 0 && p <= 255) ? (parts as [number, number, number, number]) : null;
+}
+
+function isPrivateIpv4(a: number, b: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
+}
+
+/** Parse an IPv6 literal (with optional `::` compression and embedded IPv4) into 8 16-bit hextets. */
+function parseIpv6Hextets(raw: string): number[] | null {
+  const host = raw.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host.includes(":")) return null;
+  // Strip optional zone id (e.g. %eth0)
+  const clean = host.split("%")[0] ?? "";
+  const doubleColonParts = clean.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (allowIpv4Tail && i === tokens.length - 1 && tok.includes(".")) {
+        const v4 = ipv4Parts(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(Number.parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const parts = parseSide(doubleColonParts[0]!, true);
+    return parts && parts.length === 8 ? parts : null;
+  }
+
+  const left = parseSide(doubleColonParts[0]!, false);
+  const right = parseSide(doubleColonParts[1]!, true);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
 }
 
 /** True for loopback, private, link-local, CGNAT, unspecified and metadata addresses. */
@@ -18,26 +73,46 @@ export function isPrivateAddress(hostname: string): boolean {
   }
   const v4 = ipv4Parts(host);
   if (v4) {
-    const [a, b] = v4 as [number, number, number, number];
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
+    return isPrivateIpv4(v4[0], v4[1]);
   }
-  if (host.includes(":")) {
-    if (host === "::" || host === "::1") return true;
-    if (host.startsWith("fc") || host.startsWith("fd")) return true; // fc00::/7
-    if (/^fe[89ab]/.test(host)) return true; // fe80::/10
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
-    if (mapped) return isPrivateAddress(mapped[1]!);
+  if (host.includes(":") && !host.includes("://") && !host.includes("/")) {
+    const h = parseIpv6Hextets(host);
+    if (!h) {
+      // Unparseable colon literal: fail closed for safety.
+      return true;
+    }
+    const allZeroPrefix5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+    // ::/128 (unspecified) and ::1/128 (loopback)
+    if (allZeroPrefix5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+    // ::ffff:0:0/96 (IPv4-mapped IPv6) and ::/96 (IPv4-compatible IPv6)
+    if (allZeroPrefix5 && (h[5] === 0xffff || h[5] === 0)) {
+      const a = (h[6]! >> 8) & 0xff;
+      const b = h[6]! & 0xff;
+      return isPrivateIpv4(a, b);
+    }
+    // 64:ff9b::/96 (NAT64 well-known prefix)
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      const a = (h[6]! >> 8) & 0xff;
+      const b = h[6]! & 0xff;
+      return isPrivateIpv4(a, b);
+    }
+    // 100::/64 (discard-only)
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+    // fc00::/7 (unique local)
+    if ((h[0]! & 0xfe00) === 0xfc00) return true;
+    // fe80::/10 (link-local)
+    if ((h[0]! & 0xffc0) === 0xfe80) return true;
+    // ff00::/8 (multicast)
+    if ((h[0]! & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  // Canonicalize non-standard IPv4 forms (decimal 2130706433, octal 0177.0.0.1, hex 0x7f000001, short 127.1)
+  try {
+    const canonical = new URL(`http://${host}/`).hostname.toLowerCase();
+    const canonV4 = ipv4Parts(canonical);
+    if (canonV4) return isPrivateIpv4(canonV4[0], canonV4[1]);
+  } catch {
+    // Non-URL hostname handled by caller
   }
   return false;
 }

@@ -203,9 +203,12 @@ export async function handleSetupApi(
       [ADMIN_SETTING_KEYS.setupTokenHash, await hashSetupToken(token)],
       [ADMIN_SETTING_KEYS.setupTokenExpiresAt, String(expiresAt)],
     ]);
-    const origin = inst?.public_url && inst.public_url !== "https://example.com"
-      ? inst.public_url.replace(/\/+$/, "")
-      : url.origin;
+    const origin =
+      inst?.public_url && inst.public_url !== "https://example.com"
+        ? inst.public_url.replace(/\/+$/, "")
+        : env.SITE_ORIGIN
+          ? env.SITE_ORIGIN.replace(/\/+$/, "")
+          : url.origin;
     return json({
       ok: true,
       token,

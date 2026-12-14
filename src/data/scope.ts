@@ -729,10 +729,13 @@ export function scope(env: Env, projectId: string) {
         ...args,
       );
       const rows = await all<SuppressionRow>(
-        `SELECT s.email, s.reason, s.project_id, s.created_at
+        `SELECT s.email, s.reason,
+                CASE WHEN s.project_id = ? THEN s.project_id ELSE NULL END AS project_id,
+                s.created_at
          FROM suppressions s ${clause}
          ORDER BY s.created_at DESC
          LIMIT ? OFFSET ?`,
+        projectId,
         ...args,
         limit,
         offset,
@@ -2129,7 +2132,7 @@ export function scope(env: Env, projectId: string) {
       campaignId: string,
       subscriberId: string,
       at: string,
-    ): Promise<"confirmed" | "already" | "not_found"> {
+    ): Promise<"confirmed" | "already" | "not_found" | "blocked"> {
       const rec = await one<ReconfirmRecipientRow>(
         "SELECT * FROM reconfirm_recipients WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?",
         projectId,
@@ -2138,6 +2141,14 @@ export function scope(env: Env, projectId: string) {
       );
       if (!rec) return "not_found";
       if (rec.status === "confirmed") return "already";
+
+      const sub = await one<{ status: string }>(
+        "SELECT status FROM subscribers WHERE project_id = ? AND id = ?",
+        projectId,
+        subscriberId,
+      );
+      if (!sub) return "not_found";
+      if (sub.status === "bounced" || sub.status === "complained") return "blocked";
 
       await db.batch([
         db
@@ -2152,7 +2163,7 @@ export function scope(env: Env, projectId: string) {
             `UPDATE subscribers
              SET status = 'subscribed', consent_method = 'double_opt_in',
                  consent_at = ?, confirmed_at = ?, unsubscribed_at = NULL, updated_at = ?
-             WHERE project_id = ? AND id = ?`,
+             WHERE project_id = ? AND id = ? AND status NOT IN ('bounced', 'complained')`,
           )
           .bind(at, at, at, projectId, subscriberId),
         db

@@ -36,6 +36,16 @@ export function fail(code: string, status = 400, extra: Json = {}): Response {
   return json({ ok: false, error: code, ...extra }, status);
 }
 
+/**
+ * Format a CSV cell safely: neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`)
+ * with a leading single quote and quotes cells containing commas, quotes, CR, or LF.
+ */
+export function csvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? "" : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
 export function html(body: string, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(body, {
     status,

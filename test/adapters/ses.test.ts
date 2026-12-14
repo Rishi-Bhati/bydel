@@ -659,7 +659,7 @@ describe("SNS webhooks", () => {
       MessageId: "11111111-2222-3333-4444-555555555555",
       TopicArn: TOPIC,
       Message: "{}",
-      Timestamp: "2026-12-14T10:00:05.000Z",
+      Timestamp: new Date().toISOString(),
       ...(over as Record<string, string>),
     };
     let toSign: string;
@@ -679,7 +679,8 @@ describe("SNS webhooks", () => {
   }
 
   const hook = (body: string) => new Request("https://bydel.example.com/api/webhooks/c1", { method: "POST", body });
-  const connWith = (f: typeof fetch, settings: Record<string, string> = {}) => conn(f, settings);
+  const connWith = (f: typeof fetch, settings: Record<string, string> = {}) =>
+    conn(f, { sns_topic_arn: TOPIC, ...settings });
 
   async function events(sesEvent: unknown, settings: Record<string, string> = {}) {
     const { fetch } = certServer();
@@ -703,7 +704,7 @@ describe("SNS webhooks", () => {
     });
 
     it("builds the string to sign in the documented order, with Subject only when present", async () => {
-      const m = JSON.parse(await sns({ Subject: "Hi" }));
+      const m = JSON.parse(await sns({ Subject: "Hi", Timestamp: "2026-12-14T10:00:05.000Z" }));
       expect(snsStringToSign(m)).toBe(
         `Message\n{}\nMessageId\n11111111-2222-3333-4444-555555555555\nSubject\nHi\nTimestamp\n2026-12-14T10:00:05.000Z\nTopicArn\n${TOPIC}\nType\nNotification\n`,
       );
@@ -719,10 +720,23 @@ describe("SNS webhooks", () => {
       expect(calls[0]!.url).toBe(CERT_URL);
     });
 
-    it("accepts a good SignatureVersion 1 (SHA1withRSA) message, with a Subject", async () => {
+    it("rejects legacy SignatureVersion 1 (SHA1withRSA) messages (audit #17)", async () => {
       const { fetch } = certServer();
       const body = await sns({ Subject: "Amazon SES Email Event Notification", Message: JSON.stringify({ eventType: "Send", mail, send: {} }) }, { version: "1" });
-      expect(await sesAdapter.parseWebhook!(connWith(fetch), hook(body))).toHaveLength(1);
+      await expect(sesAdapter.parseWebhook!(connWith(fetch), hook(body))).rejects.toBeInstanceOf(WebhookSignatureError);
+    });
+
+    it("rejects SES webhooks when sns_topic_arn is not configured (audit #3)", async () => {
+      const { fetch } = certServer();
+      const body = await sns({ Message: JSON.stringify({ eventType: "Send", mail, send: {} }) });
+      await expect(sesAdapter.parseWebhook!(conn(fetch, {}), hook(body))).rejects.toBeInstanceOf(WebhookSignatureError);
+    });
+
+    it("rejects stale SNS messages older than 1 hour (audit #3)", async () => {
+      const { fetch } = certServer();
+      const staleTs = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+      const body = await sns({ Timestamp: staleTs, Message: JSON.stringify({ eventType: "Send", mail, send: {} }) });
+      await expect(sesAdapter.parseWebhook!(connWith(fetch), hook(body))).rejects.toBeInstanceOf(WebhookSignatureError);
     });
 
     it("rejects a SHA256 signature sent as version 1, and the reverse", async () => {
@@ -854,7 +868,7 @@ describe("SNS webhooks", () => {
       const body = JSON.parse(await confirm());
       const out = await sesAdapter.parseWebhook!(connWith(fetch), hook(JSON.stringify({ ...body, SubscribeURL: subscribeUrl })));
       expect(out).toHaveLength(1);
-      expect(out[0]).toMatchObject({ type: "deferred", at: "2026-12-14T10:00:05.000Z", event_id: "sns-subscription:11111111-2222-3333-4444-555555555555" });
+      expect(out[0]).toMatchObject({ type: "deferred", at: body.Timestamp, event_id: "sns-subscription:11111111-2222-3333-4444-555555555555" });
       expect(out[0]!.remote_id).toBeUndefined();
       expect(out[0]!.detail).toBe(`sns_subscription_confirmation ${subscribeUrl}`);
       expect(snsConfirmationUrl(out[0]!)).toBe(subscribeUrl);
@@ -1055,8 +1069,13 @@ describe("SNS webhooks", () => {
     });
 
     it("falls back to the SNS time when the event has none", async () => {
-      const out = await events({ eventType: "Send", mail: { messageId: "m", destination: ["a@example.com"] }, send: {} });
-      expect(out[0]!.at).toBe("2026-12-14T10:00:05.000Z");
+      const { fetch } = certServer();
+      const ts = new Date().toISOString();
+      const out = await sesAdapter.parseWebhook!(
+        connWith(fetch),
+        hook(await sns({ Timestamp: ts, Message: JSON.stringify({ eventType: "Send", mail: { messageId: "m", destination: ["a@example.com"] }, send: {} }) })),
+      );
+      expect(out[0]!.at).toBe(ts);
     });
 
     it("ignores events it does not know and messages that are not SES events", async () => {

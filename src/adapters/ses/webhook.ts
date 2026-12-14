@@ -251,13 +251,28 @@ export interface VerifyOptions {
   now?: number;
 }
 
+/** Maximum age of an SNS notification before it is rejected as stale (1 hour). */
+const MAX_SNS_AGE_MS = 60 * 60 * 1000;
+/** Maximum future clock skew allowed on an SNS Timestamp (5 minutes). */
+const MAX_SNS_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
 /** Verify the signature of an SNS message. Throws WebhookSignatureError (or a plain Error when SNS is unreachable). */
 export async function verifySnsMessage(msg: SnsMessage, opts: VerifyOptions): Promise<void> {
   const now = opts.now ?? Date.now();
-  let hash: "SHA-1" | "SHA-256";
-  if (msg.SignatureVersion === "1") hash = "SHA-1";
-  else if (msg.SignatureVersion === "2") hash = "SHA-256";
-  else throw new WebhookSignatureError("Unsupported SNS signature version.");
+  let hash: "SHA-256";
+  if (msg.SignatureVersion === "2") hash = "SHA-256";
+  else if (msg.SignatureVersion === "1") {
+    throw new WebhookSignatureError(
+      "Legacy SNS SignatureVersion 1 (SHA-1) is rejected; configure your SNS topic for SignatureVersion 2.",
+    );
+  } else {
+    throw new WebhookSignatureError("Unsupported SNS signature version.");
+  }
+
+  const tsMs = Date.parse(msg.Timestamp);
+  if (!Number.isFinite(tsMs) || now - tsMs > MAX_SNS_AGE_MS || tsMs - now > MAX_SNS_FUTURE_SKEW_MS) {
+    throw new WebhookSignatureError("The SNS message timestamp is stale or invalid.");
+  }
 
   const urlProblem = checkSigningCertUrl(msg.SigningCertURL);
   if (urlProblem) throw new WebhookSignatureError(`Refusing the signing certificate URL: ${urlProblem}`);
@@ -436,8 +451,14 @@ export async function parseSnsRequest(request: Request, opts: VerifyOptions): Pr
 
 export function parseWebhookFor(conn: Connection, request: Request, fetchCert?: CertFetcher): Promise<DeliveryEvent[]> {
   const topic = conn.settings["sns_topic_arn"];
+  const topicArn = typeof topic === "string" ? topic.trim() : "";
+  if (!topicArn) {
+    return Promise.reject(
+      new WebhookSignatureError("SES webhook verification requires sns_topic_arn to be configured on this connection."),
+    );
+  }
   return parseSnsRequest(request, {
     fetchCert: fetchCert ?? certFetcherFor(conn),
-    topicArn: typeof topic === "string" && topic.trim() ? topic.trim() : undefined,
+    topicArn,
   });
 }

@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { requireSecret } from "./env";
 import { DEFAULT_PROJECT_ID } from "./data/global";
 
 export type Purpose = "unsubscribe" | "manage";
@@ -32,9 +33,10 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 /** Legacy v0 HMAC using raw MANAGE_SECRET (default project fallback only). */
 async function legacyHmac(secret: string, message: string): Promise<string> {
+  const valid = requireSecret(secret, "MANAGE_SECRET");
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(secret),
+    enc.encode(valid),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -47,7 +49,8 @@ async function legacyHmac(secret: string, message: string): Promise<string> {
  * (isolation rule 5.5). Each project gets an independent signing key.
  */
 async function deriveProjectKey(secret: string, projectId: string): Promise<CryptoKey> {
-  const baseKey = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  const valid = requireSecret(secret, "MANAGE_SECRET");
+  const baseKey = await crypto.subtle.importKey("raw", enc.encode(valid), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     {
       name: "HKDF",

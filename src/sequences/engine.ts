@@ -1105,6 +1105,26 @@ export async function runSequencesCron(
         await seqDb.incrementStepStat(row.sequence_id, step.position, "skipped_count");
         cursorStep = step.position;
         result.skipped += 1;
+        const following = await seqDb.getNextStepAfter(row.sequence_id, cursorStep);
+        if (!following) {
+          await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
+            currentStep: cursorStep,
+            lastSentStep,
+            nextDueAt: null,
+            status: "finished",
+            endedAt: nowIso,
+            endReason: "finished",
+          });
+          result.finished += 1;
+          break;
+        }
+        if (following.delay_minutes > 0) {
+          await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
+            currentStep: cursorStep,
+            nextDueAt: addMinutesIso(nowMs, following.delay_minutes),
+          });
+          break;
+        }
         continue;
       }
       if (sendOutcome.code === "unknown_not_resent") {

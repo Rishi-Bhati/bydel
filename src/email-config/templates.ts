@@ -5,7 +5,7 @@
 import type { Env } from "../env";
 import { now } from "../env";
 import { LIMITS, recordConfigHistory, scope, type TemplateRow } from "../data";
-import { oneLine } from "../markdown";
+import { oneLine, renderMarkdown } from "../markdown";
 import { ALLOWED_LAYOUT_PLACEHOLDERS, findUnknownPlaceholders } from "./layouts";
 import { checkNonConfigurableOverrides, type SafetyProblem } from "./safety";
 
@@ -110,6 +110,18 @@ export interface TemplateRenderVars {
   vars?: Record<string, string>;
 }
 
+function escapeHtmlValue(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isUntrustedPlaceholder(key: string): boolean {
+  return key.startsWith("subscriber.") || key.startsWith("vars.");
+}
+
 function interpolateTemplateText(raw: string, map: Record<string, string>): string {
   return raw.replace(PLACEHOLDER_RE, (_m, rawName: string) => {
     const key = rawName.trim();
@@ -117,11 +129,42 @@ function interpolateTemplateText(raw: string, map: Record<string, string>): stri
   });
 }
 
+function renderTemplateMarkdownHtml(bodyMd: string, map: Record<string, string>): string {
+  const nonce = crypto.randomUUID().replace(/-/g, "");
+  const sentinels: string[] = [];
+
+  // 1. Explicit Markdown link URL slots `]({{key}})`: allow URL substitution (including
+  //    transactional `{{vars.*}}` links like `[Reset]({{vars.reset_url}})`) while encoding
+  //    `)` and whitespace so untrusted values cannot break out into arbitrary Markdown.
+  const withLinkUrls = bodyMd.replace(/\]\(\s*\{\{([^}]*)\}\}\s*\)/g, (_m, rawName: string) => {
+    const key = rawName.trim();
+    const val = (map[key] ?? "").replace(/\)/g, "%29").replace(/\s+/g, "%20");
+    return `](${val})`;
+  });
+
+  // 2. Replace untrusted placeholders (`subscriber.*`, `vars.*`) with inert alphanumeric
+  //    sentinels before Markdown parsing so user/API values cannot inject links, headings,
+  //    lists, or formatting into rendered HTML emails.
+  const mdWithSentinels = withLinkUrls.replace(PLACEHOLDER_RE, (_m, rawName: string) => {
+    const key = rawName.trim();
+    const val = map[key] ?? "";
+    if (!isUntrustedPlaceholder(key)) return val;
+    const idx = sentinels.length;
+    sentinels.push(escapeHtmlValue(val).replace(/\r\n?|\n/g, "<br />"));
+    return `BYDELPH${nonce}X${idx}X`;
+  });
+
+  const rendered = renderMarkdown(mdWithSentinels);
+  if (!sentinels.length) return rendered;
+  const sentinelRe = new RegExp(`BYDELPH${nonce}X(\\d+)X`, "g");
+  return rendered.replace(sentinelRe, (_m, idx: string) => sentinels[Number(idx)] ?? "");
+}
+
 export function renderTemplate(
   template: Pick<TemplateRow, "subject" | "preheader" | "body_md">,
   vars: TemplateRenderVars,
   opts: { allowVars?: boolean } = {},
-): { subject: string; preheader: string; bodyMd: string } {
+): { subject: string; preheader: string; bodyMd: string; bodyHtml: string } {
   const allowVars = Boolean(opts.allowVars || vars.vars);
   const problems = validateTemplateContent(template.subject, template.preheader, template.body_md, { allowVars });
   const unknown = problems.find((p) => p.code === "unknown_placeholder");
@@ -159,6 +202,7 @@ export function renderTemplate(
     subject: oneLine(interpolateTemplateText(template.subject, map), LIMITS.subject),
     preheader: oneLine(interpolateTemplateText(template.preheader, map), LIMITS.preview),
     bodyMd: interpolateTemplateText(template.body_md, map),
+    bodyHtml: renderTemplateMarkdownHtml(template.body_md, map),
   };
 }
 

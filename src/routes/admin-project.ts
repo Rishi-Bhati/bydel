@@ -43,7 +43,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { fail, int, json, ok, readJson, str } from "../http";
+import { csvCell, fail, int, json, ok, readJson, str } from "../http";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
@@ -119,11 +119,6 @@ function subscriberFilter(url: URL): SubscriberFilterInput {
   if (["stable", "beta", "unknown"].includes(currentBuild)) filter.currentBuild = currentBuild;
 
   return filter;
-}
-
-function csvCell(value: unknown): string {
-  const s = String(value ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 function summarizeResolvedConfig(resolved: Awaited<ReturnType<typeof resolveEmailConfig>>) {
@@ -1237,7 +1232,7 @@ async function previewTemplateRoute(
   const renderedLayout = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
     preheader: renderedTpl.preheader,
-    contentHtml: renderMarkdown(renderedTpl.bodyMd),
+    contentHtml: renderedTpl.bodyHtml,
     contentText: renderText(renderedTpl.bodyMd),
     unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
     manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
@@ -1305,7 +1300,7 @@ async function testTemplateRoute(
   const rendered = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
     preheader: renderedTpl.preheader,
-    contentHtml: renderMarkdown(renderedTpl.bodyMd),
+    contentHtml: renderedTpl.bodyHtml,
     contentText: renderText(renderedTpl.bodyMd),
     unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
     manageUrl: `${origin}/p/${project.id}/manage?t=preview`,

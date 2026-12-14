@@ -31,3 +31,12 @@ export const uuid = (): string => crypto.randomUUID();
 
 export const siteOrigin = (env: Env): string =>
   (env.SITE_ORIGIN ?? "https://example.com").replace(/\/+$/, "");
+
+/** Fail closed when a required cryptographic secret is missing, empty, or too short. */
+export function requireSecret(value: string | undefined, name: string, minLength = 16): string {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length < minLength) {
+    throw new Error(`missing_or_weak_secret:${name}`);
+  }
+  return trimmed;
+}

@@ -34,7 +34,7 @@ import {
 } from "../auth";
 import { isValidAdminScope } from "../admin-scopes";
 import { ADMIN_CSP, esc, fail, html, json, readJson, str } from "../http";
-import { allow } from "../ratelimit";
+import { checkRateLimit } from "../ratelimit";
 
 export const CLI_AUTH_CODE_TTL_SEC = 120; // 2 minutes
 export const CLI_DEVICE_CODE_TTL_SEC = 600; // 10 minutes
@@ -192,8 +192,13 @@ export async function handleCliAuthApi(
 
   // --- Public PKCE exchange ---------------------------------------------
   if (rest === "/cli-auth/exchange" && method === "POST") {
-    if (!(await allow(env, request, "cli_auth_exchange", 30, 600))) {
-      return fail("rate_limited", 429);
+    const rl = await checkRateLimit(env, request, "cli_auth_exchange", 30, 600);
+    if (!rl.allowed) {
+      return json(
+        { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
+        429,
+        { "retry-after": String(rl.retryAfter) },
+      );
     }
     const body = await readJson(request);
     if (!body) return fail("invalid_body", 400);
@@ -262,8 +267,13 @@ export async function handleCliAuthApi(
 
   // --- Public device-code start -----------------------------------------
   if (rest === "/cli-auth/device/start" && method === "POST") {
-    if (!(await allow(env, request, "cli_device_start", 15, 600))) {
-      return fail("rate_limited", 429);
+    const rl = await checkRateLimit(env, request, "cli_device_start", 15, 600);
+    if (!rl.allowed) {
+      return json(
+        { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
+        429,
+        { "retry-after": String(rl.retryAfter) },
+      );
     }
     const body = (await readJson(request)) ?? {};
     const label = str(body.label, 120) || "bydel CLI";
@@ -303,7 +313,9 @@ export async function handleCliAuthApi(
     const origin =
       inst?.public_url && inst.public_url !== "https://example.com"
         ? inst.public_url.replace(/\/+$/, "")
-        : url.origin;
+        : env.SITE_ORIGIN
+          ? env.SITE_ORIGIN.replace(/\/+$/, "")
+          : url.origin;
 
     return json({
       ok: true,
@@ -318,8 +330,13 @@ export async function handleCliAuthApi(
 
   // --- Public device-code poll ------------------------------------------
   if (rest === "/cli-auth/device/poll" && method === "POST") {
-    if (!(await allow(env, request, "cli_device_poll", 120, 600))) {
-      return fail("rate_limited", 429);
+    const rl = await checkRateLimit(env, request, "cli_device_poll", 120, 600);
+    if (!rl.allowed) {
+      return json(
+        { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
+        429,
+        { "retry-after": String(rl.retryAfter) },
+      );
     }
     const body = await readJson(request);
     if (!body) return fail("invalid_body", 400);
