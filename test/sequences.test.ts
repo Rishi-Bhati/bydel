@@ -502,7 +502,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
   });
 
   it("crash/retry: never sends twice on crash after adapter.send() or crash before enrollment advance", async () => {
-    const t0 = Date.parse("2026-12-14T10:00:00.000Z");
+    const t0 = Date.now(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
     await createValidatedSequence(env, PID, {
       id: "seq-crash",
       name: "Crash Test",
@@ -600,7 +600,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
     const listBody = (await listRes.json()) as { ok: boolean; presets: { id: string }[] };
     expect(listBody.presets.map((p) => p.id)).toEqual(["welcome", "beta_onboarding", "reconfirm"]);
 
-    const t0 = Date.parse("2026-12-14T10:00:00.000Z");
+    const t0 = Date.now(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
     const t0Iso = new Date(t0).toISOString();
 
     // 1. Copy & run welcome preset via Admin API
@@ -656,7 +656,7 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
     expect(recEnroll.status).toBe(200);
     expect(((await recEnroll.json()) as { enrolled: number }).enrolled).toBe(1);
 
-    const runRes = await runSequencesCron(env, { nowMs: t0 });
+    const runRes = await runSequencesCron(env, { nowMs: Date.now() + 1000 });
     expect(runRes.sent).toBe(3);
 
     const outbox = await scope(env, PID).listOutbox(10);
