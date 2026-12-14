@@ -440,4 +440,33 @@ describe("22.2 CLI auth flows (approve page, PKCE localhost callback, device-cod
     expect(body.pending[0]!.project_id).toBe(fx.projectA);
     expect(body.pending[0]!.device_code_hash).toBeUndefined();
   });
+
+  it("rejects non-loopback redirect_uri on GET /admin/cli-auth and accepts 127.0.0.1, [::1], and localhost", async () => {
+    for (const badUri of [
+      "https://evil.example.com/phish",
+      "http://evil.example.com:43210/callback",
+      "javascript:alert(1)",
+      "http://127.0.0.1:80/callback",
+      "http://127.0.0.1:43210/other",
+    ]) {
+      const res = await SELF.fetch(
+        `https://example.com/admin/cli-auth?redirect_uri=${encodeURIComponent(badUri)}&state=1234567890123456&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`,
+      );
+      expect(res.status, badUri).toBe(400);
+      const htmlText = await res.text();
+      expect(htmlText).not.toContain("/admin/cli-auth.js");
+      expect(htmlText).not.toContain("cli-deny-btn");
+    }
+
+    for (const goodUri of [
+      "http://127.0.0.1:43210/callback",
+      "http://[::1]:43210/callback",
+      "http://localhost:43210/callback",
+    ]) {
+      const res = await SELF.fetch(
+        `https://example.com/admin/cli-auth?redirect_uri=${encodeURIComponent(goodUri)}&state=1234567890123456&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`,
+      );
+      expect(res.status, goodUri).toBe(200);
+    }
+  });
 });
