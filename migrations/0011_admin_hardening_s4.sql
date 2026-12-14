@@ -25,4 +25,4 @@ CREATE TABLE admin_login_attempts (
 
 CREATE INDEX admin_login_attempts_updated_idx ON admin_login_attempts(updated_at);
 
-UPDATE instance SET schema_version = 10;
+UPDATE instance SET schema_version = 11;
