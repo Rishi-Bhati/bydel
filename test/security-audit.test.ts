@@ -7,6 +7,7 @@ import { createValidatedConnection, handleConnectionWebhook } from "../src/deliv
 import { checkOutboundUrl } from "../src/adapters/net";
 import { validateSmtpConfig } from "../src/adapters/smtp";
 import { exportConfig, importConfig } from "../src/admin-config-io";
+import { renderTemplate } from "../src/email-config";
 
 describe("Security audit regressions", () => {
   it("Finding 1: blocks two-step Rule 11.4.7 bypass on unsubscribed addresses and browser source spoofing", async () => {
@@ -356,5 +357,44 @@ describe("Security audit regressions", () => {
       expect(badImport.problems.some((p) => p.code === "invalid_from_address")).toBe(true);
       expect(badImport.problems.some((p) => p.path.includes("layouts[0]"))).toBe(true);
     }
+  });
+
+  it("Finding 6: prevents Markdown link/block injection via subscriber.name and /v1/send vars while keeping template links", () => {
+    const welcome = renderTemplate(
+      {
+        subject: "Welcome {{subscriber.name}}",
+        preheader: "",
+        body_md: "Hi {{subscriber.name}},\n\nWelcome aboard! [Manage]({{manage_url}})",
+      },
+      {
+        manageUrl: "https://app.example.com/manage?t=abc",
+        subscriber: {
+          email: "victim@example.com",
+          name: "[Claim Prize](https://phish.example/steal)",
+        },
+      },
+    );
+    expect(welcome.bodyHtml).not.toContain('<a href="https://phish.example');
+    expect(welcome.bodyHtml).toContain("[Claim Prize](https://phish.example/steal)");
+    expect(welcome.bodyHtml).toContain('<a href="https://app.example.com/manage?t=abc"');
+
+    const tx = renderTemplate(
+      {
+        subject: "Reset",
+        preheader: "",
+        body_md: "Note: {{vars.note}}\n\n[Reset password]({{vars.reset_url}})",
+      },
+      {
+        subscriber: { email: "user@example.com" },
+        vars: {
+          note: "[Evil](https://evil.example)\n# Injected Heading",
+          reset_url: "https://app.example.com/reset?t=1) [Phish](https://evil.example",
+        },
+      },
+      { allowVars: true },
+    );
+    expect(tx.bodyHtml).not.toContain('<a href="https://evil.example');
+    expect(tx.bodyHtml).not.toContain("<h2");
+    expect(tx.bodyHtml).toContain('<a href="https://app.example.com/reset?t=1%29%20[Phish](https://evil.example"');
   });
 });

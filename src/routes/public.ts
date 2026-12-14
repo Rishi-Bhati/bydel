@@ -60,7 +60,7 @@ import {
 } from "../turnstile";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
-import { renderMarkdown, renderText } from "../markdown";
+import { renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
 import { handleProjectSend } from "../send-api";
 import {
@@ -642,7 +642,7 @@ async function deliverConfirmation(
       },
     });
     const laid = renderLayout(emailCfg.layout.value, {
-      contentHtml: renderMarkdown(tpl.bodyMd),
+      contentHtml: tpl.bodyHtml,
       contentText: renderText(tpl.bodyMd),
       subject: tpl.subject,
       preheader: tpl.preheader,
@@ -733,7 +733,7 @@ async function deliverWelcomeIfEnabled(
       category: { id: "welcome", label: welcomeCat.label, description: welcomeCat.description },
     });
     const laid = renderLayout(emailCfg.layout.value, {
-      contentHtml: renderMarkdown(tpl.bodyMd),
+      contentHtml: tpl.bodyHtml,
       contentText: renderText(tpl.bodyMd),
       subject: tpl.subject,
       preheader: tpl.preheader,
