@@ -49,6 +49,7 @@ import {
   str,
   withAdminSecurityHeaders,
 } from "../http";
+import { SETUP_PAGE_HTML, SETUP_PAGE_JS } from "../setup-page.generated";
 
 export const SETUP_TOKEN_TTL_SEC = 3600; // 1 hour (design 17.6)
 
@@ -56,6 +57,14 @@ const enc = new TextEncoder();
 
 async function hashSetupToken(token: string): Promise<string> {
   return sha256Hex(`bydel:setup-token:v1:${token}`);
+}
+
+/** Embedded setup page/script response, bodyless for HEAD requests. */
+function embeddedAsset(body: string, contentType: string, request: Request): Response {
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: { "content-type": contentType },
+  });
 }
 
 function renderSetupStatusPage(title: string, heading: string, body: string, status: number): Response {
@@ -101,6 +110,7 @@ export async function handleSetupPage(request: Request, env: Env, url: URL): Pro
   }
   const canonPath = canon.canonical.replace(/\/+$/, "") || "/";
   const isSetupDoc = canonPath === "/setup" || canonPath === "/setup/index.html";
+  const isSetupScript = canonPath === "/setup/setup.js";
 
   const inst = await getInstance(env);
   if (inst?.setup_done_at) {
@@ -120,9 +130,18 @@ export async function handleSetupPage(request: Request, env: Env, url: URL): Pro
     );
   }
 
+  // The setup page and its script are compiled into the Worker bundle (src/setup-page.generated.ts),
+  // never served from the static assets directory, so neither can bypass this gate or its headers.
+  if (isSetupScript) {
+    return withAdminSecurityHeaders(embeddedAsset(SETUP_PAGE_JS, "application/javascript; charset=utf-8", request));
+  }
   if (!isSetupDoc) {
-    const assetRes = await env.ASSETS.fetch(new Request(new URL(canonPath, url), request));
-    return withAdminSecurityHeaders(assetRes);
+    return withAdminSecurityHeaders(
+      new Response("Not Found", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      }),
+    );
   }
 
   const token = url.searchParams.get("token")?.trim();
@@ -156,8 +175,7 @@ export async function handleSetupPage(request: Request, env: Env, url: URL): Pro
     }
   }
 
-  const res = await env.ASSETS.fetch(new Request(new URL("/setup/", url), request));
-  return withAdminSecurityHeaders(res);
+  return withAdminSecurityHeaders(embeddedAsset(SETUP_PAGE_HTML, "text/html; charset=utf-8", request));
 }
 
 /** Handles /api/admin/setup/* and /api/newsletter/admin/setup/* routes. */

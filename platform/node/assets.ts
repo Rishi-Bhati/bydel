@@ -53,6 +53,11 @@ function safeResolve(rootDir: string, urlPath: string): string | null {
   const normalized = path.posix.normalize(decoded);
   if (!normalized.startsWith("/")) return null;
   const rel = normalized.slice(1);
+  // Like Cloudflare static assets: never serve control files (_headers, _redirects), dotfiles,
+  // or files/directories starting with an underscore.
+  if (rel.split("/").some((segment) => segment.startsWith(".") || segment.startsWith("_"))) {
+    return null;
+  }
   const resolved = path.resolve(rootDir, rel);
   const rootWithSep = rootDir.endsWith(path.sep) ? rootDir : `${rootDir}${path.sep}`;
   if (resolved !== rootDir && !resolved.startsWith(rootWithSep)) {

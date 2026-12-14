@@ -41,6 +41,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Connections that use a Worker service binding now receive it at send time.
 
 ### Security
+- Setup and admin security headers no longer depend on per-deployment `assets.run_worker_first`: the first-run setup page and its script are served only by the Worker (compiled from `setup/`, no longer under `public/`), a generated `public/_headers` applies the admin headers to static `/admin/*` assets (and the sandboxed headers to `/admin/preview-frame*`) when the assets layer answers first, the Node static server refuses `_headers`, dotfiles and underscore files, and `npm run setup:config` (also run before `npm run dev` and `npm run deploy`) adds the missing route config with a loud warning. Existing deployments should run it once so `/admin/*` keeps Worker-applied headers as well.
 - Round-3d security hardening (Muse Ember full audit):
   - Tightened `normalizeEmail` to RFC 5322 dot-atom local parts and added single-recipient enforcement in `sendCampaignBatch`, `sendImmediateMessage`, and every mail adapter map so comma/malformed addresses can never trigger multi-recipient delivery (#1).
   - Redacted bearer query tokens (`t=` / `token=`) in email HTML, text, and stored headers across project outbox detail, instance email dashboard detail, and people export for non-admin token principals while preserving full bodies for sessions and `admin` tokens (#2).

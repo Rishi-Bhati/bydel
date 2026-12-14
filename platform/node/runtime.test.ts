@@ -731,6 +731,61 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
     }
   });
 
+  it("3g (Node): setup page and script come from the Worker (public/ has no setup files) and control files are never served", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-setup-worker-"));
+    const running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: path.join(tmpDir, "bydel.sqlite"),
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      processEnv: {
+        ENVIRONMENT: "development",
+        SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+        MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+        SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+        MAIL_MODE: "outbox",
+      },
+    });
+    try {
+      // The static assets directory no longer contains the setup page, so only the Worker can answer it.
+      const assets = createAssetsFetcher(PUBLIC_DIR);
+      for (const p of ["/setup/", "/setup/index.html", "/setup/setup.js", "/_headers"]) {
+        expect((await assets.fetch(`http://127.0.0.1${p}`)).status, `assets ${p}`).toBe(404);
+      }
+
+      for (const p of ["/setup", "/setup/", "/setup/index.html"]) {
+        const res = await fetch(`${running.origin}${p}`);
+        expect(res.status, p).toBe(200);
+        expect(res.headers.get("content-type")).toContain("text/html");
+        expect(res.headers.get("x-frame-options")).toBe("DENY");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(await res.text()).toContain("/setup/setup.js");
+      }
+
+      const script = await fetch(`${running.origin}/setup/setup.js`);
+      expect(script.status).toBe(200);
+      expect(script.headers.get("content-type")).toContain("application/javascript");
+      expect(await script.text()).toContain('const API = "/api/admin"');
+
+      expect((await fetch(`${running.origin}/_headers`)).status).toBe(404);
+
+      await running.db
+        .prepare("UPDATE instance SET setup_done_at = ? WHERE id = (SELECT id FROM instance LIMIT 1)")
+        .bind("2026-12-15T00:00:00.000Z")
+        .run();
+      for (const p of ["/setup", "/setup/", "/setup/index.html", "/setup/setup.js"]) {
+        const res = await fetch(`${running.origin}${p}`);
+        expect(res.status, `after setup ${p}`).toBe(410);
+        expect(res.headers.get("x-frame-options")).toBe("DENY");
+      }
+    } finally {
+      await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("F4 (Node): honours right-most X-Forwarded-Proto only when trustProxy=true and drops odd client ports in Host", async () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-f4-"));
     const running = await startNodeServer({
