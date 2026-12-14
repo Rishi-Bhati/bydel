@@ -1,10 +1,11 @@
 import type { Env } from "../env";
 import { effectivePublicOrigin, normalizePublicOrigin, now, uuid, siteOrigin } from "../env";
 import {
-  ADMIN_SETTING_KEYS,
   addProjectHost,
   addSuppression,
   allProjectsOverviewStats,
+  consumeAdminRecoveryCode,
+  consumeTotpStep,
   countSuppressions,
   createProject,
   DEFAULT_PROJECT_ID,
@@ -34,7 +35,6 @@ import {
   setInstanceDefault,
   updateInstance,
   updateProject,
-  writeAdminSettings,
   writeLegacySettings,
   type CampaignRow,
   type ProjectScope,
@@ -64,7 +64,18 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { ADMIN_HEADER, CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
+import {
+  ADMIN_HEADER,
+  CSV_SECURITY_HEADERS,
+  csvCell,
+  fail,
+  int,
+  json,
+  normalizeBareHostname,
+  ok,
+  readJson,
+  str,
+} from "../http";
 import {
   adminPasswordState,
   authenticateAdmin,
@@ -92,7 +103,7 @@ import {
   type AdminPrincipal,
 } from "../admin-scopes";
 import { decryptString } from "../delivery/secrets";
-import { matchRecoveryCode, verifyTotpCode } from "../totp";
+import { hashRecoveryCode, normalizeRecoveryCode, verifyTotpCode } from "../totp";
 import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
 import { handleCampaignDraftAdmin } from "./admin-campaign-drafts";
 import { handleCliAuthApi } from "./cli-auth";
@@ -260,7 +271,7 @@ async function dispatchAdmin(
   }
 
   // --- admin hardening: sessions, TOTP, timeouts, sign-in alerts, tokens (S4, 22.1) ---
-  const secHandled = await handleAdminSecurityRoutes(request, env, rest, method);
+  const secHandled = await handleAdminSecurityRoutes(request, env, rest, method, principal);
   if (secHandled) return secHandled;
 
   // --- product-updates hook (22.5): approved post to campaign draft only ---------
@@ -510,7 +521,57 @@ async function login(request: Request, env: Env): Promise<Response> {
   const password = str(body?.password, 200);
   if (!password) return fail("password_required", 400);
   const state = await adminPasswordState(env);
-  if (!(await checkAdminPassword(state, password))) {
+  const sec = await readAdminSecuritySettings(env);
+
+  if (sec.totpEnabled && sec.totpSecretEnc) {
+    const totpCode = str(body?.totp_code, 32);
+    const recoveryCode = str(body?.recovery_code, 32);
+    // Do not branch on password validity when no second factor is supplied (eliminates password oracle).
+    if (!totpCode && !recoveryCode) {
+      return fail("totp_required", 401, { totp_required: true });
+    }
+    const passwordOk = await checkAdminPassword(state, password);
+    if (!passwordOk) {
+      const rec = await recordLoginFailure(env, request);
+      if (rec.locked) {
+        return json(
+          { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+          429,
+          { "retry-after": String(rec.retryAfter) },
+        );
+      }
+      return fail("invalid_credentials", 401);
+    }
+    if (totpCode) {
+      const secret = await decryptString(env, sec.totpSecretEnc);
+      const check = await verifyTotpCode(secret, totpCode, { lastAcceptedStep: sec.totpLastStep });
+      if (!check.valid || check.step === undefined || !(await consumeTotpStep(env, check.step))) {
+        const rec = await recordLoginFailure(env, request);
+        if (rec.locked) {
+          return json(
+            { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+            429,
+            { "retry-after": String(rec.retryAfter) },
+          );
+        }
+        return fail("invalid_credentials", 401);
+      }
+    } else {
+      const norm = normalizeRecoveryCode(recoveryCode);
+      const consumed = norm.length >= 8 ? await consumeAdminRecoveryCode(env, await hashRecoveryCode(norm)) : false;
+      if (!consumed) {
+        const rec = await recordLoginFailure(env, request);
+        if (rec.locked) {
+          return json(
+            { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+            429,
+            { "retry-after": String(rec.retryAfter) },
+          );
+        }
+        return fail("invalid_credentials", 401);
+      }
+    }
+  } else if (!(await checkAdminPassword(state, password))) {
     const rec = await recordLoginFailure(env, request);
     if (rec.locked) {
       return json(
@@ -520,48 +581,6 @@ async function login(request: Request, env: Env): Promise<Response> {
       );
     }
     return fail("invalid_password", 401);
-  }
-
-  const sec = await readAdminSecuritySettings(env);
-  if (sec.totpEnabled && sec.totpSecretEnc) {
-    const totpCode = str(body?.totp_code, 32);
-    const recoveryCode = str(body?.recovery_code, 32);
-    if (!totpCode && !recoveryCode) {
-      return fail("totp_required", 401, { totp_required: true });
-    }
-    if (totpCode) {
-      const secret = await decryptString(env, sec.totpSecretEnc);
-      const check = await verifyTotpCode(secret, totpCode, { lastAcceptedStep: sec.totpLastStep });
-      if (!check.valid || check.step === undefined) {
-        const rec = await recordLoginFailure(env, request);
-        if (rec.locked) {
-          return json(
-            { ok: false, error: "account_locked", retry_after: rec.retryAfter },
-            429,
-            { "retry-after": String(rec.retryAfter) },
-          );
-        }
-        return fail("invalid_totp", 401);
-      }
-      await writeAdminSettings(env, [[ADMIN_SETTING_KEYS.totpLastStep, String(check.step)]]);
-    } else {
-      const idx = await matchRecoveryCode(recoveryCode, sec.totpRecoveryHashes);
-      if (idx < 0) {
-        const rec = await recordLoginFailure(env, request);
-        if (rec.locked) {
-          return json(
-            { ok: false, error: "account_locked", retry_after: rec.retryAfter },
-            429,
-            { "retry-after": String(rec.retryAfter) },
-          );
-        }
-        return fail("invalid_recovery_code", 401);
-      }
-      const remaining = sec.totpRecoveryHashes.filter((_, i) => i !== idx);
-      await writeAdminSettings(env, [
-        [ADMIN_SETTING_KEYS.totpRecoveryHashes, JSON.stringify(remaining)],
-      ]);
-    }
   }
 
   await clearLoginFailures(env, request);
@@ -1794,17 +1813,20 @@ async function createProjectRoute(request: Request, env: Env): Promise<Response>
 
   const hostsToAdd: { host: string; isPrimary: boolean }[] = [];
   if (Array.isArray(body.hosts)) {
+    const seenHosts = new Set<string>();
     for (const rawH of body.hosts) {
-      const host =
+      const rawHost =
         typeof rawH === "string"
-          ? rawH.trim().toLowerCase()
-          : rawH && typeof rawH === "object" && typeof (rawH as Record<string, unknown>).host === "string"
-            ? String((rawH as Record<string, unknown>).host).trim().toLowerCase()
-            : "";
-      if (!host || host.length > 253 || /\s/.test(host) || !host.includes(".")) {
+          ? rawH
+          : rawH && typeof rawH === "object"
+            ? (rawH as Record<string, unknown>).host
+            : null;
+      const host = normalizeBareHostname(rawHost);
+      if (!host || seenHosts.has(host)) {
         return fail("invalid_host", 400);
       }
-      if (await getProjectHost(env, host)) return fail("host_in_use", 409, { host });
+      seenHosts.add(host);
+      if (await getProjectHost(env, host)) return fail("host_taken", 409, { host });
       hostsToAdd.push({
         host,
         isPrimary: Boolean(rawH && typeof rawH === "object" && (rawH as Record<string, unknown>).is_primary),

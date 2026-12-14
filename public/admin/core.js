@@ -72,7 +72,13 @@ export function errText(err, what) {
 
 // --- API client -------------------------------------------------------------
 
-const CREDENTIAL_ERRORS = new Set(["invalid_password", "invalid_totp", "invalid_recovery_code", "totp_required"]);
+const CREDENTIAL_ERRORS = new Set([
+  "invalid_password",
+  "invalid_totp",
+  "invalid_recovery_code",
+  "totp_required",
+  "invalid_credentials",
+]);
 
 export async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();

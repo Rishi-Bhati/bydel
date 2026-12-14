@@ -47,6 +47,7 @@ describe("Security Audit Round 3 regression tests", () => {
     await setupTestDb();
     await env.DB.batch([
       env.DB.prepare("DELETE FROM settings WHERE key LIKE 'admin_%'"),
+      env.DB.prepare("DELETE FROM admin_recovery_codes"),
       env.DB.prepare("DELETE FROM admin_sessions"),
       env.DB.prepare("DELETE FROM admin_login_attempts"),
       env.DB.prepare("DELETE FROM admin_tokens"),
@@ -173,7 +174,8 @@ describe("Security Audit Round 3 regression tests", () => {
     // 1. totp/enable lockout after 5 bad codes (from distinct IP)
     const setupRes = await SELF.fetch("https://example.com/api/admin/security/totp/setup", {
       method: "POST",
-      headers: { "x-bydel-admin": "1", cookie },
+      headers: { "content-type": "application/json", "x-bydel-admin": "1", cookie },
+      body: JSON.stringify({ current_password: "Round3-Strong-Pass-3!" }),
     });
     expect(setupRes.status).toBe(200);
     const { secret } = (await setupRes.json()) as { secret: string };
@@ -188,7 +190,7 @@ describe("Security Audit Round 3 regression tests", () => {
           "cf-connecting-ip": "203.0.113.31",
           cookie,
         },
-        body: JSON.stringify({ code: "000000" }),
+        body: JSON.stringify({ code: "000000", current_password: "Round3-Strong-Pass-3!" }),
       });
       if (res.status === 429) {
         enableLocked = res;
@@ -209,7 +211,7 @@ describe("Security Audit Round 3 regression tests", () => {
         "cf-connecting-ip": "203.0.113.32",
         cookie,
       },
-      body: JSON.stringify({ code: validCode }),
+      body: JSON.stringify({ code: validCode, current_password: "Round3-Strong-Pass-3!" }),
     });
     expect(enabledRes.status).toBe(200);
 

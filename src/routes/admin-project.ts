@@ -45,7 +45,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
+import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, normalizeBareHostname, ok, readJson, str } from "../http";
 import {
   enforceQueuedCampaignScope,
   projectConfigChangesRequireAdmin,
@@ -626,22 +626,31 @@ async function patchProjectRoute(
     patch.config = JSON.stringify(validated.value);
   }
 
-  // Optional hosts replacement
+  // Optional hosts replacement (admin scope only — primary host is used in background email links)
   let hostsToReplace: { host: string; isPrimary: boolean }[] | undefined;
   if (body.hosts !== undefined) {
+    if (!scopeSatisfies(principal.scope, "admin")) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+      });
+    }
     if (!Array.isArray(body.hosts)) return fail("invalid_hosts", 400);
     hostsToReplace = [];
+    const seenHosts = new Set<string>();
     for (const rawH of body.hosts) {
-      const host =
+      const rawHost =
         typeof rawH === "string"
-          ? rawH.trim().toLowerCase()
-          : rawH && typeof rawH === "object" && typeof (rawH as Record<string, unknown>).host === "string"
-            ? String((rawH as Record<string, unknown>).host).trim().toLowerCase()
-            : "";
-      if (!host || host.length > 253 || /\s/.test(host)) return fail("invalid_host", 400);
+          ? rawH
+          : rawH && typeof rawH === "object"
+            ? (rawH as Record<string, unknown>).host
+            : null;
+      const host = normalizeBareHostname(rawHost);
+      if (!host || seenHosts.has(host)) return fail("invalid_host", 400);
+      seenHosts.add(host);
       const existingHost = await getProjectHost(env, host);
       if (existingHost && existingHost.project_id !== project.id) {
-        return fail("host_in_use", 409, { host });
+        return fail("host_taken", 409, { host });
       }
       hostsToReplace.push({
         host,
@@ -706,12 +715,13 @@ async function archiveProjectRoute(env: Env, project: ProjectRow): Promise<Respo
 async function addProjectHostRoute(request: Request, env: Env, project: ProjectRow): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const host = str(body.host, 253).toLowerCase();
-  if (!host || /\s/.test(host) || !host.includes(".")) return fail("invalid_host", 400);
+  const host = normalizeBareHostname(body.host);
+  if (!host) return fail("invalid_host", 400);
   const existing = await getProjectHost(env, host);
-  if (existing && existing.project_id !== project.id) return fail("host_in_use", 409);
+  if (existing && existing.project_id !== project.id) return fail("host_taken", 409, { host });
   const isPrimary = Boolean(body.is_primary);
-  await addProjectHost(env, host, project.id, isPrimary);
+  const saved = await addProjectHost(env, host, project.id, isPrimary);
+  if (!saved) return fail("host_taken", 409, { host });
   await recordConfigHistory(env, {
     projectId: project.id,
     entity: "project_host",

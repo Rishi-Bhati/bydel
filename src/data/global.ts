@@ -93,13 +93,15 @@ export async function addProjectHost(
   host: string,
   projectId: string,
   isPrimary = false,
-): Promise<void> {
-  await env.DB.prepare(
+): Promise<boolean> {
+  const res = await env.DB.prepare(
     `INSERT INTO project_hosts (host, project_id, is_primary) VALUES (?, ?, ?)
-     ON CONFLICT(host) DO UPDATE SET project_id = excluded.project_id, is_primary = excluded.is_primary`,
+     ON CONFLICT(host) DO UPDATE SET is_primary = excluded.is_primary
+     WHERE project_hosts.project_id = excluded.project_id`,
   )
     .bind(host.trim().toLowerCase(), projectId, isPrimary ? 1 : 0)
     .run();
+  return (res.meta?.changes ?? 0) === 1;
 }
 
 export async function updateInstance(

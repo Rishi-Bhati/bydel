@@ -134,12 +134,21 @@ const TOTP_ERRORS = {
   invalid_totp: "That code did not work. Codes change every 30 seconds; try the current one.",
   totp_setup_required: "Setup expired. Start again.",
   totp_already_enabled: "Two-factor sign-in is already on.",
-  password_required: "Enter your admin password.",
-  invalid_password: "The password is wrong.",
+  password_required: "Enter your current admin password.",
+  invalid_password: "The current password is wrong.",
   totp_required: "Enter a code from your app or a recovery code.",
   invalid_recovery_code: "That recovery code did not work.",
+  invalid_alert_email: "Enter a valid email address.",
+  account_locked: "Too many wrong attempts. Sign-in and security changes are paused; try again later.",
+  too_many_attempts: "Too many attempts. Try again in 15 minutes.",
+  session_required: "Sign in with a browser session to change security settings.",
 };
-const totpError = (err, what) => TOTP_ERRORS[err.code] || errText(err, what);
+const totpError = (err, what) => {
+  if (err?.code === "account_locked" && err?.data?.retry_after) {
+    return `Too many wrong attempts. Try again in ${humanDuration(err.data.retry_after)}.`;
+  }
+  return TOTP_ERRORS[err.code] || errText(err, what);
+};
 
 // --- Sections ----------------------------------------------------------------------
 
@@ -191,16 +200,34 @@ function twoFactorRow(sec) {
   }
 
   content.appendChild(el("p", { class: "prose-note" }, "Ask for a 6-digit code from an authenticator app (1Password, Bitwarden, Aegis, Google Authenticator and others) after the password. Someone who learns the password still cannot sign in."));
-  content.appendChild(el("div", { class: "btn-group" },
-    el("button", { type: "button", class: "btn btn-primary", onClick: async () => {
-      try {
-        const res = await api("/security/totp/setup", { method: "POST", body: {} });
-        local.setup = { secret: res.secret, otpauth_url: res.otpauth_url };
-        markDirty("two-factor setup");
-        render();
-        document.getElementById("tf-code")?.focus();
-      } catch (err) { toast(totpError(err, "Could not start two-factor setup"), "error"); }
-    } }, "Set up two-factor"),
+  const setupPw = el("input", { id: "tf-setup-password", type: "password", autocomplete: "current-password", required: true });
+  const setupErr = el("p", { class: "field-error", role: "alert" });
+  const setupBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Set up two-factor");
+  content.appendChild(el("form", { class: "form-grid measure-sm", onSubmit: async (e) => {
+    e.preventDefault();
+    setupErr.textContent = "";
+    setupPw.removeAttribute("aria-invalid");
+    const currentPassword = setupPw.value;
+    if (!currentPassword) { setupErr.textContent = TOTP_ERRORS.password_required; setupPw.setAttribute("aria-invalid", "true"); setupPw.focus(); return; }
+    setupBtn.disabled = true;
+    try {
+      const res = await api("/security/totp/setup", { method: "POST", body: { current_password: currentPassword } });
+      local.setup = { secret: res.secret, otpauth_url: res.otpauth_url };
+      markDirty("two-factor setup");
+      render();
+      document.getElementById("tf-code")?.focus();
+    } catch (err) {
+      if (err.status === 401 && err.code === "unauthorized") return;
+      setupErr.textContent = totpError(err, "Could not start two-factor setup");
+      if (err.code === "invalid_password" || err.code === "password_required") setupPw.setAttribute("aria-invalid", "true");
+    } finally {
+      setupPw.value = "";
+      setupBtn.disabled = false;
+    }
+  } },
+    fieldWrap("tf-setup-password", "Current password", setupPw),
+    setupErr,
+    el("div", { class: "btn-group" }, setupBtn),
   ));
   return row("2FA", content, { node: "idle" });
 }
@@ -209,17 +236,21 @@ function setupBlock(setup) {
   let qr;
   try { qr = qrSvg(setup.otpauth_url); } catch { qr = el("p", { class: "prose-note" }, "The setup link is too long for a QR code here. Enter the key by hand."); }
   const codeInput = el("input", { id: "tf-code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, pattern: "[0-9 ]{6,7}", spellcheck: false, class: "mono input-code", "aria-describedby": "tf-code-hint tf-code-error" });
+  const pwInput = el("input", { id: "tf-enable-password", type: "password", autocomplete: "current-password", required: true });
   const errEl = el("p", { class: "field-error", id: "tf-code-error", role: "alert" });
   const form = el("form", { class: "form-grid measure-sm", onSubmit: async (e) => {
     e.preventDefault();
     const code = codeInput.value.replace(/\s/g, "");
+    const currentPassword = pwInput.value;
     errEl.textContent = "";
     codeInput.removeAttribute("aria-invalid");
+    pwInput.removeAttribute("aria-invalid");
     if (!/^\d{6}$/.test(code)) { errEl.textContent = TOTP_ERRORS.code_required; codeInput.setAttribute("aria-invalid", "true"); codeInput.focus(); return; }
+    if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
     try {
-      const res = await api("/security/totp/enable", { method: "POST", body: { code } });
+      const res = await api("/security/totp/enable", { method: "POST", body: { code, current_password: currentPassword } });
       local.setup = null;
       local.recoveryCodes = res.recovery_codes || [];
       markDirty("recovery codes");
@@ -229,15 +260,24 @@ function setupBlock(setup) {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not turn on two-factor");
-      codeInput.setAttribute("aria-invalid", "true");
-      codeInput.select();
+      if (err.code === "invalid_password" || err.code === "password_required") {
+        pwInput.setAttribute("aria-invalid", "true");
+        pwInput.focus();
+      } else {
+        codeInput.setAttribute("aria-invalid", "true");
+        codeInput.select();
+      }
       if (err.code === "totp_setup_required") {
         toast(totpError(err, "Could not turn on two-factor"), "error");
         local.setup = null; clearDirty(); render();
       }
-    } finally { btn.disabled = false; }
+    } finally {
+      pwInput.value = "";
+      btn.disabled = false;
+    }
   } },
     fieldWrap("tf-code", "3. Enter the 6-digit code the app shows", codeInput, "Checks that the app and Bydel agree before two-factor is switched on."),
+    fieldWrap("tf-enable-password", "Current password", pwInput),
     errEl,
     el("div", { class: "btn-group" },
       el("button", { type: "submit", class: "btn btn-primary" }, "Turn on two-factor"),
@@ -315,7 +355,7 @@ function disableForm() {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not turn off two-factor");
-    } finally { btn.disabled = false; }
+    } finally { pw.value = ""; btn.disabled = false; }
   } },
     el("p", { class: "prose-note" }, "Confirm with your password and a current code. Sign-in will then ask for the password only."),
     el("div", { class: "form-grid-2" },
@@ -335,24 +375,36 @@ function alertsRow(sec) {
   const draft = local.alertsDraft || { email: sec.alert_email || "", on: Boolean(sec.alert_on_signin) };
   const emailInput = el("input", { id: "al-email", type: "email", autocomplete: "email", value: draft.email, placeholder: "you@example.com", "aria-describedby": "al-email-hint" });
   emailInput.addEventListener("input", () => { draft.email = emailInput.value; local.alertsDraft = draft; markDirty("sign-in alert settings"); });
+  const pwInput = el("input", { id: "al-password", type: "password", autocomplete: "current-password", required: true });
+  const codeInput = sec.totp_enabled
+    ? el("input", { id: "al-code", type: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false, class: "mono" })
+    : null;
   const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Save alerts");
   const errEl = el("p", { class: "field-error", role: "alert" });
   const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
     errEl.textContent = "";
+    pwInput.removeAttribute("aria-invalid");
     const email = draft.email.trim();
+    const currentPassword = pwInput.value;
     if (draft.on && !email) { errEl.textContent = "Add the address the alerts go to."; emailInput.focus(); return; }
     if (email && !emailInput.checkValidity()) { errEl.textContent = "Enter a valid email address."; emailInput.focus(); return; }
+    if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
+    pwInput.value = "";
+    const rawCode = codeInput ? codeInput.value.trim() : "";
+    if (codeInput) codeInput.value = "";
+    const second = !rawCode ? {} : /^\d{6}$/.test(rawCode.replace(/\s/g, "")) ? { totp_code: rawCode.replace(/\s/g, "") } : { recovery_code: rawCode };
     saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
-      await api("/security/admin", { method: "PUT", body: { alert_email: email || null, alert_on_signin: draft.on } });
+      await api("/security/admin", { method: "PUT", body: { alert_email: email || null, alert_on_signin: draft.on, current_password: currentPassword, ...second } });
       local.alertsDraft = null;
       clearDirty();
       toast("Sign-in alerts saved.", "success");
       await loadSignin(true);
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
-      errEl.textContent = err.code === "invalid_alert_email" ? "Enter a valid email address." : errText(err, "Could not save sign-in alerts");
+      errEl.textContent = totpError(err, "Could not save sign-in alerts");
+      if (err.code === "invalid_password" || err.code === "password_required") pwInput.setAttribute("aria-invalid", "true");
     } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Sign-in alerts", sec.alert_on_signin && !sec.alert_email ? tag("no address yet", "wait") : tag(sec.alert_on_signin ? "on" : "off", sec.alert_on_signin ? "ok" : "muted")),
@@ -361,6 +413,12 @@ function alertsRow(sec) {
       el("div", {}, el("label", { class: "switch-row-title", for: "al-on" }, "Email me on every new sign-in"), el("p", { class: "prose-note" }, "Each alert says when and from which browser. If it was not you, use Log out everywhere below and change the password.")),
       switchControl({ id: "al-on", checked: draft.on, label: "Email me on every new sign-in", onChange: (v) => { draft.on = v; local.alertsDraft = draft; markDirty("sign-in alert settings"); } }),
     ),
+    codeInput
+      ? el("div", { class: "form-grid-2" },
+        fieldWrap("al-password", "Current password", pwInput),
+        fieldWrap("al-code", "Two-factor code", codeInput, "Required when turning alerts off or changing the alert address. App code or recovery code."),
+      )
+      : fieldWrap("al-password", "Current password", pwInput),
     errEl,
     el("div", { class: "composer-bar" }, saveBtn),
   );
@@ -376,6 +434,7 @@ function timeoutsRow(sec) {
   const td = local.timeoutsDraft;
   const idle = durationSelect("to-idle", td?.idle ?? (Number(sec.session_idle_sec) || DEFAULT_IDLE), IDLE_PRESETS, DEFAULT_IDLE);
   const absolute = durationSelect("to-absolute", td?.absolute ?? (Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE), ABSOLUTE_PRESETS, DEFAULT_ABSOLUTE);
+  const pwInput = el("input", { id: "to-password", type: "password", autocomplete: "current-password", required: true });
   const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Save timeouts");
   const note = el("p", { class: "field-hint", role: "status" });
   const check = () => {
@@ -392,16 +451,21 @@ function timeoutsRow(sec) {
   const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
     errEl.textContent = "";
+    pwInput.removeAttribute("aria-invalid");
+    const currentPassword = pwInput.value;
+    if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
+    pwInput.value = "";
     saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
-      await api("/security/admin", { method: "PUT", body: { session_idle_sec: Number(idle.value), session_absolute_sec: Number(absolute.value) } });
+      await api("/security/admin", { method: "PUT", body: { session_idle_sec: Number(idle.value), session_absolute_sec: Number(absolute.value), current_password: currentPassword } });
       local.timeoutsDraft = null;
       clearDirty();
       toast("Session timeouts saved.", "success");
       await loadSignin(true);
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
-      errEl.textContent = errText(err, "Could not save session timeouts");
+      errEl.textContent = totpError(err, "Could not save session timeouts");
+      if (err.code === "invalid_password" || err.code === "password_required") pwInput.setAttribute("aria-invalid", "true");
     } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Session timeouts", el("span", { class: "section-meta" }, `${humanDuration(Number(sec.session_idle_sec) || DEFAULT_IDLE)} idle · ${humanDuration(Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE)} at most`)),
@@ -410,6 +474,7 @@ function timeoutsRow(sec) {
       fieldWrap("to-absolute", "Sign out after, at most", absolute, "However active. Lowering it applies to existing sessions straight away."),
     ),
     note,
+    fieldWrap("to-password", "Current password", pwInput),
     errEl,
     el("div", { class: "composer-bar" }, saveBtn),
   );

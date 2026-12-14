@@ -57,6 +57,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     await setupTestDb();
     await env.DB.batch([
       env.DB.prepare("DELETE FROM settings WHERE substr(key, 1, 6) = 'admin_'"),
+      env.DB.prepare("DELETE FROM admin_recovery_codes"),
       env.DB.prepare("DELETE FROM admin_sessions"),
       env.DB.prepare("DELETE FROM admin_login_attempts"),
       env.DB.prepare("DELETE FROM mail_outbox"),
@@ -167,7 +168,8 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     // Setup TOTP
     const setupRes = await SELF.fetch("https://example.com/api/admin/security/totp/setup", {
       method: "POST",
-      headers: { cookie, [ADMIN_HEADER]: "1" },
+      headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+      body: JSON.stringify({ current_password: PASSWORD }),
     });
     expect(setupRes.status).toBe(200);
     const setupBody = (await setupRes.json()) as { secret: string; otpauth_url: string };
@@ -190,7 +192,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     const badEnable = await SELF.fetch("https://example.com/api/admin/security/totp/enable", {
       method: "POST",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ code: "000000" }),
+      body: JSON.stringify({ code: "000000", current_password: PASSWORD }),
     });
     expect(badEnable.status).toBe(400);
 
@@ -199,7 +201,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     const enableRes = await SELF.fetch("https://example.com/api/admin/security/totp/enable", {
       method: "POST",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ code: liveCode }),
+      body: JSON.stringify({ code: liveCode, current_password: PASSWORD }),
     });
     expect(enableRes.status).toBe(200);
     const enableBody = (await enableRes.json()) as { enabled: boolean; recovery_codes: string[] };
@@ -211,20 +213,20 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     expect(needTotp.status).toBe(401);
     expect(await needTotp.json()).toEqual({ ok: false, error: "totp_required", totp_required: true });
 
-    // Replaying the same TOTP code used during enable is rejected
+    // Replaying the same TOTP code used during enable is rejected with generic invalid_credentials
     const replayLogin = await loginAsAdmin({ totp_code: liveCode, ip: "198.51.100.31" });
     expect(replayLogin.status).toBe(401);
-    expect(await replayLogin.json()).toEqual({ ok: false, error: "invalid_totp" });
+    expect(await replayLogin.json()).toEqual({ ok: false, error: "invalid_credentials" });
 
     // Login with a single-use recovery code succeeds
     const rc0 = enableBody.recovery_codes[0]!;
     const rcLogin = await loginAsAdmin({ recovery_code: rc0, ip: "198.51.100.32" });
     expect(rcLogin.status).toBe(200);
 
-    // Reusing the same recovery code fails
+    // Reusing the same recovery code fails with generic invalid_credentials
     const rcReuse = await loginAsAdmin({ recovery_code: rc0, ip: "198.51.100.33" });
     expect(rcReuse.status).toBe(401);
-    expect(await rcReuse.json()).toEqual({ ok: false, error: "invalid_recovery_code" });
+    expect(await rcReuse.json()).toEqual({ ok: false, error: "invalid_credentials" });
 
     // Remaining recovery codes decremented to 7
     const totpStatus = (await (
@@ -260,7 +262,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     const upd = await SELF.fetch("https://example.com/api/admin/security/admin", {
       method: "PUT",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ session_idle_sec: 300, session_absolute_sec: 900 }),
+      body: JSON.stringify({ session_idle_sec: 300, session_absolute_sec: 900, current_password: PASSWORD }),
     });
     expect(upd.status).toBe(200);
 
@@ -268,7 +270,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     const bad = await SELF.fetch("https://example.com/api/admin/security/admin", {
       method: "PUT",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ session_idle_sec: 10 }),
+      body: JSON.stringify({ session_idle_sec: 10, current_password: PASSWORD }),
     });
     expect(bad.status).toBe(400);
 
@@ -370,7 +372,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     const setAlert = await SELF.fetch("https://example.com/api/admin/security/admin", {
       method: "PUT",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ alert_email: "operator@example.com", alert_on_signin: true }),
+      body: JSON.stringify({ alert_email: "operator@example.com", alert_on_signin: true, current_password: PASSWORD }),
     });
     expect(setAlert.status).toBe(200);
 
@@ -378,22 +380,24 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     expect(loginRes.status).toBe(200);
 
     const outbox = await scope(env, "default").listOutbox(10);
-    const alert = outbox.find((m) => m.to_address === "operator@example.com");
+    const alert = outbox.find((m) => m.to_address === "operator@example.com" && m.subject.includes("New admin sign-in"));
     expect(alert).toBeDefined();
-    expect(alert!.subject).toContain("New admin sign-in");
     const fullAlert = await scope(env, "default").getOutboxItem(alert!.id);
     expect(fullAlert?.text).toContain("OperatorBrowser/2.0");
     expect(fullAlert?.text).not.toContain("198.51.100.61");
 
-    // Disable alerts and verify no second email is sent
-    await SELF.fetch("https://example.com/api/admin/security/admin", {
+    // Disable alerts and verify no second sign-in email is sent
+    const offRes = await SELF.fetch("https://example.com/api/admin/security/admin", {
       method: "PUT",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ alert_on_signin: false }),
+      body: JSON.stringify({ alert_on_signin: false, current_password: PASSWORD }),
     });
+    expect(offRes.status).toBe(200);
     await loginAsAdmin({ ip: "198.51.100.62", ua: "QuietBrowser/1.0" });
     const outboxAfter = await scope(env, "default").listOutbox(10);
-    expect(outboxAfter.filter((m) => m.to_address === "operator@example.com")).toHaveLength(1);
+    expect(
+      outboxAfter.filter((m) => m.to_address === "operator@example.com" && m.subject.includes("New admin sign-in")),
+    ).toHaveLength(1);
   });
 
   it("attaches strict CSP and security headers on every /admin/ response, preview frame, hosted public pages, and API responses", async () => {

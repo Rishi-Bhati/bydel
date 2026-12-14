@@ -131,12 +131,24 @@ function renderLogin() {
           }
           await bootstrapAfterLogin();
         } catch (err) {
-          if (err.code === "totp_required" || err.code === "invalid_totp" || err.code === "invalid_recovery_code") {
+          if (err.code === "totp_required" || err.code === "invalid_totp" || err.code === "invalid_recovery_code" || err.code === "invalid_credentials") {
             const first = !state.loginNeedsCode;
             state.loginNeedsCode = true;
             codeField.hidden = false;
-            errEl.textContent = first ? "Enter the code from your authenticator app." : err.code === "invalid_recovery_code" ? "That recovery code did not work." : "That code did not work. Codes change every 30 seconds.";
-            codeInput.setAttribute("aria-invalid", first ? "false" : "true");
+            if (err.code === "totp_required") {
+              errEl.textContent = "Enter the code from your authenticator app.";
+              codeInput.setAttribute("aria-invalid", first ? "false" : "true");
+            } else if (err.code === "invalid_credentials") {
+              errEl.textContent = "Wrong password or code. Codes change every 30 seconds.";
+              codeInput.setAttribute("aria-invalid", "true");
+              pwInput.setAttribute("aria-invalid", "true");
+            } else if (err.code === "invalid_recovery_code") {
+              errEl.textContent = "That recovery code did not work.";
+              codeInput.setAttribute("aria-invalid", "true");
+            } else {
+              errEl.textContent = "That code did not work. Codes change every 30 seconds.";
+              codeInput.setAttribute("aria-invalid", "true");
+            }
             codeInput.select();
             codeInput.focus();
             return;

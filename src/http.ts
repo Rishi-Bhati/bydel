@@ -159,3 +159,25 @@ export function methodNotAllowed(allow: string[]): Response {
     { allow: allow.join(", ") },
   );
 }
+
+/**
+ * Validate and normalize a bare DNS hostname for custom project hosts.
+ * Rejects schemes, ports, paths, queries, fragments, userinfo, brackets,
+ * whitespace, trailing dots, single-label hosts, and numeric/IP literals.
+ */
+export function normalizeBareHostname(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const host = raw.trim().toLowerCase();
+  if (!host || host.length > 253) return null;
+  if (/[\s/:?#@\\[\]]/.test(host)) return null;
+  if (host.startsWith(".") || host.endsWith(".")) return null;
+  const labels = host.split(".");
+  if (labels.length < 2) return null;
+  const labelRe = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  for (const label of labels) {
+    if (!labelRe.test(label)) return null;
+  }
+  // Reject IPv4 literals and all-numeric TLDs (RFC 1123 / RFC 3696)
+  if (/^\d+$/.test(labels[labels.length - 1]!)) return null;
+  return host;
+}
