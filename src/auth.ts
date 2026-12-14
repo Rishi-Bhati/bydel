@@ -1,10 +1,34 @@
 import type { Env } from "./env";
 import { ADMIN_HEADER, fail, json } from "./http";
-import { readAdminPassword, writeAdminPassword } from "./data/admin-auth";
+import {
+  clearLoginAttempt,
+  DEFAULT_SESSION_ABSOLUTE_SEC,
+  DEFAULT_SESSION_IDLE_SEC,
+  getAdminSession,
+  getLoginAttempt,
+  insertAdminSession,
+  readAdminPassword,
+  readAdminSecuritySettings,
+  revokeAdminSession,
+  revokeAllAdminSessions,
+  touchAdminSession,
+  upsertLoginAttempt,
+  writeAdminPassword,
+  writeAdminSessionGeneration,
+} from "./data/admin-auth";
 
 const COOKIE = "bydel_admin";
-const SESSION_DAYS = 30;
-const ITERATIONS = 100_000;
+const ITERATIONS = 100_000; // Cloudflare Workers Web Crypto PBKDF2 ceiling.
+
+export const MIN_SESSION_IDLE_SEC = 300; // 5 minutes
+export const MIN_SESSION_ABSOLUTE_SEC = 900; // 15 minutes
+export const MAX_SESSION_SEC = 30 * 86_400; // 30 days
+
+export const LOCKOUT_MAX_ATTEMPTS = 5;
+export const LOCKOUT_GLOBAL_MAX_ATTEMPTS = 25;
+export const LOCKOUT_WINDOW_SEC = 900; // 15 minutes
+export const LOCKOUT_BASE_SEC = 900; // 15 minutes
+export const LOCKOUT_MAX_SEC = 3600; // 1 hour
 
 /**
  * Every new instance starts with this password. Until it is changed, a signed-in admin can only set a new
@@ -35,6 +59,12 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
     "sign",
     "verify",
   ]);
+}
+
+async function hmacHex(secret: string, input: string): Promise<string> {
+  const key = await hmacKey(secret);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(input)));
+  return [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function sha256Hex(input: string): Promise<string> {
@@ -81,14 +111,14 @@ export async function hashPassword(password: string): Promise<string> {
 export interface AdminPasswordState {
   /** True while the instance still uses DEFAULT_ADMIN_PASSWORD. */
   isDefault: boolean;
-  /** Password generation: sessions from before the last change stop working. */
+  /** Session generation: sessions from before the last password change or revoke-all stop working. */
   generation: number;
   hash: string | null;
 }
 
 export async function adminPasswordState(env: Env): Promise<AdminPasswordState> {
   const stored = await readAdminPassword(env);
-  return { isDefault: !stored.hash, generation: stored.setAt, hash: stored.hash };
+  return { isDefault: !stored.hash, generation: stored.sessionGeneration, hash: stored.hash };
 }
 
 /** Check a password against the stored one, or against the default while no password is set. */
@@ -100,8 +130,10 @@ export async function checkAdminPassword(state: AdminPasswordState, password: st
 
 /** Store a new admin password. Returns the new generation, which ends every older session. */
 export async function setAdminPassword(env: Env, state: AdminPasswordState, password: string): Promise<number> {
-  const generation = Math.max(Math.floor(Date.now() / 1000), state.generation + 1);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const generation = Math.max(nowSec, state.generation + 1);
   await writeAdminPassword(env, await hashPassword(password), generation);
+  await revokeAllAdminSessions(env, nowSec);
   return generation;
 }
 
@@ -113,7 +145,7 @@ export function newPasswordProblem(password: string, current: string): string | 
   return null;
 }
 
-interface SessionPayload {
+export interface SessionPayload {
   sub: "admin";
   iat: number;
   exp: number;
@@ -121,43 +153,154 @@ interface SessionPayload {
   gen: number;
 }
 
-export async function signSession(env: Env, generation: number): Promise<string> {
-  const iat = Math.floor(Date.now() / 1000);
-  const payload: SessionPayload = {
-    sub: "admin",
-    iat,
-    exp: iat + SESSION_DAYS * 86_400,
-    jti: crypto.randomUUID(),
-    gen: generation,
-  };
+async function signPayload(env: Env, payload: SessionPayload): Promise<string> {
   const body = b64url(enc.encode(JSON.stringify(payload)));
   const key = await hmacKey(env.SESSION_SECRET);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(body)));
   return `${body}.${b64url(sig)}`;
 }
 
-export async function verifySession(env: Env, token: string | undefined, generation: number): Promise<boolean> {
-  if (!token || !token.includes(".")) return false;
+export async function signSession(
+  env: Env,
+  generation: number,
+  opts: { nowSec?: number; absoluteSec?: number; jti?: string } = {},
+): Promise<string> {
+  const iat = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const ttl = opts.absoluteSec ?? DEFAULT_SESSION_ABSOLUTE_SEC;
+  const payload: SessionPayload = {
+    sub: "admin",
+    iat,
+    exp: iat + ttl,
+    jti: opts.jti ?? crypto.randomUUID(),
+    gen: generation,
+  };
+  return signPayload(env, payload);
+}
+
+/** Hash client IP with HMAC-SHA-256 so raw IPs are never stored (design 17.6). */
+export async function requestIpHash(env: Env, request: Request): Promise<string> {
+  const ip =
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+    "unknown";
+  return hmacHex(env.SESSION_SECRET, `bydel:admin-ip:v1:${ip}`);
+}
+
+export function sanitizeUserAgent(request: Request): string {
+  const raw = request.headers.get("user-agent") ?? "";
+  return raw.replace(/[\r\n\t]+/g, " ").trim().slice(0, 180) || "unknown";
+}
+
+export interface IssuedSession {
+  token: string;
+  jti: string;
+  maxAgeSec: number;
+  expiresAt: number;
+}
+
+/** Issue a signed admin session cookie and persist its tracking row in D1 for timeouts and revocation. */
+export async function issueAdminSession(
+  env: Env,
+  request: Request,
+  generation: number,
+  opts: { nowSec?: number } = {},
+): Promise<IssuedSession> {
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const sec = await readAdminSecuritySettings(env);
+  const absoluteSec = Math.min(Math.max(sec.sessionAbsoluteSec, MIN_SESSION_ABSOLUTE_SEC), MAX_SESSION_SEC);
+  const jti = crypto.randomUUID();
+  const expiresAt = nowSec + absoluteSec;
+  const token = await signSession(env, generation, { nowSec, absoluteSec, jti });
+  const ipHash = await requestIpHash(env, request);
+  const userAgent = sanitizeUserAgent(request);
+
+  await insertAdminSession(env, {
+    jti,
+    generation,
+    created_at: nowSec,
+    last_seen: nowSec,
+    expires_at: expiresAt,
+    user_agent: userAgent,
+    ip_hash: ipHash,
+  });
+
+  return { token, jti, maxAgeSec: absoluteSec, expiresAt };
+}
+
+export async function decodeVerifiedPayload(
+  env: Env,
+  token: string | undefined,
+): Promise<SessionPayload | null> {
+  if (!token || !token.includes(".")) return null;
   const [body, sig] = token.split(".", 2) as [string, string];
   try {
     const key = await hmacKey(env.SESSION_SECRET);
     const valid = await crypto.subtle.verify("HMAC", key, fromB64url(sig), enc.encode(body));
-    if (!valid) return false;
+    if (!valid) return null;
     const payload = JSON.parse(new TextDecoder().decode(fromB64url(body))) as SessionPayload;
-    if (payload.sub !== "admin" || payload.gen !== generation) return false;
-    return payload.exp > Math.floor(Date.now() / 1000);
+    if (payload.sub !== "admin" || typeof payload.jti !== "string" || typeof payload.exp !== "number") {
+      return null;
+    }
+    return payload;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function sessionCookie(token: string): string {
-  const maxAge = SESSION_DAYS * 86_400;
-  return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+export interface VerifiedSessionResult {
+  valid: boolean;
+  reason?: "missing" | "invalid" | "generation" | "revoked" | "expired_absolute" | "expired_idle";
+  jti?: string;
+}
+
+export async function verifySessionDetailed(
+  env: Env,
+  token: string | undefined,
+  generation: number,
+  opts: { nowSec?: number; touch?: boolean } = {},
+): Promise<VerifiedSessionResult> {
+  if (!token) return { valid: false, reason: "missing" };
+  const payload = await decodeVerifiedPayload(env, token);
+  if (!payload) return { valid: false, reason: "invalid" };
+  if (payload.gen !== generation) return { valid: false, reason: "generation" };
+
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  if (payload.exp <= nowSec) return { valid: false, reason: "expired_absolute" };
+
+  const row = await getAdminSession(env, payload.jti);
+  if (!row) return { valid: false, reason: "revoked" };
+  if (row.revoked_at !== null || row.generation !== generation) return { valid: false, reason: "revoked" };
+  if (row.expires_at <= nowSec) return { valid: false, reason: "expired_absolute" };
+
+  const sec = await readAdminSecuritySettings(env);
+  const idleSec = Math.min(Math.max(sec.sessionIdleSec, MIN_SESSION_IDLE_SEC), MAX_SESSION_SEC);
+  if (nowSec - row.last_seen > idleSec) {
+    await revokeAdminSession(env, row.jti, nowSec);
+    return { valid: false, reason: "expired_idle" };
+  }
+
+  if (opts.touch !== false && nowSec > row.last_seen) {
+    await touchAdminSession(env, row.jti, nowSec);
+  }
+  return { valid: true, jti: row.jti };
+}
+
+export async function verifySession(
+  env: Env,
+  token: string | undefined,
+  generation: number,
+  opts: { nowSec?: number; touch?: boolean } = {},
+): Promise<boolean> {
+  const res = await verifySessionDetailed(env, token, generation, opts);
+  return res.valid;
+}
+
+export function sessionCookie(token: string, maxAgeSec = DEFAULT_SESSION_ABSOLUTE_SEC): string {
+  return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeSec}`;
 }
 
 export function clearCookie(): string {
-  return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 }
 
 export function readCookie(request: Request, name: string): string | undefined {
@@ -173,9 +316,14 @@ export function readCookie(request: Request, name: string): string | undefined {
 
 export const sessionToken = (request: Request): string | undefined => readCookie(request, COOKIE);
 
-export async function isAdmin(request: Request, env: Env, state?: AdminPasswordState): Promise<boolean> {
+export async function isAdmin(
+  request: Request,
+  env: Env,
+  state?: AdminPasswordState,
+  opts: { nowSec?: number; touch?: boolean } = {},
+): Promise<boolean> {
   const current = state ?? (await adminPasswordState(env));
-  return verifySession(env, sessionToken(request), current.generation);
+  return verifySession(env, sessionToken(request), current.generation, opts);
 }
 
 /**
@@ -185,10 +333,18 @@ export async function isAdmin(request: Request, env: Env, state?: AdminPasswordS
 export async function requireAdmin(
   request: Request,
   env: Env,
-  opts: { allowDefaultPassword?: boolean; state?: AdminPasswordState } = {},
+  opts: { allowDefaultPassword?: boolean; state?: AdminPasswordState; nowSec?: number } = {},
 ): Promise<Response | null> {
   const state = opts.state ?? (await adminPasswordState(env));
-  if (!(await isAdmin(request, env, state))) return fail("unauthorized", 401);
+  const check = await verifySessionDetailed(env, sessionToken(request), state.generation, {
+    nowSec: opts.nowSec,
+  });
+  if (!check.valid) {
+    if (check.reason === "expired_idle" || check.reason === "expired_absolute") {
+      return fail(check.reason, 401);
+    }
+    return fail("unauthorized", 401);
+  }
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD" && request.headers.get(ADMIN_HEADER) !== "1") {
     return fail("missing_admin_header", 403);
@@ -197,8 +353,88 @@ export async function requireAdmin(
   return null;
 }
 
+/** End all admin sessions everywhere by bumping session generation and revoking all session rows. */
+export async function revokeAllSessions(
+  env: Env,
+  state: AdminPasswordState,
+  opts: { nowSec?: number } = {},
+): Promise<{ generation: number; revokedCount: number }> {
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const generation = Math.max(nowSec, state.generation + 1);
+  await writeAdminSessionGeneration(env, generation);
+  const revokedCount = await revokeAllAdminSessions(env, nowSec);
+  return { generation, revokedCount };
+}
+
+/** Check if the caller's IP (or the global login bucket) is currently locked out. */
+export async function checkLoginLockout(
+  env: Env,
+  request: Request,
+  nowSec = Math.floor(Date.now() / 1000),
+): Promise<{ locked: boolean; retryAfter: number }> {
+  const ipKey = `ip:${await requestIpHash(env, request)}`;
+  const [ipRow, globalRow] = await Promise.all([
+    getLoginAttempt(env, ipKey),
+    getLoginAttempt(env, "global"),
+  ]);
+  const lockedUntil = Math.max(ipRow?.locked_until ?? 0, globalRow?.locked_until ?? 0);
+  if (lockedUntil > nowSec) {
+    return { locked: true, retryAfter: lockedUntil - nowSec };
+  }
+  return { locked: false, retryAfter: 0 };
+}
+
+/** Record a failed login attempt for per-IP and global lockout buckets. */
+export async function recordLoginFailure(
+  env: Env,
+  request: Request,
+  nowSec = Math.floor(Date.now() / 1000),
+): Promise<{ locked: boolean; retryAfter: number; failures: number }> {
+  const ipKey = `ip:${await requestIpHash(env, request)}`;
+
+  const bump = async (key: string, maxAttempts: number) => {
+    const existing = await getLoginAttempt(env, key);
+    const inWindow = existing && nowSec - existing.first_fail_at <= LOCKOUT_WINDOW_SEC;
+    const failures = inWindow ? existing.failures + 1 : 1;
+    const firstFailAt = inWindow ? existing.first_fail_at : nowSec;
+    let lockedUntil = existing && existing.locked_until > nowSec ? existing.locked_until : 0;
+    if (failures >= maxAttempts) {
+      const over = failures - maxAttempts;
+      const duration = Math.min(LOCKOUT_BASE_SEC * 2 ** Math.min(over, 3), LOCKOUT_MAX_SEC);
+      lockedUntil = Math.max(lockedUntil, nowSec + duration);
+    }
+    await upsertLoginAttempt(env, {
+      key,
+      failures,
+      first_fail_at: firstFailAt,
+      locked_until: lockedUntil,
+      updated_at: nowSec,
+    });
+    return { failures, lockedUntil };
+  };
+
+  const [ipRes, globalRes] = await Promise.all([
+    bump(ipKey, LOCKOUT_MAX_ATTEMPTS),
+    bump("global", LOCKOUT_GLOBAL_MAX_ATTEMPTS),
+  ]);
+
+  const lockedUntil = Math.max(ipRes.lockedUntil, globalRes.lockedUntil);
+  return {
+    locked: lockedUntil > nowSec,
+    retryAfter: lockedUntil > nowSec ? lockedUntil - nowSec : 0,
+    failures: ipRes.failures,
+  };
+}
+
+export async function clearLoginFailures(env: Env, request: Request): Promise<void> {
+  const ipKey = `ip:${await requestIpHash(env, request)}`;
+  await clearLoginAttempt(env, ipKey);
+}
+
 export function jsonWithCookie(body: unknown, cookie: string): Response {
   const res = json(body);
   res.headers.append("set-cookie", cookie);
   return res;
 }
+
+export { DEFAULT_SESSION_IDLE_SEC, DEFAULT_SESSION_ABSOLUTE_SEC };

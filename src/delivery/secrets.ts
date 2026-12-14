@@ -28,8 +28,9 @@ function base64ToBytes(b64: string): Uint8Array {
 
 async function deriveKey(env: Env): Promise<CryptoKey> {
   let rawMaterial: Uint8Array;
-  if (env.SECRETS_KEY && env.SECRETS_KEY.trim()) {
-    rawMaterial = encoder.encode(`bydel:secrets-key:v1:${env.SECRETS_KEY.trim()}`);
+  const configuredKey = env.SECRETS_KEY?.trim() || env.BYDEL_ENCRYPTION_KEY?.trim();
+  if (configuredKey) {
+    rawMaterial = encoder.encode(`bydel:secrets-key:v1:${configuredKey}`);
   } else {
     if (!warnedFallback) {
       warnedFallback = true;

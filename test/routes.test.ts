@@ -15,7 +15,7 @@ describe("router integration", () => {
     const body = (await res.json()) as { ok: boolean; version: string; schema_version: number };
     expect(body.ok).toBe(true);
     expect(body.version).toBe("0.0.0");
-    expect(body.schema_version).toBe(9);
+    expect(body.schema_version).toBe(10);
   });
 
   it("handles /p/default/v1/subscribe and legacy /api/newsletter/subscribe", async () => {
