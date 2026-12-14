@@ -18,6 +18,9 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- Admin: built-in email dashboard (overview with deltas and charts, message log with search and CSV, message detail with delivery timeline, connections health, domains, suppressions, problems) for all projects or one, with filters kept in the URL.
+- Admin: sequences section (presets, multi-step editor with delays and conditions, live preview, ordered outbox test run, activate/pause/resume/delete, per-step numbers, enrollments).
+- Admin: API tokens screen (create with one-time copy, revoke, approve CLI logins) and People screen (export or erase one address across all projects).
 - Scheduled campaigns (up to a year ahead; reschedule or cancel before sending starts) and per-project send windows (days, hours and an IANA time zone, DST-safe). Campaign and sequence sends outside the window wait for the next opening; confirmation, welcome and transactional sends never wait.
 - Release posts to draft campaigns: `POST /api/admin/campaign-drafts` lets a `draft`-scoped admin token turn a Markdown or HTML post into a draft campaign, idempotently and without ever sending; `bydel campaigns draft --from-file post.md` uses it.
 - `bydel` command-line tool with `bydel login` (browser or device code), scoped admin API tokens (read, draft, admin, optionally limited to one project) and an Admin API OpenAPI spec.
