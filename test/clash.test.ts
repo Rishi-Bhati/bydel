@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
-import { addSuppression, scope, sequenceScope, type ProjectScope } from "../src/data";
+import { addSuppression, scope, sequenceScope, setInstanceDefault, type ProjectScope } from "../src/data";
 import { runCron } from "../src/cron";
 import { createValidatedSequence, onSubscriberConfirmed } from "../src/sequences";
 import { linkToken, newConfirmToken, nonceHash } from "../src/tokens";
@@ -149,14 +149,79 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
   },
 
   async deleteSubscriber({ fixture, scopeA, scopeB }) {
+    for (const [db, projectId, tag] of [
+      [scopeA, fixture.projectA, "a"],
+      [scopeB, fixture.projectB, "b"],
+    ] as const) {
+      await db.insertOutbox([
+        {
+          id: `outbox-delete-${tag}`,
+          categoryId: fixture.sharedCategoryId,
+          to: fixture.sharedEmail,
+          from: "news@example.com",
+          subject: `Outbox ${tag}`,
+          html: "<p>x</p>",
+          text: "x",
+          createdAt: T1,
+        },
+      ]);
+      await db.recordInstallEvent({
+        installId: fixture.sharedInstallId,
+        event: "prompt_shown",
+        platform: "linux",
+        version: "1.0.0",
+        buildChannel: "stable",
+        at: T1,
+      });
+      await env.DB.prepare(
+        "INSERT INTO config_history (project_id, entity, entity_id, before_json, after_json, changed_at) VALUES (?, 'suppression', ?, NULL, NULL, ?)",
+      )
+        .bind(projectId, fixture.sharedEmail, T1)
+        .run();
+    }
+
     await scopeA.deleteSubscriber(fixture.sharedSubscriberId);
     expect(await scopeA.subscriberById(fixture.sharedSubscriberId)).toBeNull();
     expect(await scopeA.findInstallSubscriber(fixture.sharedInstallId)).toBeNull();
+    expect(await scopeA.listOutbox(10)).toHaveLength(0);
+    expect(
+      (
+        await env.DB.prepare("SELECT COUNT(*) AS n FROM install_events WHERE project_id = ?")
+          .bind(fixture.projectA)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(0);
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM config_history WHERE project_id = ? AND entity = 'suppression'",
+        )
+          .bind(fixture.projectA)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(0);
 
     const b = await scopeB.subscriberById(fixture.sharedSubscriberId);
     expect(b?.name).toBe("Beta Project Reader");
     expect(b?.status).toBe("subscribed");
     expect(await scopeB.findInstallSubscriber(fixture.sharedInstallId)).toBe(fixture.sharedSubscriberId);
+    expect(await scopeB.listOutbox(10)).toHaveLength(1);
+    expect(
+      (
+        await env.DB.prepare("SELECT COUNT(*) AS n FROM install_events WHERE project_id = ?")
+          .bind(fixture.projectB)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(2);
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM config_history WHERE project_id = ? AND entity = 'suppression'",
+        )
+          .bind(fixture.projectB)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(1);
     const [bView] = await scopeB.decorateSubscribers([b!]);
     expect(bView?.platforms).toHaveLength(1);
     expect(bView?.linkedInstalls).toBe(1);
@@ -184,6 +249,26 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     });
     await ctx.scopeA.touchPlatform(expiredId, "linux", "1.0.0", "stable", oldAt);
     await ctx.scopeA.linkInstall("inst-expired-clash", expiredId, "linux", "1.0.0", "stable", oldAt);
+    await ctx.scopeA.recordInstallEvent({
+      installId: "inst-expired-clash",
+      event: "prompt_shown",
+      platform: "linux",
+      version: "1.0.0",
+      buildChannel: "stable",
+      at: oldAt,
+    });
+    await ctx.scopeA.insertOutbox([
+      {
+        id: "outbox-expired-a",
+        categoryId: ctx.fixture.sharedCategoryId,
+        to: "expired-pending@example.com",
+        from: "news@example.com",
+        subject: "Confirm",
+        html: "<p>confirm</p>",
+        text: "confirm",
+        createdAt: oldAt,
+      },
+    ]);
 
     await ctx.scopeB.createSubscriber({
       id: expiredId,
@@ -200,13 +285,49 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     });
     await ctx.scopeB.touchPlatform(expiredId, "linux", "1.0.0", "beta", oldAt);
     await ctx.scopeB.linkInstall("inst-expired-clash", expiredId, "linux", "1.0.0", "beta", oldAt);
+    await ctx.scopeB.recordInstallEvent({
+      installId: "inst-expired-clash",
+      event: "prompt_shown",
+      platform: "linux",
+      version: "1.0.0",
+      buildChannel: "beta",
+      at: oldAt,
+    });
+    await ctx.scopeB.insertOutbox([
+      {
+        id: "outbox-expired-b",
+        categoryId: ctx.fixture.sharedCategoryId,
+        to: "expired-pending@example.com",
+        from: "news@example.com",
+        subject: "Confirm",
+        html: "<p>confirm</p>",
+        text: "confirm",
+        createdAt: oldAt,
+      },
+    ]);
 
     const deleted = await ctx.scopeA.cleanupExpiredPending("2026-12-09T00:00:00.000Z");
-    expect(deleted).toBe(1);
+    expect(deleted).toEqual(["expired-pending@example.com"]);
     expect(await ctx.scopeA.subscriberById(expiredId)).toBeNull();
     expect(await ctx.scopeA.findInstallSubscriber("inst-expired-clash")).toBeNull();
+    expect(await ctx.scopeA.listOutbox(10)).toHaveLength(0);
+    expect(
+      (
+        await env.DB.prepare("SELECT COUNT(*) AS n FROM install_events WHERE project_id = ? AND install_id = ?")
+          .bind(ctx.fixture.projectA, "inst-expired-clash")
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(0);
     expect((await ctx.scopeB.subscriberById(expiredId))?.status).toBe("pending");
     expect(await ctx.scopeB.findInstallSubscriber("inst-expired-clash")).toBe(expiredId);
+    expect(await ctx.scopeB.listOutbox(10)).toHaveLength(1);
+    expect(
+      (
+        await env.DB.prepare("SELECT COUNT(*) AS n FROM install_events WHERE project_id = ? AND install_id = ?")
+          .bind(ctx.fixture.projectB, "inst-expired-clash")
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(2);
   },
 
   async listSubscribers({ scopeA, scopeB }) {
@@ -1631,8 +1752,26 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeB.getReconfirmCampaign("rc-state"))?.status).toBe("sending");
   },
 
-  async confirmReconfirmRecipient({ fixture, scopeA, scopeB }) {
+  async confirmReconfirmRecipient({ scopeA, scopeB }) {
+    const subId = "88000000-0000-4000-8000-000000000010";
     for (const s of [scopeA, scopeB]) {
+      await s.createSubscriber({
+        id: subId,
+        email: "conf-shared@example.com",
+        name: "Confirm Shared",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "app",
+        source: "app",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        confirmedAt: T1,
+        consentMethod: "single_opt_in",
+        consentSource: "app",
+        consentAt: T1,
+        at: T1,
+      });
       await s.createReconfirmCampaign({
         id: "rc-conf",
         subject: "S",
@@ -1645,12 +1784,14 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
         at: T1,
       });
       await s.addReconfirmRecipients("rc-conf", [
-        { subscriberId: fixture.sharedSubscriberId, email: fixture.sharedEmail, tokenHash: "hc" },
+        { subscriberId: subId, email: "conf-shared@example.com", tokenHash: "hc" },
       ]);
     }
-    expect(await scopeA.confirmReconfirmRecipient("rc-conf", fixture.sharedSubscriberId, T2)).toBe("confirmed");
-    expect((await scopeA.getReconfirmRecipient("rc-conf", fixture.sharedSubscriberId))?.status).toBe("confirmed");
-    expect((await scopeB.getReconfirmRecipient("rc-conf", fixture.sharedSubscriberId))?.status).toBe("pending");
+    expect(await scopeA.confirmReconfirmRecipient("rc-conf", subId, T2)).toBe("confirmed");
+    expect((await scopeA.getReconfirmRecipient("rc-conf", subId))?.status).toBe("confirmed");
+    expect((await scopeA.subscriberById(subId))?.consent_method).toBe("double_opt_in");
+    expect((await scopeB.getReconfirmRecipient("rc-conf", subId))?.status).toBe("pending");
+    expect((await scopeB.subscriberById(subId))?.consent_method).toBe("single_opt_in");
   },
 
   async finalizeReconfirmCampaign({ scopeA, scopeB }) {
@@ -4154,6 +4295,10 @@ describe("9.1 clash suite: scheduled campaigns and send windows", () => {
     // differing only by their send_windows (A closed, B open)!
     await ctx.scopeA.updateCampaignFields(sharedCampaignId, ["scheduled_at = ?"], [testNowIso], testNowIso);
     await ctx.scopeB.updateCampaignFields(sharedCampaignId, ["scheduled_at = ?"], [testNowIso], testNowIso);
+
+    // Keep this send-window test independent of retention: the simulated clock is 2027 while the
+    // outbox rows are written with the real clock, so the default 90-day window would prune them.
+    await setInstanceDefault(env, "retention_days", "3650");
 
     const cronRes = await runCron(env, { nowMs: testNowMs });
 

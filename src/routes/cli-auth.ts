@@ -34,7 +34,7 @@ import {
   timingSafeEqual,
 } from "../auth";
 import { isValidAdminScope } from "../admin-scopes";
-import { ADMIN_CSP, esc, fail, html, json, readJson, str } from "../http";
+import { ADMIN_CSP, esc, fail, html, JSON_BODY_SMALL_MAX_BYTES, json, readJson, str } from "../http";
 import { checkRateLimit } from "../ratelimit";
 
 export const CLI_AUTH_CODE_TTL_SEC = 120; // 2 minutes
@@ -239,7 +239,7 @@ export async function handleCliAuthApi(
         { "retry-after": String(rl.retryAfter) },
       );
     }
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
 
     const code = str(body.code, 256);
@@ -320,7 +320,7 @@ export async function handleCliAuthApi(
         { "retry-after": String(rl.retryAfter) },
       );
     }
-    const body = (await readJson(request)) ?? {};
+    const body = (await readJson(request, JSON_BODY_SMALL_MAX_BYTES)) ?? {};
     const label = sanitizeDeviceLabel(body.label);
     const scopeRaw = body.scope === undefined ? "draft" : str(body.scope, 20).toLowerCase();
     if (!isValidAdminScope(scopeRaw)) {
@@ -385,7 +385,7 @@ export async function handleCliAuthApi(
         { "retry-after": String(rl.retryAfter) },
       );
     }
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
     const deviceCode = str(body.device_code, 256);
     if (!deviceCode) return fail("device_code_required", 400);
@@ -481,7 +481,7 @@ export async function handleCliAuthApi(
       return fail("session_required", 403);
     }
 
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     if (!body) return fail("invalid_body", 400);
     const nowSec = Math.floor(Date.now() / 1000);
 

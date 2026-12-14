@@ -8,7 +8,7 @@ import type { Env } from "../env";
 import { now, uuid } from "../env";
 import { LIMITS, getProject, scope, type CampaignRow, type CategoryType } from "../data";
 import { IMPORTANT_WARNING_TEXT, checkCampaignCategoryAllowed } from "../email-config";
-import { fail, isHttpUrl, json, readJson, str } from "../http";
+import { fail, isHttpUrl, json, JSON_BODY_CONTENT_MAX_BYTES, readJson, str } from "../http";
 import type { AdminPrincipal } from "../admin-scopes";
 import { htmlToMarkdown } from "../campaign-drafts";
 
@@ -37,7 +37,7 @@ export async function handleCampaignDraftAdmin(
   if (rest !== "/campaign-drafts") return null;
   if (method !== "POST") return fail("method_not_allowed", 405);
 
-  const body = await readJson(request);
+  const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) return fail("invalid_body");
 
   const projectId = str(body.project, 32);

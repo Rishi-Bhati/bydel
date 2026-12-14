@@ -430,3 +430,75 @@ export async function releaseConfirmationThrottle(
     nowSec: Math.floor(nowMs / 1000),
   });
 }
+
+/**
+ * Hosted page limits (security audit 4, F2): the token pages render a full HTML shell, read D1 and
+ * (for token pages) derive a per-project HMAC key before any state check, so they are capped per
+ * IP + project and per project overall. Limits are per 600 s window and generous for real people:
+ * a person opens a page a handful of times. The one-click unsubscribe POST (RFC 8058) is the most
+ * generous because mail providers send it from shared egress IPs, and a refused unsubscribe is a
+ * worse outcome than some extra load. The instance-wide `global:public` bucket is not charged here,
+ * so these pages never eat into the /v1 API budget of the same IP.
+ */
+export const HOSTED_PAGE_RATE_LIMITS = {
+  windowSeconds: 600,
+  subscribe: { perIpProject: 120, perProjectOverall: 6000 },
+  pageGet: { perIpProject: 60, perProjectOverall: 6000 },
+  pagePost: { perIpProject: 30, perProjectOverall: 3000 },
+  unsubscribePost: { perIpProject: 300, perProjectOverall: 20000 },
+} as const;
+
+type HostedPageKind = "subscribe" | "confirm" | "reconfirm" | "unsubscribe" | "manage";
+
+function hostedPageKind(path: string): HostedPageKind | null {
+  switch (path) {
+    case "/subscribe":
+      return "subscribe";
+    case "/subscribe/confirm":
+      return "confirm";
+    case "/reconfirm":
+    case "/subscribe/reconfirm":
+      return "reconfirm";
+    case "/unsubscribe":
+    case "/subscribe/unsubscribe":
+      return "unsubscribe";
+    case "/manage":
+    case "/subscribe/manage":
+      return "manage";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Charge the hosted-page buckets for `path` (a project subpath). Returns null for any other path or
+ * method, so callers can run it unconditionally before routing.
+ */
+export async function checkHostedPageRateLimit(
+  env: Env,
+  request: Request,
+  projectId: string,
+  path: string,
+  method: string,
+  nowMs = Date.now(),
+): Promise<RateLimitResult | null> {
+  const kind = hostedPageKind(path);
+  if (!kind) return null;
+  const m = method.toUpperCase();
+  if (m !== "GET" && m !== "POST") return null;
+  const tier =
+    kind === "subscribe"
+      ? HOSTED_PAGE_RATE_LIMITS.subscribe
+      : m === "GET"
+        ? HOSTED_PAGE_RATE_LIMITS.pageGet
+        : kind === "unsubscribe"
+          ? HOSTED_PAGE_RATE_LIMITS.unsubscribePost
+          : HOSTED_PAGE_RATE_LIMITS.pagePost;
+  const action = `${projectId}:page:${kind}:${m.toLowerCase()}`;
+  const windowSeconds = HOSTED_PAGE_RATE_LIMITS.windowSeconds;
+  const ipCheck = await checkBucket(env, clientIp(request, env), action, tier.perIpProject, windowSeconds, nowMs);
+  if (!ipCheck.allowed) return { ...ipCheck, tier: "ip_project" };
+  const overall = await checkBucket(env, "*", `${action}:overall`, tier.perProjectOverall, windowSeconds, nowMs);
+  if (!overall.allowed) return { ...overall, tier: "project_overall" };
+  return { allowed: true, retryAfter: ipCheck.retryAfter };
+}

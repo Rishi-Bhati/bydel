@@ -107,6 +107,89 @@ export function scope(env: Env, projectId: string) {
   const run = (sql: string, ...args: unknown[]): Promise<D1Result> =>
     db.prepare(sql).bind(...args).run();
 
+  /**
+   * Erase everything one project stores about these subscriber rows (design 13, 17.2 and 21.9):
+   * subscriber-keyed tables, messages and their delivery events, outbox bodies (which carry live
+   * manage/unsubscribe tokens), install history, re-confirm recipients, and this project's
+   * suppression audit entries. The global suppression row is handled by
+   * `finalizeProjectPersonErasure()` in `people.ts`, which every caller runs next (it needs a
+   * cross-project read, so it does not belong in this project scope).
+   * Returns the normalized addresses removed.
+   */
+  async function purgeSubscriberData(ids: string[]): Promise<string[]> {
+    if (!ids.length) return [];
+    const idPlaceholders = ids.map(() => "?").join(",");
+    const rows = await all<{ id: string; email: string }>(
+      `SELECT id, email FROM subscribers WHERE project_id = ? AND id IN (${idPlaceholders})`,
+      projectId,
+      ...ids,
+    );
+    if (!rows.length) return [];
+    const emails = [...new Set(rows.map((row) => row.email.trim().toLowerCase()).filter(Boolean))];
+
+    const installs = await all<{ install_id: string }>(
+      `SELECT DISTINCT install_id FROM subscriber_installs
+       WHERE project_id = ? AND subscriber_id IN (${idPlaceholders})`,
+      projectId,
+      ...ids,
+    );
+    const installIds = [...new Set(installs.map((row) => row.install_id))];
+
+    const messageClauses = [`subscriber_id IN (${idPlaceholders})`];
+    const messageArgs: unknown[] = [projectId, ...ids];
+    if (emails.length) {
+      messageClauses.push(`lower(to_address) IN (${emails.map(() => "?").join(",")})`);
+      messageArgs.push(...emails);
+    }
+    const messages = await all<{ id: string }>(
+      `SELECT id FROM messages WHERE project_id = ? AND (${messageClauses.join(" OR ")})`,
+      ...messageArgs,
+    );
+    const messageIds = messages.map((row) => row.id);
+
+    const statements: D1PreparedStatement[] = [];
+    const pushIn = (
+      prefix: string,
+      values: string[],
+      suffix = "",
+      prefixArgs: unknown[] = [projectId],
+    ) => {
+      for (let i = 0; i < values.length; i += 80) {
+        const chunk = values.slice(i, i + 80);
+        statements.push(
+          db
+            .prepare(`${prefix} IN (${chunk.map(() => "?").join(",")})${suffix}`)
+            .bind(...prefixArgs, ...chunk),
+        );
+      }
+    };
+
+    // Delivery events first: they point at messages that are deleted below. Match by message id
+    // only (messages.id is a global primary key, and older event rows carry no project_id).
+    pushIn("DELETE FROM delivery_events WHERE message_id", messageIds, "", []);
+    pushIn("DELETE FROM messages WHERE project_id = ? AND id", messageIds);
+    pushIn("DELETE FROM mail_outbox WHERE project_id = ? AND lower(to_address)", emails);
+    pushIn("DELETE FROM install_events WHERE project_id = ? AND install_id", installIds);
+    pushIn("DELETE FROM reconfirm_recipients WHERE project_id = ? AND subscriber_id", ids);
+    pushIn("DELETE FROM reconfirm_recipients WHERE project_id = ? AND lower(email)", emails);
+    pushIn("DELETE FROM sequence_enrollments WHERE project_id = ? AND subscriber_id", ids);
+    pushIn("DELETE FROM sequence_pacing WHERE project_id = ? AND subscriber_id", ids);
+    pushIn("DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id", ids);
+    pushIn("DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id", ids);
+    pushIn("DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id", ids);
+    pushIn("DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id", ids);
+    pushIn(
+      "DELETE FROM config_history WHERE entity = 'suppression' AND project_id = ? AND lower(entity_id)",
+      emails,
+    );
+    pushIn("DELETE FROM subscribers WHERE project_id = ? AND id", ids);
+
+    for (let i = 0; i < statements.length; i += 40) {
+      await db.batch(statements.slice(i, i + 40));
+    }
+    return emails;
+  }
+
   function buildSubscriberWhere(filter: SubscriberFilterInput): { clause: string; args: unknown[] } {
     const where: string[] = ["s.project_id = ?"];
     const args: unknown[] = [projectId];
@@ -254,18 +337,18 @@ export function scope(env: Env, projectId: string) {
       return true;
     },
 
-    async deleteSubscriber(id: string): Promise<void> {
-      await db.batch([
-        db.prepare("DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
-        db.prepare("DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
-        db.prepare("DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
-        db.prepare("DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id = ?").bind(projectId, id),
-        db.prepare("DELETE FROM subscribers WHERE project_id = ? AND id = ?").bind(projectId, id),
-      ]);
+    /** Delete a subscriber and every row this project stores about them. Returns their email. */
+    async deleteSubscriber(id: string): Promise<string | null> {
+      const emails = await purgeSubscriberData([id]);
+      return emails[0] ?? null;
     },
 
-    /** Delete pending subscribers that were not confirmed within 7 days (design/17-security.md 17.2). */
-    async cleanupExpiredPending(nowIso = now(), limit = 500): Promise<number> {
+    /**
+     * Delete pending subscribers that were not confirmed within 7 days (design/17-security.md 17.2),
+     * with everything this project stores about them. Returns the erased addresses so the caller
+     * can finish with `finalizeProjectPersonErasure()`.
+     */
+    async cleanupExpiredPending(nowIso = now(), limit = 500): Promise<string[]> {
       const nowMs = Date.parse(nowIso);
       const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
       const cutoffNow = new Date(effectiveNowMs).toISOString();
@@ -284,31 +367,14 @@ export function scope(env: Env, projectId: string) {
         sevenDaysAgo,
         limit,
       );
-      if (!rows.length) return 0;
+      if (!rows.length) return [];
 
       const ids = rows.map((r) => r.id);
+      const emails: string[] = [];
       for (let i = 0; i < ids.length; i += 80) {
-        const chunk = ids.slice(i, i + 80);
-        const placeholders = chunk.map(() => "?").join(",");
-        await db.batch([
-          db
-            .prepare(`DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
-            .bind(projectId, ...chunk),
-          db
-            .prepare(`DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
-            .bind(projectId, ...chunk),
-          db
-            .prepare(`DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
-            .bind(projectId, ...chunk),
-          db
-            .prepare(`DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id IN (${placeholders})`)
-            .bind(projectId, ...chunk),
-          db
-            .prepare(`DELETE FROM subscribers WHERE project_id = ? AND id IN (${placeholders})`)
-            .bind(projectId, ...chunk),
-        ]);
+        emails.push(...(await purgeSubscriberData(ids.slice(i, i + 80))));
       }
-      return ids.length;
+      return emails;
     },
 
     async listSubscribers(
@@ -2186,41 +2252,58 @@ export function scope(env: Env, projectId: string) {
       if (!rec) return "not_found";
       if (rec.status === "confirmed") return "already";
 
-      const sub = await one<{ status: string }>(
-        "SELECT status FROM subscribers WHERE project_id = ? AND id = ?",
+      // A re-confirm link is bound to the state it was issued for: a still-subscribed single-opt-in
+      // person and an open recipient row (security audit 4, F5). A stale link must never undo a
+      // later unsubscribe, promote a pending (restarted) row, or touch a bounced/complained one.
+      if (rec.status !== "pending" && rec.status !== "sent") return "blocked";
+      const sub = await one<{ status: string; consent_method: string; unsubscribed_at: string | null }>(
+        "SELECT status, consent_method, unsubscribed_at FROM subscribers WHERE project_id = ? AND id = ?",
         projectId,
         subscriberId,
       );
       if (!sub) return "not_found";
-      if (sub.status === "bounced" || sub.status === "complained") return "blocked";
+      if (sub.status !== "subscribed") return "blocked";
+      // Already double opt-in by another path (for example unsubscribe, then a confirmed restart):
+      // nothing for this link to change.
+      if (sub.consent_method !== "single_opt_in") return "already";
+      const issuedAt = rec.sent_at;
+      // Unsubscribed after the link went out, even if an admin has since set the row back.
+      if (issuedAt && sub.unsubscribed_at !== null && sub.unsubscribed_at > issuedAt) return "blocked";
 
-      await db.batch([
+      const updates = await db.batch([
         db
           .prepare(
             `UPDATE reconfirm_recipients
              SET status = 'confirmed', confirmed_at = ?
-             WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
+             WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status IN ('pending', 'sent')
+               AND EXISTS (
+                 SELECT 1 FROM subscribers
+                 WHERE project_id = ? AND id = ? AND status = 'subscribed' AND consent_method = 'single_opt_in'
+               )`,
           )
-          .bind(at, projectId, campaignId, subscriberId),
+          .bind(at, projectId, campaignId, subscriberId, projectId, subscriberId),
         db
           .prepare(
             `UPDATE subscribers
              SET status = 'subscribed', consent_method = 'double_opt_in',
                  consent_at = ?, confirmed_at = ?, unsubscribed_at = NULL, updated_at = ?
-             WHERE project_id = ? AND id = ? AND status NOT IN ('bounced', 'complained')`,
+             WHERE project_id = ? AND id = ? AND status = 'subscribed' AND consent_method = 'single_opt_in'`,
           )
           .bind(at, at, at, projectId, subscriberId),
-        db
-          .prepare(
-            `UPDATE reconfirm_campaigns
-             SET confirmed_count = (
-               SELECT COUNT(*) FROM reconfirm_recipients
-               WHERE project_id = ? AND campaign_id = ? AND status = 'confirmed'
-             ), updated_at = ?
-             WHERE project_id = ? AND id = ?`,
-          )
-          .bind(projectId, campaignId, at, projectId, campaignId),
       ]);
+      if ((updates[1]?.meta.changes ?? 0) === 0) return "blocked";
+
+      await db
+        .prepare(
+          `UPDATE reconfirm_campaigns
+           SET confirmed_count = (
+             SELECT COUNT(*) FROM reconfirm_recipients
+             WHERE project_id = ? AND campaign_id = ? AND status = 'confirmed'
+           ), updated_at = ?
+           WHERE project_id = ? AND id = ?`,
+        )
+        .bind(projectId, campaignId, at, projectId, campaignId)
+        .run();
       return "confirmed";
     },
 

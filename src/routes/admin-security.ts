@@ -45,7 +45,7 @@ import {
 } from "../auth";
 import { type AdminPrincipal, isValidAdminScope } from "../admin-scopes";
 import { decryptString, encryptString } from "../delivery/secrets";
-import { esc, fail, json, ok, readJson, str } from "../http";
+import { esc, fail, JSON_BODY_SMALL_MAX_BYTES, json, ok, readJson, str } from "../http";
 import { sendMessage } from "../mail";
 import { checkRateLimit } from "../ratelimit";
 import {
@@ -231,7 +231,7 @@ export async function handleAdminSecurityRoutes(
   if ((rest === "/sessions/revoke-all" || rest === "/logout-all") && method === "POST") {
     const sessionDenied = requireBrowserSession(principal);
     if (sessionDenied) return sessionDenied;
-    const body = (await readJson(request)) ?? {};
+    const body = (await readJson(request, JSON_BODY_SMALL_MAX_BYTES)) ?? {};
     const keepCurrent = body.keep_current === true;
     const revokeTokens = body.revoke_tokens !== false;
     const state = await adminPasswordState(env);
@@ -298,7 +298,7 @@ export async function handleAdminSecurityRoutes(
       const gateDenied = await checkSecurityReauthGate(env, request, "admin_security_update");
       if (gateDenied) return gateDenied;
 
-      const body = await readJson(request);
+      const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
       if (!body) return fail("invalid_body", 400);
 
       const currentPassword = typeof body.current_password === "string" ? body.current_password : "";
@@ -442,7 +442,7 @@ export async function handleAdminSecurityRoutes(
     const gateDenied = await checkSecurityReauthGate(env, request, "admin_totp_setup");
     if (gateDenied) return gateDenied;
 
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     const currentPassword = typeof body?.current_password === "string" ? body.current_password : "";
     const pwDenied = await verifyCurrentPassword(env, request, currentPassword);
     if (pwDenied) return pwDenied;
@@ -465,7 +465,7 @@ export async function handleAdminSecurityRoutes(
     const gateDenied = await checkSecurityReauthGate(env, request, "admin_totp_enable");
     if (gateDenied) return gateDenied;
 
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     const currentPassword = typeof body?.current_password === "string" ? body.current_password : "";
     const pwDenied = await verifyCurrentPassword(env, request, currentPassword);
     if (pwDenied) return pwDenied;
@@ -522,7 +522,7 @@ export async function handleAdminSecurityRoutes(
     const gateDenied = await checkSecurityReauthGate(env, request, "admin_totp_disable");
     if (gateDenied) return gateDenied;
 
-    const body = await readJson(request);
+    const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
     const password = typeof body?.password === "string" ? body.password : "";
     const pwDenied = await verifyCurrentPassword(env, request, password);
     if (pwDenied) return pwDenied;
@@ -588,7 +588,7 @@ export async function handleAdminSecurityRoutes(
       });
     }
     if (method === "POST") {
-      const body = await readJson(request);
+      const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
       if (!body) return fail("invalid_body", 400);
       const label = str(body.label, 120);
       if (!label) return fail("label_required", 400);

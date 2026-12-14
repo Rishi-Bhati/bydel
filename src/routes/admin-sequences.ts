@@ -13,7 +13,7 @@ import {
   type ProjectRow,
   type SequenceEnrollmentStatus,
 } from "../data";
-import { fail, int, json, readJson, str } from "../http";
+import { fail, int, json, JSON_BODY_LARGE_MAX_BYTES, readJson, str } from "../http";
 import {
   activateSequence,
   copyPresetToProject,
@@ -50,7 +50,7 @@ export async function handleSequencesAdmin(
       return json({ ok: true, rows });
     }
     if (method === "POST") {
-      const body = await readJson(request);
+      const body = await readJson(request, JSON_BODY_LARGE_MAX_BYTES);
       if (!body) return fail("invalid_body");
       const res = await createValidatedSequence(env, project.id, {
         ...(body.id !== undefined ? { id: str(body.id, 64) } : {}),
@@ -79,7 +79,7 @@ export async function handleSequencesAdmin(
   // POST /sequences/preview
   if (subPath === "/sequences/preview") {
     if (method !== "POST") return fail("method_not_allowed", 405);
-    const body = (await readJson(request)) ?? {};
+    const body = (await readJson(request, JSON_BODY_LARGE_MAX_BYTES)) ?? {};
     const res = await previewSequenceStep(env, project.id, {
       categoryId: str(body.category_id, 64),
       subject: typeof body.subject === "string" ? body.subject.slice(0, LIMITS.subject) : undefined,
@@ -163,7 +163,7 @@ export async function handleSequencesAdmin(
           detail: "editing a non-draft sequence requires admin scope",
         });
       }
-      const body = await readJson(request);
+      const body = await readJson(request, JSON_BODY_LARGE_MAX_BYTES);
       if (!body) return fail("invalid_body");
       const res = await updateValidatedSequence(env, project.id, seqId, {
         ...(body.name !== undefined ? { name: str(body.name, 120) } : {}),
@@ -243,7 +243,7 @@ export async function handleSequencesAdmin(
     }
 
     if (method === "POST") {
-      const body = await readJson(request);
+      const body = await readJson(request, JSON_BODY_LARGE_MAX_BYTES);
       if (!body) return fail("invalid_body");
 
       let subscriberIds: string[] | undefined;

@@ -71,6 +71,7 @@ import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import { renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
+import { checkHostedPageRateLimit } from "../ratelimit";
 import { authenticateSendApiKey, handleProjectSend } from "../send-api";
 import {
   linkToken,
@@ -168,6 +169,21 @@ export async function handlePublic(
   const path = resolved.subpath;
   const method = request.method.toUpperCase();
   const db = scope(env, resolved.project.id);
+
+  // Hosted subscribe/confirm/reconfirm/unsubscribe/manage pages: per IP + project and per project
+  // caps before any D1 read or token crypto (security audit 4, F2). No token-state oracle in the 429.
+  const pageRl = await checkHostedPageRateLimit(env, request, resolved.project.id, path, method);
+  if (pageRl && !pageRl.allowed) {
+    const origin = url.origin || siteOrigin(env);
+    const body = simplePage({
+      origin,
+      brand: brandFromConfig(resolved.config.brand, origin),
+      title: "Too many requests",
+      heading: "Too many requests",
+      body: "This page has had too many requests from your network. Please wait a few minutes and try again.",
+    });
+    return html(body, 429, { "retry-after": String(pageRl.retryAfter), "x-robots-tag": "noindex, nofollow" });
+  }
 
   // --- Embed script (C2) --------------------------------------------------
   if (path === "/embed/v1.js") {

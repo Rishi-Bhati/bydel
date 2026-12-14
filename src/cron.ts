@@ -2,6 +2,7 @@ import type { Env } from "./env";
 import {
   cleanupAllTurnstileUsedTokens,
   cleanupPublicRequestHourly,
+  finalizeProjectPersonErasure,
   listDueAutoUnsubscribeReconfirmCampaigns,
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
@@ -82,6 +83,7 @@ export interface CronRunResult {
   reconfirmUnsubscribed: number;
   retentionMessagesDeleted: number;
   retentionEventsDeleted: number;
+  retentionOutboxDeleted: number;
   securityDigest: DailyDigestResult;
 }
 
@@ -113,7 +115,11 @@ export async function runCron(
   let deletedPending = 0;
   const projectsWithExpired = await listProjectsWithExpiredPending(env, nowIso);
   for (const projectId of projectsWithExpired) {
-    deletedPending += await scope(env, projectId).cleanupExpiredPending(nowIso);
+    // Erase everything the project stored about each expired signup, then its suppression row
+    // (security audit 4, F1).
+    const erased = await scope(env, projectId).cleanupExpiredPending(nowIso);
+    await finalizeProjectPersonErasure(env, projectId, erased);
+    deletedPending += erased.length;
   }
 
   // 3. Campaign batches: normal before bulk, round-robin over projects (respecting scheduled_at & send windows)
@@ -237,6 +243,7 @@ export async function runCron(
   return {
     retentionMessagesDeleted: retention.messages_deleted,
     retentionEventsDeleted: retention.events_deleted,
+    retentionOutboxDeleted: retention.outbox_deleted,
     recoveredUnknown: recovered.length,
     deletedPending,
     outcomes,

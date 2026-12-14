@@ -4,8 +4,10 @@ import {
   canonicalizePathname,
   fail,
   html,
+  isPayloadTooLargeError,
   json,
   nonCanonicalPathResponse,
+  payloadTooLarge,
   withAdminSecurityHeaders,
   withEmailPreviewHeaders,
 } from "./http";
@@ -19,6 +21,26 @@ import { handleWebhook } from "./routes/webhook";
 import { runCron } from "./cron";
 
 const APP_VERSION = "0.0.0";
+
+/**
+ * Public routes (including the send API) read bodies through the capped readJson, which throws
+ * before parsing an oversized body: answer 413 payload_too_large (security audit 4, F3).
+ * Admin routes catch the same error in handleAdmin.
+ */
+async function publicRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+  resolved: Parameters<typeof handlePublic>[3],
+  ctx: ExecutionContext,
+): Promise<Response> {
+  try {
+    return await handlePublic(request, env, url, resolved, ctx);
+  } catch (error) {
+    if (isPayloadTooLargeError(error)) return payloadTooLarge();
+    throw error;
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -84,14 +106,14 @@ export default {
     if (path === "/p" || path.startsWith("/p/")) {
       const resolved = await resolveProject(env, url);
       if (!resolved.ok) return fail(resolved.error, resolved.status);
-      return handlePublic(request, env, url, resolved, ctx);
+      return publicRoute(request, env, url, resolved, ctx);
     }
 
     // Host-mapped custom domains serving /v1/* (strict: no default fallback).
     if (path.startsWith("/v1/")) {
       const resolved = await resolveProject(env, url);
       if (!resolved.ok) return fail(resolved.error, resolved.status);
-      return handlePublic(request, env, url, resolved, ctx);
+      return publicRoute(request, env, url, resolved, ctx);
     }
 
     // Public pages, embed script, and legacy unprefixed routes (host-mapped first, fallback to default).
@@ -106,7 +128,7 @@ export default {
     ) {
       const resolved = await resolveProject(env, url, { fallbackToDefault: true });
       if (!resolved.ok) return fail(resolved.error, resolved.status);
-      return handlePublic(request, env, url, resolved, ctx);
+      return publicRoute(request, env, url, resolved, ctx);
     }
 
     // Static assets are served before the Worker; anything left is a 404.

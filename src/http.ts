@@ -86,15 +86,105 @@ export function redirect(location: string, status = 303): Response {
   });
 }
 
-export async function readJson(request: Request): Promise<Json | null> {
-  const type = request.headers.get("content-type") ?? "";
+/** Default cap for admin, setup and API JSON/form bodies (256 KiB). */
+export const JSON_BODY_MAX_BYTES = 256 * 1024;
+/** Cap for credential-bearing bodies: login, password, TOTP, CLI auth and setup tokens. */
+export const JSON_BODY_SMALL_MAX_BYTES = 64 * 1024;
+/**
+ * Cap for single-document content writes: campaigns, templates, layouts, previews, re-confirm
+ * campaigns, campaign drafts and the send API (bodies are <= 100,000 characters, LIMITS.body,
+ * which can be ~400 KB as UTF-8 plus JSON escaping).
+ */
+export const JSON_BODY_CONTENT_MAX_BYTES = 1024 * 1024;
+/**
+ * Cap for bulk writes only: configuration import bundles (every project's templates and layouts)
+ * and sequences (up to 50 steps of LIMITS.body each). Kept below the Node transport ceiling.
+ */
+export const JSON_BODY_LARGE_MAX_BYTES = 8 * 1024 * 1024;
+
+export class PayloadTooLargeError extends Error {
+  constructor() {
+    super("payload_too_large");
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+export function isPayloadTooLargeError(error: unknown): boolean {
+  return (
+    error instanceof PayloadTooLargeError ||
+    (error instanceof Error && error.name === "PayloadTooLargeError")
+  );
+}
+
+/** 413 used by every bounded body reader (public API, webhooks, admin JSON). */
+export function payloadTooLarge(): Response {
+  return fail("payload_too_large", 413);
+}
+
+async function readBoundedRequestBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const lenHeader = request.headers.get("content-length");
+  if (lenHeader !== null) {
+    const parsedLen = Number.parseInt(lenHeader.trim(), 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) throw new PayloadTooLargeError();
+  }
+  const stream = request.body;
+  if (!stream) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    if (type.includes("application/json")) {
-      const value = await request.json();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Read a JSON or form body with a byte cap before parsing (F3, security audit 4).
+ * Throws `PayloadTooLargeError` so every caller's router can answer 413 before any
+ * expensive validation or parsing runs. Defaults to 256 KiB; credential and config
+ * import routes pass their own constants.
+ */
+export async function readJson(
+  request: Request,
+  maxBytes = JSON_BODY_MAX_BYTES,
+): Promise<Json | null> {
+  const type = request.headers.get("content-type") ?? "";
+  const lowerType = type.toLowerCase();
+  let raw: Uint8Array;
+  try {
+    raw = await readBoundedRequestBytes(request, maxBytes);
+  } catch (error) {
+    if (isPayloadTooLargeError(error)) throw error;
+    return null;
+  }
+  try {
+    if (lowerType.includes("application/json")) {
+      const text = new TextDecoder().decode(raw);
+      const value = JSON.parse(text);
       return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;
     }
-    // HTML forms post urlencoded bodies to the confirm/unsubscribe pages.
-    const form = await request.formData();
+    // HTML forms post urlencoded (or multipart) bodies to the confirm/unsubscribe pages. Any other
+    // content type (text/plain included) fails to parse and yields null, exactly as before the cap:
+    // a JSON body is only ever read from an explicit application/json request.
+    const form = await new Response(raw, { headers: { "content-type": type } }).formData();
     const out: Json = {};
     for (const [k, v] of form.entries()) if (typeof v === "string") out[k] = v;
     return out;
