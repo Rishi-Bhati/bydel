@@ -34,6 +34,9 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
   rate limits, and editable page texts, on path (`/p/<slug>/`) and custom-host installs.
 - TypeScript (`clients/typescript/`), Rust (`clients/rust/`), and Kotlin/Android (`clients/kotlin/`)
   client libraries.
+- Email dashboard API: delivery overview figures and series, searchable message log with CSV export,
+  message detail and resend, connection health, recipient-domain rates, problems list, and automatic
+  retention of old message records.
 - Multi-project Admin API (`/api/admin/*`, legacy path kept as an alias): projects and hosts, connections,
   senders/categories/layouts/templates, suppressions, config history with revert, and secret-free
   config export/import.

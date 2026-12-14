@@ -3625,4 +3625,49 @@ describe("H9 clash suite: multi-project admin API (/api/admin/projects/:projectI
     },
     { withAdmin: true },
   );
+
+  it("H17: project email views isolate messages, figures and detail across A and B", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const insertMsg = async (projectId: string, status: string, to: string, id: string) => {
+      const at = new Date(Date.now() - 3_600_000).toISOString();
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id, idempotency_key, remote_id, status, error, attempts, to_address, subject, to_domain, handed_at, delivered_at, last_event_at, created_at, updated_at)
+           VALUES (?, ?, 'updates', NULL, NULL, 'news', 'outbox-default', ?, NULL, ?, NULL, 1, ?, 'Clash dashboard', 'example.com', ?, ?, ?, ?, ?)`,
+        ).bind(id, projectId, `idem-${id}`, status, to, at, at, at, at, at),
+        env.DB.prepare(
+          `INSERT INTO message_stats (bucket_hour, project_id, category_id, connection_id, status, count) VALUES (?, ?, 'updates', 'outbox-default', ?, 1)
+           ON CONFLICT(bucket_hour, project_id, category_id, connection_id, status) DO UPDATE SET count = count + 1`,
+        ).bind(`${at.slice(0, 13)}:00:00Z`, projectId, status),
+      ]);
+    };
+    await insertMsg(ctx.fixture.projectA, "delivered", "only-a@example.com", "h17-msg-a1");
+    await insertMsg(ctx.fixture.projectA, "failed", "only-a@example.com", "h17-msg-a2");
+    await insertMsg(ctx.fixture.projectB, "delivered", "only-b@example.com", "h17-msg-b1");
+
+    // Project views are forced to their own project.
+    const listA = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/email/messages?limit=50`)).json() as { rows: { id: string; project_id: string }[] };
+    expect(listA.rows.map((r) => r.id).sort()).toEqual(["h17-msg-a1", "h17-msg-a2"]);
+    expect(listA.rows.every((r) => r.project_id === ctx.fixture.projectA)).toBe(true);
+    const listB = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/email/messages?limit=50`)).json() as { rows: { id: string }[] };
+    expect(listB.rows.map((r) => r.id)).toEqual(["h17-msg-b1"]);
+
+    // Overview figures are project-scoped.
+    const ovA = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/email/overview?period=7d`)).json() as { current: { delivered: number; failed: number } };
+    expect(ovA.current.delivered).toBe(1);
+    expect(ovA.current.failed).toBe(1);
+    const ovB = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/email/overview?period=7d`)).json() as { current: { delivered: number; failed: number } };
+    expect(ovB.current.delivered).toBe(1);
+    expect(ovB.current.failed).toBe(0);
+
+    // Detail cross-project is 404 through the project mount; found through its own.
+    const cross = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/email/messages/h17-msg-a1`);
+    expect(cross.status).toBe(404);
+    const own = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/email/messages/h17-msg-a1`);
+    expect(own.status).toBe(200);
+
+    // Instance view with ?project= filters the same way.
+    const instB = await (await ctx.adminFetch(`/api/admin/email/messages?project=${ctx.fixture.projectB}&limit=50`)).json() as { rows: { id: string }[] };
+    expect(instB.rows.map((r) => r.id)).toEqual(["h17-msg-b1"]);
+  });
 });

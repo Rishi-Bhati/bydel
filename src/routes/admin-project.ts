@@ -5,6 +5,7 @@
  * Isolation rule 5.2: delegates all project data through `scope(env, project.id)` and explicitly allowed global helpers (rule 5.10).
  */
 import type { Env } from "../env";
+import { handleEmailAdmin } from "./admin-email";
 import { now, siteOrigin, uuid } from "../env";
 import {
   DEFAULT_PROJECT_ID,
@@ -170,6 +171,13 @@ export async function handleProjectAdmin(
   method: string,
 ): Promise<Response> {
   const db = scope(env, project.id);
+
+  // --- email dashboard, project view (H17) ------------------------------
+  if (subPath.startsWith("/email")) {
+    const handled = await handleEmailAdmin(request, env, url, subPath, method, project.id);
+    if (handled) return handled;
+    return fail("not_found", 404);
+  }
 
   // --- project detail / update / archive ---------------------------------
   if (subPath === "" || subPath === "/") {

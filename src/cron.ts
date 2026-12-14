@@ -4,6 +4,7 @@ import {
   listDueAutoUnsubscribeReconfirmCampaigns,
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
+  runDashboardRetention,
   scope,
   type PendingCampaignItem,
   type Priority,
@@ -68,6 +69,8 @@ export interface CronRunResult {
   attackModeCleared: number;
   reconfirmFinalized: number;
   reconfirmUnsubscribed: number;
+  retentionMessagesDeleted: number;
+  retentionEventsDeleted: number;
 }
 
 /**
@@ -143,7 +146,12 @@ export async function runCron(
     reconfirmUnsubscribed += res.unsubscribed;
   }
 
+  // 7. Dashboard retention: delete old messages/events in batches, keep rollups (21.9, H17)
+  const retention = await runDashboardRetention(env, { nowIso });
+
   return {
+    retentionMessagesDeleted: retention.messages_deleted,
+    retentionEventsDeleted: retention.events_deleted,
     recoveredUnknown: recovered.length,
     deletedPending,
     outcomes,

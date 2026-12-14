@@ -107,6 +107,7 @@ import {
 } from "../email-config";
 import { exportConfig, importConfig, revertConfigHistoryEntry } from "../admin-config-io";
 import { handleProjectAdmin } from "./admin-project";
+import { handleEmailAdmin } from "./admin-email";
 
 const APP_VERSION = "0.0.0";
 const SUPPRESSION_REASONS = new Set<SuppressionReason>(["failed", "bounce", "complaint", "manual"]);
@@ -160,6 +161,13 @@ export async function handleAdmin(
 
   // --- adapters catalog -------------------------------------------------
   if (rest === "/adapters" && method === "GET") return listAdaptersRoute();
+
+  // --- email dashboard (H17, design/21.10) ------------------------------
+  if (rest.startsWith("/email")) {
+    const handled = await handleEmailAdmin(request, env, url, rest, method);
+    if (handled) return handled;
+    return fail("not_found", 404);
+  }
 
   // --- all-projects overview --------------------------------------------
   if ((rest === "/projects/overview" || rest === "/overview/all") && method === "GET") {

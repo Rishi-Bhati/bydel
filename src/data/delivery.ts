@@ -6,6 +6,7 @@
 import type { Env } from "../env";
 import { now } from "../env";
 import type {
+  DeliveryEventRow,
   InstanceRow,
   MessageLatencyKind,
   MessageRow,
@@ -806,4 +807,609 @@ export async function listPendingCampaignsPrioritized(
     .bind(limit)
     .all<PendingCampaignItem>();
   return (results ?? []) as PendingCampaignItem[];
+}
+
+// --- Email dashboard data & API (H17, design/21.9/21.10) ------------------
+// Read-only apart from retention + resend helpers. Queries accept an
+// optional project filter; project routes always pass one (clash-tested).
+
+export interface DashboardFilter {
+  fromIso: string;
+  toIso: string;
+  projectId?: string;
+  categoryId?: string;
+  type?: string;
+  connectionId?: string;
+  campaignId?: string;
+}
+
+export interface DashboardFigures {
+  handed: number;
+  delivered: number;
+  delivery_rate: number;
+  bounced_hard: number;
+  bounced_soft: number;
+  bounced: number;
+  bounce_rate: number;
+  complaints: number;
+  complaint_rate: number;
+  failed: number;
+  unknown: number;
+  in_flight: { pending: number; sending: number; queued: number };
+  suppressions_added: number;
+}
+
+const HANDED_STATUSES = ["sent", "delivered", "bounced", "complained", "failed", "unknown"] as const;
+
+function dashRate(num: number, den: number): number {
+  return den > 0 ? Math.round((num / den) * 10000) / 10000 : 0;
+}
+
+/** Conditions (no WHERE keyword) for message_stats alias s. */
+function rollupConds(f: DashboardFilter, withPeriod = true): { conds: string[]; args: unknown[] } {
+  const conds: string[] = [];
+  const args: unknown[] = [];
+  if (withPeriod) { conds.push("s.bucket_hour >= ?", "s.bucket_hour < ?"); args.push(f.fromIso, f.toIso); }
+  if (f.projectId) { conds.push("s.project_id = ?"); args.push(f.projectId); }
+  if (f.categoryId) { conds.push("s.category_id = ?"); args.push(f.categoryId); }
+  if (f.connectionId) { conds.push("s.connection_id = ?"); args.push(f.connectionId); }
+  if (f.type) { conds.push("c.type = ?"); args.push(f.type); }
+  return { conds, args };
+}
+
+function whereOf(conds: string[]): string {
+  return conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+}
+
+function rollupJoin(f: DashboardFilter): string {
+  return f.type ? "JOIN categories c ON c.project_id = s.project_id AND c.id = s.category_id" : "";
+}
+
+/** Conditions+args for messages alias m (period-bound). */
+function messageConds(f: DashboardFilter): { conds: string[]; args: unknown[] } {
+  const conds: string[] = ["m.created_at >= ?", "m.created_at < ?"];
+  const args: unknown[] = [f.fromIso, f.toIso];
+  if (f.projectId) { conds.push("m.project_id = ?"); args.push(f.projectId); }
+  if (f.categoryId) { conds.push("m.category_id = ?"); args.push(f.categoryId); }
+  if (f.connectionId) { conds.push("m.connection_id = ?"); args.push(f.connectionId); }
+  if (f.campaignId) { conds.push("m.campaign_id = ?"); args.push(f.campaignId); }
+  if (f.type) { conds.push("c.type = ?"); args.push(f.type); }
+  return { conds, args };
+}
+
+function messageJoin(f: DashboardFilter): string {
+  return f.type ? "JOIN categories c ON c.project_id = m.project_id AND c.id = m.category_id" : "";
+}
+
+/** Status counts for a period+filters. The rollup cannot express campaign, so that filter reads messages. */
+export async function getDashboardStatusCounts(env: Env, f: DashboardFilter): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  if (f.campaignId) {
+    const { conds, args } = messageConds(f);
+    const { results } = await env.DB.prepare(
+      `SELECT m.status AS status, COUNT(*) AS n FROM messages m ${messageJoin(f)} ${whereOf(conds)} GROUP BY m.status`,
+    ).bind(...args).all<{ status: string; n: number }>();
+    for (const r of results ?? []) counts[r.status] = r.n;
+    return counts;
+  }
+  const { conds, args } = rollupConds(f);
+  const { results } = await env.DB.prepare(
+    `SELECT s.status AS status, SUM(s.count) AS n FROM message_stats s ${rollupJoin(f)} ${whereOf(conds)} GROUP BY s.status`,
+  ).bind(...args).all<{ status: string; n: number | null }>();
+  for (const r of results ?? []) counts[r.status] = r.n ?? 0;
+  return counts;
+}
+
+async function dashboardBounceKinds(env: Env, f: DashboardFilter): Promise<{ hard: number; soft: number }> {
+  const clauses = ["e.created_at >= ?", "e.created_at < ?", "e.type = 'bounced'"];
+  const args: unknown[] = [f.fromIso, f.toIso];
+  if (f.projectId) { clauses.push("e.project_id = ?"); args.push(f.projectId); }
+  if (f.connectionId) { clauses.push("e.connection_id = ?"); args.push(f.connectionId); }
+  if (f.campaignId) { clauses.push("EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id AND m.campaign_id = ?)"); args.push(f.campaignId); }
+  if (f.categoryId) { clauses.push("EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id AND m.category_id = ?)"); args.push(f.categoryId); }
+  if (f.type) { clauses.push("EXISTS (SELECT 1 FROM messages m JOIN categories c ON c.project_id = m.project_id AND c.id = m.category_id WHERE m.id = e.message_id AND c.type = ?)"); args.push(f.type); }
+  const row = await env.DB.prepare(
+    `SELECT SUM(CASE WHEN bounce_kind = 'hard' THEN 1 ELSE 0 END) AS hard, SUM(CASE WHEN bounce_kind = 'soft' THEN 1 ELSE 0 END) AS soft FROM delivery_events e WHERE ${clauses.join(" AND ")}`,
+  ).bind(...args).first<{ hard: number | null; soft: number | null }>();
+  return { hard: row?.hard ?? 0, soft: row?.soft ?? 0 };
+}
+
+export async function getDashboardFigures(env: Env, f: DashboardFilter): Promise<DashboardFigures> {
+  const counts = await getDashboardStatusCounts(env, f);
+  const handed = HANDED_STATUSES.reduce((sum, s) => sum + (counts[s] ?? 0), 0);
+  const delivered = counts["delivered"] ?? 0;
+  const complaints = counts["complained"] ?? 0;
+  const kinds = await dashboardBounceKinds(env, f);
+  const bounced = kinds.hard + kinds.soft;
+
+  // In-flight is a current snapshot (not period-bound), read from the rollup over all buckets.
+  const inFlight = { pending: 0, sending: 0, queued: 0 };
+  const applyInFlight = (status: string, n: number) => {
+    if (status === "pending") inFlight.pending = n;
+    else if (status === "sending") inFlight.sending = n;
+    else if (status === "queued") inFlight.queued = n;
+  };
+  if (f.campaignId) {
+    const clauses = ["m.status IN ('pending','sending','queued')", "m.campaign_id = ?"];
+    const args: unknown[] = [f.campaignId];
+    if (f.projectId) { clauses.push("m.project_id = ?"); args.push(f.projectId); }
+    const { results } = await env.DB.prepare(
+      `SELECT m.status AS status, COUNT(*) AS n FROM messages m WHERE ${clauses.join(" AND ")} GROUP BY m.status`,
+    ).bind(...args).all<{ status: string; n: number }>();
+    for (const r of results ?? []) applyInFlight(r.status, r.n);
+  } else {
+    const { conds, args } = rollupConds(f, false);
+    conds.push("s.status IN ('pending','sending','queued')");
+    const { results } = await env.DB.prepare(
+      `SELECT s.status AS status, SUM(s.count) AS n FROM message_stats s ${rollupJoin(f)} ${whereOf(conds)} GROUP BY s.status`,
+    ).bind(...args).all<{ status: string; n: number | null }>();
+    for (const r of results ?? []) applyInFlight(r.status, r.n ?? 0);
+  }
+
+  const supClauses = ["created_at >= ?", "created_at < ?"];
+  const supArgs: unknown[] = [f.fromIso, f.toIso];
+  if (f.projectId) { supClauses.push("project_id = ?"); supArgs.push(f.projectId); }
+  const supRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM suppressions WHERE ${supClauses.join(" AND ")}`,
+  ).bind(...supArgs).first<{ n: number }>();
+
+  return {
+    handed,
+    delivered,
+    delivery_rate: dashRate(delivered, handed),
+    bounced_hard: kinds.hard,
+    bounced_soft: kinds.soft,
+    bounced,
+    bounce_rate: dashRate(bounced, handed),
+    complaints,
+    complaint_rate: dashRate(complaints, handed),
+    failed: counts["failed"] ?? 0,
+    unknown: counts["unknown"] ?? 0,
+    in_flight: inFlight,
+    suppressions_added: supRow?.n ?? 0,
+  };
+}
+
+export interface DashboardSeriesPoint { bucket: string; status: string; count: number; }
+
+/** Volume series: hourly for short periods, daily for longer (21.2). */
+export async function getDashboardSeries(env: Env, f: DashboardFilter, granularity: "hour" | "day"): Promise<DashboardSeriesPoint[]> {
+  if (f.campaignId) {
+    const mBucket = granularity === "hour" ? "substr(m.created_at, 1, 13) || ':00:00Z'" : "substr(m.created_at, 1, 10)";
+    const { conds, args } = messageConds(f);
+    const { results } = await env.DB.prepare(
+      `SELECT ${mBucket} AS bucket, m.status AS status, COUNT(*) AS n FROM messages m ${messageJoin(f)} ${whereOf(conds)} GROUP BY bucket, m.status ORDER BY bucket ASC`,
+    ).bind(...args).all<{ bucket: string; status: string; n: number }>();
+    return (results ?? []).map((r) => ({ bucket: r.bucket, status: r.status, count: r.n }));
+  }
+  const bucketExpr = granularity === "hour" ? "substr(s.bucket_hour, 1, 13) || ':00:00Z'" : "substr(s.bucket_hour, 1, 10)";
+  const { conds, args } = rollupConds(f);
+  const { results } = await env.DB.prepare(
+    `SELECT ${bucketExpr} AS bucket, s.status AS status, SUM(s.count) AS n FROM message_stats s ${rollupJoin(f)} ${whereOf(conds)} GROUP BY bucket, s.status ORDER BY bucket ASC`,
+  ).bind(...args).all<{ bucket: string; status: string; n: number | null }>();
+  return (results ?? []).map((r) => ({ bucket: r.bucket, status: r.status, count: r.n ?? 0 }));
+}
+
+export interface DashboardLatencyRow {
+  connection_id: string;
+  kind: MessageLatencyKind;
+  samples: number;
+  p50: number | null;
+  p95: number | null;
+}
+
+/** Latency percentiles from the bounded sample table (21.9): count + offset lookups only. */
+export async function getDashboardLatency(env: Env, f: DashboardFilter): Promise<DashboardLatencyRow[]> {
+  const clauses = ["bucket_hour >= ?", "bucket_hour < ?"];
+  const args: unknown[] = [f.fromIso, f.toIso];
+  if (f.connectionId) { clauses.push("connection_id = ?"); args.push(f.connectionId); }
+  const where = clauses.join(" AND ");
+  const { results } = await env.DB.prepare(
+    `SELECT connection_id, kind, COUNT(*) AS n FROM message_latency WHERE ${where} GROUP BY connection_id, kind`,
+  ).bind(...args).all<{ connection_id: string; kind: MessageLatencyKind; n: number }>();
+  const out: DashboardLatencyRow[] = [];
+  for (const g of results ?? []) {
+    const percentile = async (p: number): Promise<number | null> => {
+      const offset = Math.min(g.n - 1, Math.floor(p * g.n));
+      const row = await env.DB.prepare(
+        `SELECT ms FROM message_latency WHERE ${where} AND connection_id = ? AND kind = ? ORDER BY ms ASC LIMIT 1 OFFSET ?`,
+      ).bind(...args, g.connection_id, g.kind, offset).first<{ ms: number }>();
+      return row?.ms ?? null;
+    };
+    out.push({ connection_id: g.connection_id, kind: g.kind, samples: g.n, p50: await percentile(0.5), p95: await percentile(0.95) });
+  }
+  return out;
+}
+
+export interface DashboardBreakdownRow {
+  key: string;
+  handed: number;
+  delivered: number;
+  failed: number;
+  bounced: number;
+  complained: number;
+}
+
+function breakdownFromRows(rows: { key: string; status: string; n: number | null }[]): DashboardBreakdownRow[] {
+  const byKey = new Map<string, DashboardBreakdownRow>();
+  for (const r of rows) {
+    if (r.key === null || r.key === "") continue;
+    let row = byKey.get(r.key);
+    if (!row) { row = { key: r.key, handed: 0, delivered: 0, failed: 0, bounced: 0, complained: 0 }; byKey.set(r.key, row); }
+    const n = r.n ?? 0;
+    if (r.status === "delivered") row.delivered += n;
+    if (r.status === "failed") row.failed += n;
+    if (r.status === "bounced") row.bounced += n;
+    if (r.status === "complained") row.complained += n;
+    if ((HANDED_STATUSES as readonly string[]).includes(r.status)) row.handed += n;
+  }
+  return [...byKey.values()].sort((a, b) => b.handed - a.handed);
+}
+
+/** Breakdowns by connection/project/category/type (rollup) and by campaign/domain (messages). */
+export async function getDashboardBreakdowns(env: Env, f: DashboardFilter) {
+  const rollupBreakdown = async (keyExpr: string, join: string) => {
+    if (f.campaignId) return [] as DashboardBreakdownRow[];
+    const { conds, args } = rollupConds(f);
+    const { results } = await env.DB.prepare(
+      `SELECT ${keyExpr} AS key, s.status AS status, SUM(s.count) AS n FROM message_stats s ${join} ${whereOf(conds)} GROUP BY key, s.status`,
+    ).bind(...args).all<{ key: string; status: string; n: number | null }>();
+    return breakdownFromRows(results ?? []);
+  };
+  const byConnection = await rollupBreakdown("s.connection_id", rollupJoin(f));
+  const byProject = await rollupBreakdown("s.project_id", rollupJoin(f));
+  const byCategory = await rollupBreakdown("s.category_id", rollupJoin(f));
+  let byType: DashboardBreakdownRow[] = [];
+  if (!f.campaignId) {
+    const { conds, args } = rollupConds({ ...f, type: undefined });
+    const { results } = await env.DB.prepare(
+      `SELECT c.type AS key, s.status AS status, SUM(s.count) AS n FROM message_stats s JOIN categories c ON c.project_id = s.project_id AND c.id = s.category_id ${whereOf(conds)} GROUP BY key, s.status`,
+    ).bind(...args).all<{ key: string; status: string; n: number | null }>();
+    byType = breakdownFromRows(results ?? []);
+  }
+  const mc = messageConds(f);
+  const msgBreakdown = async (keyExpr: string, extraCond: string) => {
+    const conds = [...mc.conds, extraCond];
+    const { results } = await env.DB.prepare(
+      `SELECT ${keyExpr} AS key, m.status AS status, COUNT(*) AS n FROM messages m ${messageJoin(f)} ${whereOf(conds)} GROUP BY key, m.status`,
+    ).bind(...mc.args).all<{ key: string; status: string; n: number | null }>();
+    return breakdownFromRows(results ?? []);
+  };
+  const byCampaign = await msgBreakdown("m.campaign_id", "m.campaign_id IS NOT NULL");
+  const byDomain = await msgBreakdown("m.to_domain", "m.to_domain IS NOT NULL AND m.to_domain <> ''");
+  return {
+    by_connection: byConnection,
+    by_project: byProject,
+    by_category: byCategory,
+    by_type: byType,
+    by_campaign: byCampaign.slice(0, 20),
+    by_domain: byDomain.slice(0, 20),
+  };
+}
+
+export interface DashboardMessagesPage {
+  rows: MessageRow[];
+  nextCursor: string | null;
+}
+
+function encodeCursor(createdAt: string, id: string): string {
+  return `${createdAt}|${id}`;
+}
+function decodeCursor(cursor: string): { createdAt: string; id: string } | null {
+  const idx = cursor.indexOf("|");
+  if (idx <= 0) return null;
+  return { createdAt: cursor.slice(0, idx), id: cursor.slice(idx + 1) };
+}
+
+/** Message log with keyset pagination (newest first) and search (21.3). */
+export async function listDashboardMessages(
+  env: Env,
+  f: DashboardFilter & { state?: string; q?: string; cursor?: string | null; limit?: number },
+): Promise<DashboardMessagesPage> {
+  const limit = Math.min(Math.max(f.limit ?? 50, 1), 200);
+  const { conds, args } = messageConds(f);
+  if (f.state) { conds.push("m.status = ?"); args.push(f.state); }
+  const q = f.q?.trim();
+  if (q) {
+    conds.push("(m.to_address LIKE ? OR m.subject LIKE ? OR m.id = ? OR m.remote_id = ? OR m.idempotency_key = ?)");
+    const like = `%${q}%`;
+    args.push(like, like, q, q, q);
+  }
+  const cursor = f.cursor ? decodeCursor(f.cursor) : null;
+  if (cursor) {
+    conds.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
+    args.push(cursor.createdAt, cursor.createdAt, cursor.id);
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT m.* FROM messages m ${messageJoin(f)} ${whereOf(conds)} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+  ).bind(...args, limit + 1).all<MessageRow>();
+  const rows = (results ?? []) as MessageRow[];
+  const nextCursor = rows.length > limit ? encodeCursor(rows[limit - 1]!.created_at, rows[limit - 1]!.id) : null;
+  return { rows: rows.slice(0, limit), nextCursor };
+}
+
+export interface DashboardMessageDetail {
+  message: MessageRow;
+  events: DeliveryEventRow[];
+  body: { html: string; text: string } | null;
+}
+
+/** Message detail drawer data (21.4). Body only exists for outbox/test sends. */
+export async function getDashboardMessageDetail(env: Env, id: string, projectId?: string): Promise<DashboardMessageDetail | null> {
+  const clauses = ["id = ?"];
+  const args: unknown[] = [id];
+  if (projectId) { clauses.push("project_id = ?"); args.push(projectId); }
+  const message = await env.DB.prepare(`SELECT * FROM messages WHERE ${clauses.join(" AND ")}`).bind(...args).first<MessageRow>();
+  if (!message) return null;
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM delivery_events WHERE message_id = ? ORDER BY created_at ASC, id ASC",
+  ).bind(id).all<DeliveryEventRow>();
+  let body: { html: string; text: string } | null = null;
+  const ids = [message.id, message.remote_id].filter(Boolean) as string[];
+  if (ids.length) {
+    const placeholders = ids.map(() => "?").join(", ");
+    const outbox = await env.DB.prepare(
+      `SELECT html, text FROM mail_outbox WHERE project_id = ? AND id IN (${placeholders}) LIMIT 1`,
+    ).bind(message.project_id, ...ids).first<{ html: string; text: string }>();
+    if (outbox) body = { html: outbox.html, text: outbox.text };
+  }
+  return { message, events: (results ?? []) as DeliveryEventRow[], body };
+}
+
+/** Live strip events (21.2): newest first without `after`, ascending newer-than with it. */
+export async function listDashboardEvents(
+  env: Env,
+  opts: { afterId?: number; projectId?: string; limit?: number } = {},
+): Promise<DeliveryEventRow[]> {
+  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+  const clauses: string[] = [];
+  const args: unknown[] = [];
+  if (opts.projectId) { clauses.push("project_id = ?"); args.push(opts.projectId); }
+  if (opts.afterId !== undefined) {
+    clauses.push("id > ?"); args.push(opts.afterId);
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM delivery_events ${whereOf(clauses)} ORDER BY id ASC LIMIT ?`,
+    ).bind(...args, limit).all<DeliveryEventRow>();
+    return (results ?? []) as DeliveryEventRow[];
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM delivery_events ${whereOf(clauses)} ORDER BY id DESC LIMIT ?`,
+  ).bind(...args, limit).all<DeliveryEventRow>();
+  return ((results ?? []) as DeliveryEventRow[]).reverse();
+}
+
+export interface ConnectionHealthRow {
+  id: string;
+  adapter: string;
+  label: string;
+  is_default: number;
+  daily_cap: number | null;
+  max_per_minute: number;
+  status: string;
+  fail_last_hour: number;
+  ok_last_hour: number;
+  failure_rate_last_hour: number;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_webhook_at: string | null;
+  today_count: number;
+  last_10_all_failed: boolean;
+  state: "healthy" | "degraded" | "failing" | "untested";
+}
+
+/** Connection health cards (21.5) with the degraded/failing rules of 21.5. */
+export async function getConnectionHealth(env: Env, opts: { projectId?: string; nowIso?: string } = {}): Promise<ConnectionHealthRow[]> {
+  const nowIso = opts.nowIso ?? now();
+  const nowMs = Date.parse(nowIso);
+  const hourAgo = new Date(nowMs - 3_600_000).toISOString();
+  const dayAgo = new Date(nowMs - 86_400_000).toISOString();
+  const todayStart = `${nowIso.slice(0, 10)}T00:00:00.000Z`;
+  const projCond = opts.projectId ? "AND m.project_id = ?" : "";
+  const projArgs: unknown[] = opts.projectId ? [opts.projectId] : [];
+  const { results } = await env.DB.prepare(
+    `SELECT
+       c.id, c.adapter, c.label, c.is_default, c.daily_cap, c.max_per_minute, c.status,
+       (SELECT COUNT(*) FROM messages m WHERE m.connection_id = c.id AND m.created_at >= ? ${projCond} AND m.status IN ('failed','bounced','complained')) AS fail_last_hour,
+       (SELECT COUNT(*) FROM messages m WHERE m.connection_id = c.id AND m.created_at >= ? ${projCond} AND m.status IN ('sent','delivered','handed','outbox')) AS ok_last_hour,
+       (SELECT MAX(delivered_at) FROM messages m WHERE m.connection_id = c.id ${projCond} AND m.status = 'delivered') AS last_success_at,
+       (SELECT error FROM messages m WHERE m.connection_id = c.id ${projCond} AND m.status = 'failed' AND error IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS last_error,
+       (SELECT MAX(created_at) FROM delivery_events e WHERE e.connection_id = c.id) AS last_webhook_at,
+       (SELECT COUNT(*) FROM messages m WHERE m.connection_id = c.id AND m.created_at >= ? ${projCond}) AS today_count
+     FROM connections c
+     ORDER BY c.id ASC`,
+  ).bind(hourAgo, ...projArgs, hourAgo, ...projArgs, ...projArgs, ...projArgs, todayStart, ...projArgs).all<Omit<ConnectionHealthRow, "failure_rate_last_hour" | "last_10_all_failed" | "state">>();
+  const rows = (results ?? []) as Omit<ConnectionHealthRow, "failure_rate_last_hour" | "last_10_all_failed" | "state">[];
+  const out: ConnectionHealthRow[] = [];
+  for (const r of rows) {
+    // Last 10 sends for this connection (project filter via messages join when scoped).
+    const lastClauses = ["connection_id = ?"];
+    const lastArgs: unknown[] = [r.id];
+    if (opts.projectId) { lastClauses.push("project_id = ?"); lastArgs.push(opts.projectId); }
+    const last10 = await env.DB.prepare(
+      `SELECT status FROM messages WHERE ${lastClauses.join(" AND ")} ORDER BY created_at DESC LIMIT 10`,
+    ).bind(...lastArgs).all<{ status: string }>();
+    const statuses = (last10.results ?? []).map((x) => x.status);
+    const last10AllFailed = statuses.length === 10 && statuses.every((s) => s === "failed" || s === "bounced" || s === "complained");
+    const total1h = r.fail_last_hour + r.ok_last_hour;
+    const failureRate = total1h > 0 ? Math.round((r.fail_last_hour / total1h) * 10000) / 10000 : 0;
+    let state: ConnectionHealthRow["state"] = "healthy";
+    if (r.today_count === 0 && !r.last_success_at && !r.last_webhook_at) state = "untested";
+    else if (last10AllFailed) state = "failing";
+    else if (failureRate > 0.05) state = "degraded";
+    else if (!r.last_webhook_at || r.last_webhook_at < dayAgo) {
+      // No webhook in 24h is degraded only when the adapter reports webhooks; the route
+      // refines this with capabilities. Default here: degraded when sends exist but no webhook ever.
+      if (r.last_webhook_at) state = "degraded";
+    }
+    out.push({ ...r, failure_rate_last_hour: failureRate, last_10_all_failed: last10AllFailed, state });
+  }
+  return out;
+}
+
+export interface RecipientDomainRow {
+  domain: string;
+  total: number;
+  delivered: number;
+  bounced: number;
+  complained: number;
+  delivery_rate: number;
+  bounce_rate: number;
+}
+
+/** Recipient-domain delivery rates (21.6). */
+export async function getRecipientDomainStats(env: Env, f: DashboardFilter): Promise<RecipientDomainRow[]> {
+  const { conds, args } = messageConds(f);
+  conds.push("m.to_domain IS NOT NULL AND m.to_domain <> ''");
+  const { results } = await env.DB.prepare(
+    `SELECT m.to_domain AS domain, COUNT(*) AS total,
+       SUM(CASE WHEN m.status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
+       SUM(CASE WHEN m.status = 'bounced' THEN 1 ELSE 0 END) AS bounced,
+       SUM(CASE WHEN m.status = 'complained' THEN 1 ELSE 0 END) AS complained
+     FROM messages m ${messageJoin(f)} ${whereOf(conds)} GROUP BY m.to_domain ORDER BY total DESC LIMIT 100`,
+  ).bind(...args).all<{ domain: string; total: number; delivered: number | null; bounced: number | null; complained: number | null }>();
+  return (results ?? []).map((r) => ({
+    domain: r.domain,
+    total: r.total,
+    delivered: r.delivered ?? 0,
+    bounced: r.bounced ?? 0,
+    complained: r.complained ?? 0,
+    delivery_rate: dashRate(r.delivered ?? 0, r.total),
+    bounce_rate: dashRate(r.bounced ?? 0, r.total),
+  }));
+}
+
+/** Sending domains in use with sender-check state (21.6, 11.1). */
+export async function getSendingDomainStats(env: Env, projectId?: string): Promise<{ domain: string; senders: number; verified: number }[]> {
+  const clauses: string[] = [];
+  const args: unknown[] = [];
+  if (projectId) { clauses.push("project_id = ?"); args.push(projectId); }
+  const { results } = await env.DB.prepare(
+    `SELECT lower(substr(from_address, instr(from_address, '@') + 1)) AS domain, COUNT(*) AS senders,
+       SUM(CASE WHEN check_status = 'ok' THEN 1 ELSE 0 END) AS verified
+     FROM senders ${whereOf(clauses)} GROUP BY domain ORDER BY senders DESC`,
+  ).bind(...args).all<{ domain: string; senders: number; verified: number | null }>();
+  return (results ?? []).filter((r) => r.domain).map((r) => ({ domain: r.domain, senders: r.senders, verified: r.verified ?? 0 }));
+}
+
+export interface DashboardProblems {
+  unknown_stuck: { count: number; oldest_at: string | null };
+  connections: { id: string; label: string; state: string }[];
+  high_bounce_rate: { scope: string; key: string; bounce_rate: number; handed: number }[];
+  high_complaint_rate: { scope: string; key: string; complaint_rate: number; handed: number }[];
+  stalled_campaigns: { project_id: string; campaign_id: string; status: string; updated_at: string }[];
+}
+
+/** Problems list (21.8). Webhook signature rejections are not persisted anywhere, so they are not counted here. */
+export async function getDashboardProblems(env: Env, opts: { projectId?: string; nowIso?: string } = {}): Promise<DashboardProblems> {
+  const nowIso = opts.nowIso ?? now();
+  const nowMs = Date.parse(nowIso);
+  const weekAgo = new Date(nowMs - 7 * 86_400_000).toISOString();
+
+  const unknownClauses = ["status = 'unknown'"];
+  const unknownArgs: unknown[] = [];
+  if (opts.projectId) { unknownClauses.push("project_id = ?"); unknownArgs.push(opts.projectId); }
+  const unknownRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM messages WHERE ${unknownClauses.join(" AND ")}`,
+  ).bind(...unknownArgs).first<{ n: number; oldest: string | null }>();
+
+  const health = await getConnectionHealth(env, { projectId: opts.projectId, nowIso });
+  const connections = health.filter((h) => h.state === "degraded" || h.state === "failing").map((h) => ({ id: h.id, label: h.label, state: h.state }));
+
+  const rateProblems = async (groupExpr: string, scopeName: string) => {
+    const clauses = ["s.bucket_hour >= ?", "s.bucket_hour < ?"];
+    const args: unknown[] = [weekAgo, nowIso];
+    if (opts.projectId) { clauses.push("s.project_id = ?"); args.push(opts.projectId); }
+    const { results } = await env.DB.prepare(
+      `SELECT ${groupExpr} AS key, s.status AS status, SUM(s.count) AS n FROM message_stats s WHERE ${clauses.join(" AND ")} GROUP BY key, s.status`,
+    ).bind(...args).all<{ key: string; status: string; n: number | null }>();
+    const perKey = new Map<string, Record<string, number>>();
+    for (const r of results ?? []) {
+      const rec = perKey.get(r.key) ?? {};
+      rec[r.status] = r.n ?? 0;
+      perKey.set(r.key, rec);
+    }
+    const bounce: DashboardProblems["high_bounce_rate"] = [];
+    const complaint: DashboardProblems["high_complaint_rate"] = [];
+    for (const [key, rec] of perKey) {
+      const handed = HANDED_STATUSES.reduce((sum, s) => sum + (rec[s] ?? 0), 0);
+      if (handed <= 0) continue;
+      const bounceRate = (rec["bounced"] ?? 0) / handed;
+      const complaintRate = (rec["complained"] ?? 0) / handed;
+      if (bounceRate > 0.02) bounce.push({ scope: scopeName, key, bounce_rate: Math.round(bounceRate * 10000) / 10000, handed });
+      if (complaintRate > 0.001) complaint.push({ scope: scopeName, key, complaint_rate: Math.round(complaintRate * 10000) / 10000, handed });
+    }
+    return { bounce, complaint };
+  };
+  const byProject = await rateProblems("s.project_id", "project");
+  const byConn = await rateProblems("s.connection_id", "connection");
+
+  const stallClauses = ["status IN ('queued','sending')", "updated_at < ?"];
+  const stallArgs: unknown[] = [weekAgo];
+  if (opts.projectId) { stallClauses.push("project_id = ?"); stallArgs.push(opts.projectId); }
+  const { results: stalled } = await env.DB.prepare(
+    `SELECT project_id, id AS campaign_id, status, updated_at FROM campaigns WHERE ${stallClauses.join(" AND ")} ORDER BY updated_at ASC LIMIT 50`,
+  ).bind(...stallArgs).all<{ project_id: string; campaign_id: string; status: string; updated_at: string }>();
+
+  return {
+    unknown_stuck: { count: unknownRow?.n ?? 0, oldest_at: unknownRow?.oldest ?? null },
+    connections,
+    high_bounce_rate: [...byProject.bounce, ...byConn.bounce],
+    high_complaint_rate: [...byProject.complaint, ...byConn.complaint],
+    stalled_campaigns: (stalled ?? []) as DashboardProblems["stalled_campaigns"],
+  };
+}
+
+/**
+ * Retention (21.9): delete messages and delivery_events older than retention_days
+ * (default 90) in small batches. Rollups (message_stats/message_latency) are kept.
+ */
+export async function runDashboardRetention(
+  env: Env,
+  opts: { nowIso?: string; maxBatches?: number; batchSize?: number } = {},
+): Promise<{ retention_days: number; cutoff: string; messages_deleted: number; events_deleted: number }> {
+  const nowIso = opts.nowIso ?? now();
+  const row = await env.DB.prepare("SELECT value FROM instance_defaults WHERE key = 'retention_days'").first<{ value: string }>();
+  const parsed = row?.value ? Number.parseInt(row.value, 10) : 90;
+  const retentionDays = Number.isInteger(parsed) && parsed >= 1 ? parsed : 90;
+  const cutoff = new Date(Date.parse(nowIso) - retentionDays * 86_400_000).toISOString();
+  const batchSize = Math.min(Math.max(opts.batchSize ?? 500, 1), 1000);
+  const maxBatches = Math.min(Math.max(opts.maxBatches ?? 20, 1), 100);
+  let messagesDeleted = 0;
+  let eventsDeleted = 0;
+  for (let i = 0; i < maxBatches; i++) {
+    const res = await env.DB.prepare(
+      "DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE created_at < ? LIMIT ?)",
+    ).bind(cutoff, batchSize).run();
+    const n = (res.meta.changes as number) ?? 0;
+    messagesDeleted += n;
+    if (n < batchSize) break;
+  }
+  for (let i = 0; i < maxBatches; i++) {
+    const res = await env.DB.prepare(
+      "DELETE FROM delivery_events WHERE id IN (SELECT id FROM delivery_events WHERE created_at < ? LIMIT ?)",
+    ).bind(cutoff, batchSize).run();
+    const n = (res.meta.changes as number) ?? 0;
+    eventsDeleted += n;
+    if (n < batchSize) break;
+  }
+  return { retention_days: retentionDays, cutoff, messages_deleted: messagesDeleted, events_deleted: eventsDeleted };
+}
+
+/** Reset a campaign recipient to queued so the next cron batch resends it (21.4 resend). */
+export async function resetCampaignRecipientForResend(
+  env: Env,
+  projectId: string,
+  campaignId: string,
+  subscriberId: string,
+): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `UPDATE campaign_recipients SET status = 'queued', message_id = NULL
+     WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status IN ('failed','unknown')`,
+  ).bind(projectId, campaignId, subscriberId).run();
+  if (!((res.meta.changes as number) ?? 0)) return false;
+  await env.DB.prepare(
+    `UPDATE campaigns SET status = CASE WHEN status = 'sent' THEN 'sending' ELSE status END, updated_at = ?
+     WHERE project_id = ? AND id = ?`,
+  ).bind(now(), projectId, campaignId).run();
+  return true;
 }
