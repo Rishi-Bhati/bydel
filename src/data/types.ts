@@ -506,7 +506,9 @@ export function normalizeEmail(raw: unknown): string | null {
   if (parts.length !== 2) return null;
   const [local, domain] = parts as [string, string];
   if (!local || !domain || local.length > 64) return null;
-  if (!/^[^@\s]+$/.test(local)) return null;
+  // RFC 5322 dot-atom local part: excludes , ; < > " ( ) [ ] \ : and whitespace.
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)) return null;
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return null;
   if (!domain.includes(".") || !/^[a-z0-9.-]+$/.test(domain)) return null;
   if (domain.startsWith(".") || domain.endsWith(".") || domain.includes("..")) return null;
   const tld = domain.split(".").pop() ?? "";

@@ -1,6 +1,7 @@
 // Outbox delivery adapter (design 7.2).
 // Never sends mail over the network and never touches the database directly:
 // the delivery core persists outbox messages through src/data/ via its outbox hook.
+import { assertSingleRecipientAddress } from "../net";
 import type {
   Adapter,
   Capabilities,
@@ -49,7 +50,8 @@ async function checkSender(_conn: Connection, _sender: string): Promise<CheckRes
   };
 }
 
-async function send(_conn: Connection, _msg: OutgoingMessage): Promise<SendResult> {
+async function send(_conn: Connection, msg: OutgoingMessage): Promise<SendResult> {
+  assertSingleRecipientAddress(msg.to);
   return {
     ok: true,
     remote_id: crypto.randomUUID(),
@@ -57,10 +59,13 @@ async function send(_conn: Connection, _msg: OutgoingMessage): Promise<SendResul
 }
 
 async function sendBatch(_conn: Connection, msgs: OutgoingMessage[]): Promise<SendResult[]> {
-  return msgs.map(() => ({
-    ok: true,
-    remote_id: crypto.randomUUID(),
-  }));
+  return msgs.map((msg) => {
+    assertSingleRecipientAddress(msg.to);
+    return {
+      ok: true,
+      remote_id: crypto.randomUUID(),
+    };
+  });
 }
 
 export const outboxAdapter: Adapter = {

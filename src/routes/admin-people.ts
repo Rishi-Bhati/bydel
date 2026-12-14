@@ -9,6 +9,7 @@
 import type { Env } from "../env";
 import { normalizeEmail, peopleAcrossProjects } from "../data";
 import { fail, json, readJson } from "../http";
+import { redactEmailBodyTokens, shouldRedactEmailTokens, type AdminPrincipal } from "../admin-scopes";
 
 export async function handlePeopleAdmin(
   request: Request,
@@ -16,13 +17,26 @@ export async function handlePeopleAdmin(
   url: URL,
   rest: string,
   method: string,
+  principal?: AdminPrincipal,
 ): Promise<Response | null> {
   if (rest === "/people/export") {
     if (method !== "GET") return fail("method_not_allowed", 405, { allow: "GET" });
     const email = normalizeEmail(url.searchParams.get("email"));
     if (!email) return fail("invalid_email", 400);
     const document = await peopleAcrossProjects(env).export(email);
-    return json({ ok: true, format: "bydel-person-export-v1", ...document });
+    const redact = principal ? shouldRedactEmailTokens(principal) : false;
+    const projects = redact
+      ? document.projects.map((p) => ({
+          ...p,
+          outbox: p.outbox.map((row) => ({
+            ...row,
+            headers: redactEmailBodyTokens(row.headers),
+            html: redactEmailBodyTokens(row.html),
+            text: redactEmailBodyTokens(row.text),
+          })),
+        }))
+      : document.projects;
+    return json({ ok: true, format: "bydel-person-export-v1", ...document, projects });
   }
 
   if (rest === "/people/delete") {

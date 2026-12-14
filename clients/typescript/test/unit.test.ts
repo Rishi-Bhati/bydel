@@ -396,22 +396,28 @@ describe("bydel-client unit & build tests", () => {
     expect(client4.state()).toBe("never");
   });
 
-  it("only opens challenge_url when it is https or loopback http", async () => {
-    const cases: Array<{ url: string; allowed: boolean }> = [
-      { url: "https://news.example.com/subscribe?from=app", allowed: true },
-      { url: "http://127.0.0.1:8787/subscribe?from=app", allowed: true },
-      { url: "http://localhost:8787/subscribe?from=app", allowed: true },
-      { url: "http://[::1]:8787/subscribe?from=app", allowed: true },
-      { url: "http://news.example.com/subscribe?from=app", allowed: false },
-      { url: "javascript:alert(1)", allowed: false },
-      { url: "file:///etc/passwd", allowed: false },
-      { url: "myapp://evil/deep-link", allowed: false },
+  it("only opens challenge_url matching the configured projectUrl origin (https or loopback http)", async () => {
+    const cases: Array<{ projectUrl: string; url: string; allowed: boolean }> = [
+      { projectUrl: "https://news.example.com", url: "https://news.example.com/subscribe?from=app", allowed: true },
+      { projectUrl: "https://news.example.com/p/alpha", url: "https://news.example.com/p/alpha/subscribe?from=app", allowed: true },
+      { projectUrl: "https://news.example.com", url: "https://evil.example/phish", allowed: false },
+      { projectUrl: "https://news.example.com", url: "https://news.example.com:8443/subscribe", allowed: false },
+      { projectUrl: "https://news.example.com", url: "https://user:pass@news.example.com/subscribe", allowed: false },
+      { projectUrl: "https://news.example.com", url: "http://127.0.0.1:8787/subscribe?from=app", allowed: false },
+      { projectUrl: "http://127.0.0.1:8787", url: "http://127.0.0.1:8787/subscribe?from=app", allowed: true },
+      { projectUrl: "http://localhost:8787", url: "http://localhost:8787/subscribe?from=app", allowed: true },
+      { projectUrl: "http://[::1]:8787", url: "http://[::1]:8787/subscribe?from=app", allowed: true },
+      { projectUrl: "http://127.0.0.1:8787", url: "http://localhost:8787/subscribe?from=app", allowed: false },
+      { projectUrl: "https://news.example.com", url: "http://news.example.com/subscribe?from=app", allowed: false },
+      { projectUrl: "https://news.example.com", url: "javascript:alert(1)", allowed: false },
+      { projectUrl: "https://news.example.com", url: "file:///etc/passwd", allowed: false },
+      { projectUrl: "https://news.example.com", url: "myapp://evil/deep-link", allowed: false },
     ];
 
     for (const tc of cases) {
       const opened: string[] = [];
       const client = new Bydel({
-        projectUrl: "https://news.example.com",
+        projectUrl: tc.projectUrl,
         platform: "web",
         storage: memoryStorage(),
         openUrl: (u) => {

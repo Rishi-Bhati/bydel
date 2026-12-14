@@ -16,6 +16,7 @@ import type { Env } from "../env";
 import { now } from "../env";
 import {
   getInstanceDefault,
+  normalizeEmail,
   recordConfigHistory,
   scope,
   setInstanceDefault,
@@ -103,7 +104,7 @@ export function checkTransactionalSingleRecipient(to: string | string[]): Safety
     to = to[0] ?? "";
   }
   const trimmed = to.trim();
-  if (!trimmed || /[,;\r\n]/.test(trimmed)) {
+  if (!trimmed || /[,;\r\n]/.test(trimmed) || !normalizeEmail(trimmed)) {
     return {
       code: "transactional_single_recipient_only",
       field: "to",

@@ -17,6 +17,7 @@ import {
   listStaleSendingMessages,
   markMessageRetrySending,
   markMessagesUnknown,
+  normalizeEmail,
   prepareCampaignBatchSending,
   scope,
   suppressIfThreeConsecutiveFailures,
@@ -750,9 +751,10 @@ export async function sendCampaignBatch(
   }[] = [];
 
   for (const row of candidates) {
-    const email = row.email?.trim().toLowerCase();
+    const email = normalizeEmail(row.email);
+    const singleErr = email ? checkTransactionalSingleRecipient(email) : null;
     const isOptedOut = target.categoryType === "topic" && row.is_topic_opted_out === 1;
-    if (!email || row.sub_status !== "subscribed" || row.is_suppressed === 1 || isOptedOut) {
+    if (!email || singleErr || row.sub_status !== "subscribed" || row.is_suppressed === 1 || isOptedOut) {
       skippedIds.push(row.subscriber_id);
       continue;
     }

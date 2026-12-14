@@ -49,7 +49,9 @@ import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, normalizeBareHostname, 
 import {
   enforceQueuedCampaignScope,
   projectConfigChangesRequireAdmin,
+  redactEmailBodyTokens,
   scopeSatisfies,
+  shouldRedactEmailTokens,
   type AdminPrincipal,
 } from "../admin-scopes";
 import { renderEmail, renderSystemEmail } from "../template";
@@ -143,7 +145,7 @@ export async function handleProjectAdmin(
 
   // --- email dashboard, project view (H17) ------------------------------
   if (subPath.startsWith("/email")) {
-    const handled = await handleEmailAdmin(request, env, url, subPath, method, project.id);
+    const handled = await handleEmailAdmin(request, env, url, subPath, method, project.id, principal);
     if (handled) return handled;
     return fail("not_found", 404);
   }
@@ -242,7 +244,7 @@ export async function handleProjectAdmin(
     const id = catMatch[1]!;
     const action = catMatch[2] ?? "";
     if (action === "" && method === "GET") return getCategoryRoute(env, project.id, db, id);
-    if (action === "" && method === "PATCH") return updateCategoryRoute(request, env, project.id, id);
+    if (action === "" && method === "PATCH") return updateCategoryRoute(request, env, project.id, id, principal);
     if (action === "" && method === "DELETE") {
       const res = await deleteValidatedCategory(env, project.id, id);
       if (!res.ok) {
@@ -378,10 +380,11 @@ export async function handleProjectAdmin(
   if (outboxMatch && method === "GET") {
     const row = await db.getOutboxItem(outboxMatch[1]!);
     if (!row) return fail("not_found", 404);
+    const redact = shouldRedactEmailTokens(principal);
     return json({
       ok: true,
-      html: row.html,
-      text: row.text,
+      html: redact ? redactEmailBodyTokens(row.html) : row.html,
+      text: redact ? redactEmailBodyTokens(row.text) : row.text,
       subject: row.subject,
       to_address: row.to_address,
       created_at: row.created_at,
@@ -1072,16 +1075,34 @@ async function createCategoryRoute(request: Request, env: Env, projectId: string
   );
 }
 
-async function updateCategoryRoute(request: Request, env: Env, projectId: string, id: string): Promise<Response> {
+async function updateCategoryRoute(
+  request: Request,
+  env: Env,
+  projectId: string,
+  id: string,
+  principal: AdminPrincipal,
+): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
+  const isAdmin = scopeSatisfies(principal.scope, "admin");
+  const requestedType = body.type !== undefined ? (str(body.type, 20) as CategoryType) : undefined;
+  if (!isAdmin && requestedType === "important") {
+    const existing = await scope(env, projectId).getCategory(id);
+    if (existing && existing.type === "topic") {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "Retyping a topic category to important requires admin scope.",
+      });
+    }
+  }
   const res = await updateValidatedCategory(
     env,
     projectId,
     id,
     {
       ...body,
-      type: body.type !== undefined ? (str(body.type, 20) as CategoryType) : undefined,
+      type: requestedType,
       label: body.label !== undefined ? str(body.label, 100) : undefined,
       description: body.description !== undefined ? str(body.description, 400) : undefined,
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
@@ -1109,7 +1130,7 @@ async function updateCategoryRoute(request: Request, env: Env, projectId: string
           : undefined,
       priority: body.priority !== undefined ? (str(body.priority, 20) as Priority) : undefined,
     },
-    { confirmTypeChange: body.confirm_type_change === true },
+    { confirmTypeChange: isAdmin && body.confirm_type_change === true },
   );
   if (!res.ok) {
     if (res.notFound) return fail("not_found", 404);

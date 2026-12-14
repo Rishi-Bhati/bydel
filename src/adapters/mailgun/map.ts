@@ -2,6 +2,7 @@
 // Docs: https://documentation.mailgun.com/docs/mailgun/api-reference/send/mailgun/messages/post-v3--domain-name--messages
 
 import type { OutgoingMessage } from "../types";
+import { assertSingleRecipientAddress } from "../net";
 
 export function tagValues(tags: OutgoingMessage["tags"]): string[] {
   if (!tags) return [];
@@ -16,9 +17,10 @@ export function tagValues(tags: OutgoingMessage["tags"]): string[] {
  * `o:tag`, and metadata variables with `v:`. The API key is not part of the body.
  */
 export function mapMessage(msg: OutgoingMessage): FormData {
+  const to = assertSingleRecipientAddress(msg.to);
   const form = new FormData();
   form.append("from", msg.from);
-  form.append("to", msg.to);
+  form.append("to", to);
   form.append("subject", msg.subject);
   if (typeof msg.text === "string" && msg.text !== "") form.append("text", msg.text);
   if (typeof msg.html === "string" && msg.html !== "") form.append("html", msg.html);

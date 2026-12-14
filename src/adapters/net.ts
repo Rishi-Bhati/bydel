@@ -148,3 +148,56 @@ export function fetchFor(conn: { fetch?: typeof fetch }): typeof fetch {
 export function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
+
+const SINGLE_RECIPIENT_LOCAL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i;
+const SINGLE_RECIPIENT_DOMAIN_RE = /^[a-z0-9.-]+$/i;
+
+function isValidSingleBareEmail(addr: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (!addr || addr.length > 254 || /[\u0000-\u001f\u007f,;\s<>()[\]\\:"]/.test(addr)) {
+    return false;
+  }
+  const parts = addr.split("@");
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts as [string, string];
+  if (
+    !local ||
+    !domain ||
+    local.length > 64 ||
+    !SINGLE_RECIPIENT_LOCAL_RE.test(local) ||
+    local.startsWith(".") ||
+    local.endsWith(".") ||
+    local.includes("..")
+  ) {
+    return false;
+  }
+  if (
+    !domain.includes(".") ||
+    !SINGLE_RECIPIENT_DOMAIN_RE.test(domain) ||
+    domain.startsWith(".") ||
+    domain.endsWith(".") ||
+    domain.includes("..")
+  ) {
+    return false;
+  }
+  const tld = domain.split(".").pop() ?? "";
+  return tld.length >= 2;
+}
+
+/**
+ * Defense-in-depth guard for every adapter map: enforce a single recipient address
+ * (bare RFC 5322 dot-atom email or single `Name <addr>`) and refuse comma/semicolon lists.
+ */
+export function assertSingleRecipientAddress(raw: string): string {
+  const value = String(raw ?? "").trim();
+  // eslint-disable-next-line no-control-regex
+  if (!value || /[\u0000-\u001f\u007f,;]/.test(value)) {
+    throw new Error("Recipient must be a single valid email address.");
+  }
+  const angleMatch = /^[^<>,;\r\n"]*<([^<>,;\r\n\s]+)>$/.exec(value);
+  const bare = angleMatch ? angleMatch[1]! : value;
+  if (!isValidSingleBareEmail(bare)) {
+    throw new Error("Recipient must be a single valid email address.");
+  }
+  return value;
+}

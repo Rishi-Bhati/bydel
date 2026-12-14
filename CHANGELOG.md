@@ -41,6 +41,17 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Connections that use a Worker service binding now receive it at send time.
 
 ### Security
+- Round-3d security hardening (Muse Ember full audit):
+  - Tightened `normalizeEmail` to RFC 5322 dot-atom local parts and added single-recipient enforcement in `sendCampaignBatch`, `sendImmediateMessage`, and every mail adapter map so comma/malformed addresses can never trigger multi-recipient delivery (#1).
+  - Redacted bearer query tokens (`t=` / `token=`) in email HTML, text, and stored headers across project outbox detail, instance email dashboard detail, and people export for non-admin token principals while preserving full bodies for sessions and `admin` tokens (#2).
+  - Restricted `topic` -> `important` category retypes to `admin` principals (`403 insufficient_scope` for `draft` tokens even with `confirm_type_change: true`) (#3).
+  - Changed `GET /api/admin/instance` to `projectAccess: "instance"` so project-restricted tokens cannot read instance configuration or `alert_email` (#5).
+  - Required a valid project API key for `source: "app"` / `"api"` to use single opt-in when effective `website` confirmation is `"on"`; unauthenticated callers transparently receive `200 { ok: true, next: "check_email" }` (#6).
+  - Restricted confirmation resend (`POST /subscribe/confirm` with `resend=1`) to the current `confirm_hash`, rejecting superseded tokens (#7).
+  - Applied pre-validation IP rate limiting on `POST /v1/subscribe` before D1 request logging (#8) and checked `subscribe_per_project` before Turnstile `siteverify` so 429 rejections do not burn valid Turnstile tokens (#11).
+  - Enforced a 1 MB (`1_000_000` bytes) body cap returning `413 payload_too_large` across all webhook adapters (#10).
+  - Throttled repeated invalid API-key attempts on `POST /v1/send` (`429 rate_limited` + `Retry-After`) (#12).
+  - Pinned `challenge_url` to the configured Bydel `projectUrl` origin (HTTPS or loopback HTTP only when `projectUrl` is loopback, no userinfo) across TypeScript, Rust, Kotlin, Android helper, and the embed script (#13).
 
 - Canonicalized request pathnames once before routing and static-asset lookup across both Cloudflare Worker (`src/index.ts`) and Node (`platform/node/http.ts`, `platform/node/assets.ts`) runtimes, rejecting non-canonical paths (`//admin/*`, `/%61dmin/*`, `/admin//x`, `/./admin/`, `/admin/%2e%2e/`, preview-frame, and `/setup/*` variants) with `404` and full admin/email-preview security headers so security headers cannot be bypassed.
 - `POST /api/admin/password` now requires a browser session (`403 session_required` for API Bearer tokens), requires an atomically consumed TOTP or recovery code when two-factor sign-in is enabled (and sends a security alert email when configured), and the admin UI password-change form now prompts for the authenticator or recovery code when 2FA is on.

@@ -3,6 +3,7 @@ import { SELF, env } from "cloudflare:test";
 import { DEFAULT_PROJECT_CONFIG } from "../src/config";
 import { addProjectHost, addSuppression, createProject, scope } from "../src/data";
 import { checkPublicRateLimit } from "../src/ratelimit";
+import { hashApiKey } from "../src/send-api";
 import { legacyLinkToken, linkToken, newConfirmToken, nonceHash, parseConfirmToken, parseLinkToken, randomNonce } from "../src/tokens";
 import { seedClashProjects, setupTestDb } from "./helpers";
 
@@ -113,37 +114,48 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     await db.createCategory({ id: "promos", type: "topic", label: "Promos", senderId: "default", layoutId: "default" });
     await db.createCategory({ id: "notices", type: "important", label: "Notices", senderId: "default", layoutId: "default" });
 
-    const post = (payload: unknown) =>
+    const rawAppKey = "bydel_sk_test_public_v1_app_single_opt_in";
+    await db.createApiKey({
+      id: "k-app-1",
+      label: "App key",
+      keyPrefix: rawAppKey.slice(0, 16),
+      keyHash: await hashApiKey(rawAppKey),
+      categories: [],
+    });
+
+    const post = (payload: unknown, extraHeaders: Record<string, string> = {}, ip = "10.0.2.1") =>
       SELF.fetch("https://bydel.example.com/p/single-proj/v1/subscribe", {
         method: "POST",
-        headers: ipHeaders("10.0.2.1", { "content-type": "application/json" }),
+        headers: ipHeaders(ip, { "content-type": "application/json", ...extraHeaders }),
         body: JSON.stringify(payload),
       });
 
     // Validation errors (BUG-12: include human-readable message alongside error code)
-    expect((await (await post({ email: "bad" })).json())).toEqual({
+    // Use a separate IP for the 7 validation error probes so the happy-path assertions below
+    // do not share the same 10/hr pre-validation rate-limit bucket (#8).
+    expect((await (await post({ email: "bad" }, {}, "10.0.2.2")).json())).toEqual({
       ok: false,
       error: "invalid_email",
       message: "Enter a valid email address.",
     });
-    expect((await (await post({ email: "ok@example.com", name: "Bad\nName" })).json())).toEqual({
+    expect((await (await post({ email: "ok@example.com", name: "Bad\nName" }, {}, "10.0.2.2")).json())).toEqual({
       ok: false,
       error: "invalid_name",
       message: "Enter your name.",
     });
-    expect((await (await post({ email: "ok@example.com", channel: "nonexistent" })).json())).toMatchObject({
+    expect((await (await post({ email: "ok@example.com", channel: "nonexistent" }, {}, "10.0.2.2")).json())).toMatchObject({
       ok: false,
       error: "invalid_channel",
     });
-    expect((await (await post({ email: "ok@example.com", topics: ["notices"] })).json())).toMatchObject({
+    expect((await (await post({ email: "ok@example.com", topics: ["notices"] }, {}, "10.0.2.2")).json())).toMatchObject({
       ok: false,
       error: "invalid_topics",
     });
-    expect((await (await post({ email: "ok@example.com", install_id: "short" })).json())).toMatchObject({
+    expect((await (await post({ email: "ok@example.com", install_id: "short" }, {}, "10.0.2.2")).json())).toMatchObject({
       ok: false,
       error: "invalid_install_id",
     });
-    expect((await (await post({ email: "ok@example.com", platform: "ios" })).json())).toMatchObject({
+    expect((await (await post({ email: "ok@example.com", platform: "ios" }, {}, "10.0.2.2")).json())).toMatchObject({
       ok: false,
       error: "invalid_platform",
     });
@@ -151,7 +163,7 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     // Hosted page error display (BUG-12: specific reason shown on hosted page and no-JS error page)
     const noJsBad = await SELF.fetch("https://bydel.example.com/p/single-proj/v1/subscribe", {
       method: "POST",
-      headers: ipHeaders("10.0.2.1", {
+      headers: ipHeaders("10.0.2.2", {
         "content-type": "application/x-www-form-urlencoded",
         accept: "text/html",
       }),
@@ -164,15 +176,18 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     expect(hostedWithErr.status).toBe(200);
     expect(await hostedWithErr.text()).toContain("Enter a valid email address.");
 
-    // App signup (confirmation.app = "off") -> immediate subscribed, next: "done", topic opt-out saved
-    const appRes = await post({
-      email: "fast@example.com",
-      platform: "linux",
-      source: "app",
-      version: "2.0.0-beta.1",
-      topics: ["updates"],
-      install_id: "inst-fast-12345678",
-    });
+    // Authenticated app signup (confirmation.app = "off" with project API key) -> immediate subscribed, next: "done", topic opt-out saved
+    const appRes = await post(
+      {
+        email: "fast@example.com",
+        platform: "linux",
+        source: "app",
+        version: "2.0.0-beta.1",
+        topics: ["updates"],
+        install_id: "inst-fast-12345678",
+      },
+      { authorization: `Bearer ${rawAppKey}` },
+    );
     expect(appRes.status).toBe(200);
     expect(await appRes.json()).toEqual({ ok: true, next: "done" });
     const sub = await db.subscriberByEmail("fast@example.com");
@@ -204,7 +219,10 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     expect((await db.listOutbox()).length).toBe(outboxBefore);
 
     // Honeypot returns fake success without creating subscriber
-    const hpRes = await post({ email: "bot@example.com", hp: "filled-by-bot", source: "app" });
+    const hpRes = await post(
+      { email: "bot@example.com", hp: "filled-by-bot", source: "app" },
+      { authorization: `Bearer ${rawAppKey}` },
+    );
     expect(hpRes.status).toBe(200);
     expect(await hpRes.json()).toEqual({ ok: true, next: "done" });
     expect(await db.subscriberByEmail("bot@example.com")).toBeNull();

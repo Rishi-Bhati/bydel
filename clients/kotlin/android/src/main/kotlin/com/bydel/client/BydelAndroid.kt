@@ -14,17 +14,24 @@ object BydelAndroid {
     /**
      * Returns an `openUrl` handler that launches `ACTION_VIEW` for a
      * `challenge_required` URL in the user's browser.
+     *
+     * Refuses any URL that is not `https:` (or loopback `http:`), contains
+     * userinfo, or — when [projectUrl] is provided — does not match the
+     * configured Bydel project's origin.
      */
     @JvmStatic
-    fun openChallengeUrl(context: Context): (String) -> Unit {
+    @JvmOverloads
+    fun openChallengeUrl(context: Context, projectUrl: String? = null): (String) -> Unit {
         val appContext = context.applicationContext
         return { url ->
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            if (context !is Activity) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Bydel.isSafeChallengeUrl(url, projectUrl)) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                if (context !is Activity) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val target = if (context is Activity) context else appContext
+                runCatching { target.startActivity(intent) }
             }
-            val target = if (context is Activity) context else appContext
-            runCatching { target.startActivity(intent) }
         }
     }
 
@@ -44,7 +51,7 @@ object BydelAndroid {
         prefsName: String = SharedPreferencesStorage.DEFAULT_PREFS_NAME,
         key: String = SharedPreferencesStorage.DEFAULT_KEY,
         http: BydelHttpClient = HttpUrlConnectionClient(),
-        openUrl: ((String) -> Unit)? = openChallengeUrl(context),
+        openUrl: ((String) -> Unit)? = openChallengeUrl(context, projectUrl),
     ): Bydel = Bydel(
         BydelConfig(
             projectUrl = projectUrl,

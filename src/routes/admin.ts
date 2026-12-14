@@ -99,7 +99,9 @@ import {
   enforceAdminRoutePolicy,
   enforceBodyGuard,
   enforceQueuedCampaignScope,
+  redactEmailBodyTokens,
   scopeSatisfies,
+  shouldRedactEmailTokens,
   type AdminPrincipal,
 } from "../admin-scopes";
 import { decryptString } from "../delivery/secrets";
@@ -309,6 +311,7 @@ async function dispatchAdmin(
       rest,
       method,
       principal.projectId ?? undefined,
+      principal,
     );
     if (handled) return handled;
     return fail("not_found", 404);
@@ -316,7 +319,7 @@ async function dispatchAdmin(
 
   // --- per-person export & deletion across projects (design/13-admin.md) -
   if (rest === "/people" || rest.startsWith("/people/")) {
-    const handled = await handlePeopleAdmin(request, env, url, rest, method);
+    const handled = await handlePeopleAdmin(request, env, url, rest, method, principal);
     if (handled) return handled;
     return fail("not_found", 404);
   }
@@ -410,7 +413,7 @@ async function dispatchAdmin(
     return ok({ cleared: true });
   }
   const mailMatch = /^\/outbox\/([a-zA-Z0-9_-]{1,64})$/.exec(rest);
-  if (mailMatch && method === "GET") return readOutboxMail(db, mailMatch[1]!);
+  if (mailMatch && method === "GET") return readOutboxMail(db, mailMatch[1]!, principal);
 
   // --- settings ---------------------------------------------------------
   if (rest === "/settings" && method === "GET") return settings(env);
@@ -1113,13 +1116,14 @@ async function outbox(env: Env, db: ProjectScope): Promise<Response> {
   return json({ ok: true, rows, transport: activeConn.adapter });
 }
 
-async function readOutboxMail(db: ProjectScope, id: string): Promise<Response> {
+async function readOutboxMail(db: ProjectScope, id: string, principal: AdminPrincipal): Promise<Response> {
   const row = await db.getOutboxItem(id);
   if (!row) return fail("not_found", 404);
+  const redact = shouldRedactEmailTokens(principal);
   return json({
     ok: true,
-    html: row.html,
-    text: row.text,
+    html: redact ? redactEmailBodyTokens(row.html) : row.html,
+    text: redact ? redactEmailBodyTokens(row.text) : row.text,
     subject: row.subject,
     to_address: row.to_address,
     created_at: row.created_at,

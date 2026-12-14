@@ -2,6 +2,7 @@
 // Blind-copy invariant: every message has only the single `msg.to` in To and never emits Bcc.
 
 import type { OutgoingMessage } from "../types";
+import { assertSingleRecipientAddress } from "../net";
 
 const encoder = new TextEncoder();
 
@@ -238,7 +239,8 @@ export function mapOutgoingMessage(
   const from = parseAddress(msg.from);
   if (!from) throw new Error("Invalid From address.");
 
-  const to = parseAddress(msg.to);
+  const safeTo = assertSingleRecipientAddress(msg.to);
+  const to = parseAddress(safeTo);
   if (!to) throw new Error("Invalid To address.");
 
   let replyTo: ParsedAddress | undefined;
