@@ -166,6 +166,21 @@ export class BydelAdminClient {
   ) {
     return this.request("POST", `/api/admin/projects/${encodeURIComponent(projectId)}/campaigns`, { body });
   }
+  draftCampaignFromPost(body: {
+    project: string;
+    category?: string;
+    subject: string;
+    markdown?: string;
+    html?: string;
+    preview?: string;
+    layout_id?: string;
+    audience?: string;
+    platform?: string | null;
+    source_url?: string;
+    idempotency_key?: string;
+  }) {
+    return this.request("POST", "/api/admin/campaign-drafts", { body });
+  }
   updateCampaign(projectId: string, campaignId: string, body: JsonObject) {
     return this.request(
       "PATCH",

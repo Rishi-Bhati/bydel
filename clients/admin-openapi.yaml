@@ -450,6 +450,53 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+  /api/admin/campaign-drafts:
+    post:
+      summary: Create a campaign draft from an approved release post
+      description: |
+        Product-updates hook (design/22-cli-and-agents.md 22.5). A `draft`-scoped token can create a
+        campaign draft for one project and can never queue, test, or send it. Repeating a call with the
+        same `idempotency_key` returns the existing draft (`200`, `created: false`); a new draft is
+        `201`. The same key may be used independently in different projects. The project-restricted
+        token may only name its own project.
+      x-bydel-scope: draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CampaignDraftFromPostRequest"
+      responses:
+        "201":
+          description: Draft created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampaignDraftFromPostResponse"
+        "200":
+          description: Existing draft returned for a repeated idempotency key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampaignDraftFromPostResponse"
+        "400":
+          description: Invalid body, subject, source URL, idempotency key, category, or layout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Read-scoped token or project-restricted token naming another project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Unknown project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/campaigns/{id}/preview:
     post:
       summary: Render HTML and plain-text preview for a campaign
@@ -839,4 +886,77 @@ components:
         layout_id:
           type: string
         audience:
+          type: string
+    CampaignDraftFromPostRequest:
+      type: object
+      required: [project, subject]
+      properties:
+        project:
+          type: string
+        category:
+          type: string
+          description: Category id; defaults to updates. category_id is also accepted.
+        subject:
+          type: string
+          maxLength: 200
+        markdown:
+          type: string
+          description: Post body as Markdown. Send exactly one of markdown or html.
+        html:
+          type: string
+          description: Post body as HTML; converted to Markdown before storage. Send exactly one of markdown or html.
+        preview:
+          type: string
+        layout_id:
+          type: string
+        audience:
+          type: string
+          enum: [all, stable, beta]
+        platform:
+          type: ["string", "null"]
+          enum: [linux, windows, android, website, null]
+        source_url:
+          type: string
+          format: uri
+          description: Public URL of the approved release post, stored on the draft.
+        idempotency_key:
+          type: string
+          maxLength: 200
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+          description: Repeating a call with the same key in the same project returns the existing draft.
+    CampaignDraftFromPostResponse:
+      type: object
+      required: [ok, created, id, campaign]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        created:
+          type: boolean
+          description: True for a new draft (201); false when an existing draft was returned (200).
+        id:
+          type: string
+        campaign:
+          type: object
+          additionalProperties: true
+          required: [id, project_id, status, subject, body_md, category_id]
+          properties:
+            id:
+              type: string
+            project_id:
+              type: string
+            status:
+              type: string
+              const: draft
+            subject:
+              type: string
+            body_md:
+              type: string
+            category_id:
+              type: string
+            source_url:
+              type: ["string", "null"]
+            idempotency_key:
+              type: ["string", "null"]
+        warning:
           type: string

@@ -92,6 +92,7 @@ import {
 import { decryptString } from "../delivery/secrets";
 import { matchRecoveryCode, verifyTotpCode } from "../totp";
 import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
+import { handleCampaignDraftAdmin } from "./admin-campaign-drafts";
 import { handleCliAuthApi } from "./cli-auth";
 import { handleSetupApi } from "./setup";
 import { allow } from "../ratelimit";
@@ -242,6 +243,10 @@ export async function handleAdmin(
   // --- admin hardening: sessions, TOTP, timeouts, sign-in alerts, tokens (S4, 22.1) ---
   const secHandled = await handleAdminSecurityRoutes(request, env, rest, method);
   if (secHandled) return secHandled;
+
+  // --- product-updates hook (22.5): approved post to campaign draft only ---------
+  const draftHandled = await handleCampaignDraftAdmin(request, env, principal, rest, method);
+  if (draftHandled) return draftHandled;
 
   const db = scope(env, projectId);
 
