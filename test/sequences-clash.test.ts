@@ -91,7 +91,7 @@ describe("Sequences clash suite: two projects, same email, same ids", () => {
       expect((await sequenceScope(env, fixture.projectB).getSequence("clash-seq"))?.name).toBe("Beta Seq");
 
       // 5. Trigger confirmed in A enrolls ONLY A, not B (same subscriber id & email)
-      const t0 = Date.parse("2026-12-14T10:00:00.000Z");
+      const t0 = Date.now(); // real clock: some writes use the wall clock, so a fixed date breaks once it has passed
       const t0Iso = new Date(t0).toISOString();
       expect(await onSubscriberConfirmed(env, fixture.projectA, fixture.sharedSubscriberId, t0Iso)).toBe(1);
       expect(await sequenceScope(env, fixture.projectA).getEnrollment("clash-seq", fixture.sharedSubscriberId)).not.toBeNull();

@@ -2803,7 +2803,8 @@ describe("H13 clash suite: isolation rules 5.3, 5.4, and 5.6", () => {
       jsonPost({ install_id: "inst-rl-allowed-b", event: "prompt_shown" }, evtIp),
     );
     expect(allowedEvtB.status).toBe(200);
-  });
+    // 120 sequential events requests to exhaust the bucket: 30 s instead of the default 5 s on a busy machine.
+  }, 30_000);
 
   it("S3: attack mode (manual & admin API) and per-project overall rate limits isolate project A and project B", async () => {
     const ctx = await createClashContext({ withAdmin: true });

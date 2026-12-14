@@ -210,7 +210,8 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
     expect(r2.allowed).toBe(true);
     expect(r3.allowed).toBe(false);
     expect(r3.tier).toBe("global_ip");
-  });
+    // Many sequential subscribe/rate-limit calls: 30 s instead of the default 5 s on a busy machine.
+  }, 30_000);
 
   // -------------------------------------------------------------------------
   // 3. Load-style test: burst trips automatic attack mode and clears after rate falls
@@ -361,7 +362,8 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
     );
     expect(recovered.status).toBe(200);
     expect(((await recovered.json()) as { next: string }).next).toBe("done");
-  });
+    // 25-request signup burst plus window evaluations: 30 s instead of the default 5 s on a busy machine.
+  }, 30_000);
 
   // -------------------------------------------------------------------------
   // 4. Manual attack mode persists across auto-cooldown and can be toggled via Admin API

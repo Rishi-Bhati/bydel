@@ -29,6 +29,13 @@ export default defineConfig(async () => {
     ],
     test: {
       include: ["test/**/*.test.ts"],
+      // Cap parallel workers: Vitest otherwise defaults to (cpus - 1) workers, and
+      // each workerd/Miniflare worker is memory-heavy. On a busy shared machine that
+      // makes heavy tests time out (default 5 s) and can exhaust RAM. 4 keeps the
+      // suite fast while bounding memory; raise on a larger / dedicated CI machine with
+      // VITEST_MAX_WORKERS. The global testTimeout is deliberately left at the
+      // default — heavy tests opt in to 30 s individually instead.
+      maxWorkers: Number(process.env.VITEST_MAX_WORKERS) || 4,
     },
   };
 });

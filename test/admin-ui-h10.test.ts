@@ -213,7 +213,10 @@ describe("S5 daily security summary email", () => {
 
   it("skips when unset or quiet, sends once per UTC day via delivery pipeline when anomalies exist, and repeats next day", async () => {
     const ctx = await createClashContext({ withAdmin: true });
-    const day1Ms = Date.UTC(2026, 11, 14, 12, 30, 0);
+    // Anchor to today (UTC) at 12:30 on the real clock: runCron takes nowMs, but
+    // other writes (attack-mode toggles, delivery) use the wall clock, so a fixed
+    // date breaks once it has passed. Expected days below derive from these anchors.
+    const day1Ms = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 12 * 3_600_000 + 30 * 60_000;
     const day2Ms = day1Ms + 86_400_000;
 
     // 1. No alert_email set -> skipped even if an anomaly exists.
@@ -257,7 +260,7 @@ describe("S5 daily security summary email", () => {
 
     const firstSend = await runCron(env, { nowMs: day1Ms });
     expect(firstSend.securityDigest.sent).toBe(true);
-    expect(firstSend.securityDigest.day).toBe("2026-12-14");
+    expect(firstSend.securityDigest.day).toBe(new Date(day1Ms).toISOString().slice(0, 10));
     expect(firstSend.securityDigest.projectsAffected).toBe(1);
     expect(firstSend.securityDigest.anomalyCount).toBeGreaterThanOrEqual(2);
 
@@ -266,7 +269,7 @@ describe("S5 daily security summary email", () => {
     );
     expect(outboxAfterFirst).toHaveLength(1);
     const digestMsg = await scope(env, "default").getOutboxItem(outboxAfterFirst[0]!.id);
-    expect(digestMsg?.subject).toContain("2026-12-14");
+    expect(digestMsg?.subject).toContain(new Date(day1Ms).toISOString().slice(0, 10));
     expect(digestMsg?.text).toContain(ctx.fixture.projectA);
     expect(digestMsg?.text).toContain("Attack mode is on");
     expect(digestMsg?.text).toContain("https://bydel.example.com/admin/#/p/");
@@ -285,7 +288,7 @@ describe("S5 daily security summary email", () => {
     // 5. Next UTC day sends a fresh digest because the idempotency key includes the UTC day.
     const nextDay = await runCron(env, { nowMs: day2Ms });
     expect(nextDay.securityDigest.sent).toBe(true);
-    expect(nextDay.securityDigest.day).toBe("2026-12-15");
+    expect(nextDay.securityDigest.day).toBe(new Date(day2Ms).toISOString().slice(0, 10));
     const outboxNextDay = (await scope(env, "default").listOutbox(20)).filter(
       (m) => m.to_address === "ops@example.com",
     );
