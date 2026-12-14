@@ -58,6 +58,7 @@ async function seedFixtureProject(
     env.DB.prepare("DELETE FROM mail_outbox WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM blocked_origins WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM public_request_log WHERE project_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM public_request_hourly WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM project_attack_state WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM signup_rate_windows WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM subscribers WHERE project_id = ?").bind(id),

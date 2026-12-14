@@ -1,0 +1,690 @@
+// Bydel admin: the per-project mail screens (overview, subscribers, campaigns, outbox). They talk to
+// /api/admin/projects/<id>/* through papi(); the shell in admin.js routes to them.
+
+import { animateNumber, barRows, meterTicks, renderSignupsChart, sparkWithEnd, splitBar } from "./charts.js";
+import {
+  API_BASE,
+  clearActiveRows,
+  closeDrawer as closeDrawerBase,
+  debounce,
+  fmtDateTime,
+  fmtNum,
+  fmtWhen,
+  href,
+  markDirty,
+  clearDirty,
+  navigate,
+  papi,
+  pct,
+  projectBase,
+  queryString,
+  render,
+  state,
+} from "./core.js";
+import {
+  confirmButton,
+  dataTable,
+  el,
+  emptyState,
+  errorRow,
+  fieldWrap,
+  figure,
+  icon,
+  kvList,
+  makeSelect,
+  openDrawer,
+  pageHeader,
+  row,
+  sectionHead,
+  segmented,
+  skeletonRows,
+  tag,
+  toast,
+  typeBadge,
+} from "./ui.js";
+
+/** Screen state for these screens; reset when the project changes. */
+const blankFilters = () => ({ query: "", status: "", channel: "", signupBuild: "", currentBuild: "", platform: "", source: "", page: 1 });
+export const local = {
+  overviewDays: 30,
+  overviewData: null,
+  hasRevealedOverview: false,
+  subFilters: blankFilters(),
+  subData: null,
+  activeSubId: null,
+  campaignsData: null,
+  composer: null,
+  outboxData: null,
+  activeOutboxId: null,
+  categories: null,
+  layouts: null,
+};
+
+export function resetMailScreens() {
+  Object.assign(local, { overviewData: null, hasRevealedOverview: false, subFilters: blankFilters(), subData: null, activeSubId: null, campaignsData: null, composer: null, outboxData: null, activeOutboxId: null, categories: null, layouts: null });
+}
+
+const audienceLabel = (aud) => (aud === "beta" ? "Beta-aware" : aud === "stable" ? "Stable-only" : "Everyone");
+
+/** Mail purpose to category type (design 11.2): campaigns are topics, everything Bydel sends itself is system. */
+function purposeType(purpose) {
+  return String(purpose || "").startsWith("campaign") ? "topic" : "system";
+}
+
+function purposeLabel(purpose) {
+  const p = String(purpose || "");
+  return p.startsWith("campaign:") ? `campaign · ${p.slice(9, 17)}` : p || "—";
+}
+
+function closeDrawer(opts) {
+  closeDrawerBase(opts);
+  local.activeSubId = null;
+  local.activeOutboxId = null;
+}
+
+const onDrawerClose = () => {
+  local.activeSubId = null;
+  local.activeOutboxId = null;
+  clearActiveRows();
+};
+
+/** "Source" words for resolved values (11.1 provenance). */
+export function sourceWords(source) {
+  return ({ campaign: "set on this campaign", category: "from the category", project: "project default", instance: "instance default", builtin: "built in", sender: "from the sender" })[source] || source || "—";
+}
+
+/** Resolved From, Reply-To, connection and layout, each with where it came from (design 13, 11.1). */
+export function connectionWords(c) {
+  const label = c.label || c.id || "";
+  return label.toLowerCase().includes(String(c.adapter || "").toLowerCase()) ? label : `${label} (${c.adapter})`;
+}
+
+export function resolvedList(r) {
+  if (!r) return null;
+  const s = r.sender?.value;
+  return kvList([
+    ["From", el("span", { class: "kv-val" }, s ? `${s.from_name} <${s.from_address}>` : "—", el("span", { class: "muted small" }, ` · ${sourceWords(r.sender?.source)}`))],
+    ["Reply-To", el("span", { class: "kv-val" }, r.reply_to?.effective_value || "—", el("span", { class: "muted small" }, ` · ${r.reply_to?.dropped_by_capability ? "dropped: the connection cannot set it" : sourceWords(r.reply_to?.source)}`))],
+    ["Layout", el("span", { class: "kv-val" }, r.layout?.value?.name || "—", el("span", { class: "muted small" }, ` · ${sourceWords(r.layout?.source)}`))],
+    ["Connection", el("span", { class: "kv-val mono" }, r.connection?.value ? connectionWords(r.connection.value) : "—", el("span", { class: "muted small" }, ` · ${sourceWords(r.connection?.source)}`))],
+  ], "kv-tight");
+}
+
+// --- Overview ------------------------------------------------------------
+
+export function renderOverview(canvas) {
+  const seg = segmented({
+    label: "Window length",
+    value: local.overviewDays,
+    options: [[30, "30d"], [60, "60d"], [90, "90d"]],
+    onChange: (d) => { local.overviewDays = d; loadOverview(); },
+  });
+  canvas.appendChild(pageHeader("LOG", "Overview", el("p", { class: "page-sub" }, "Reach, prompt funnel and what can still go out today."), seg));
+
+  const d = local.overviewData;
+  if (!d) { canvas.appendChild(skeletonRows(4, { figures: true })); return; }
+  if (d.error) { canvas.appendChild(errorRow("The overview did not load.", d.error, loadOverview)); return; }
+  if (d.attackMode?.active) {
+    canvas.appendChild(row("ALERT", el("div", { class: "alert is-error", role: "alert" },
+      el("div", {}, el("p", { class: "alert-title" }, "Attack mode is on"), el("p", { class: "prose-note" }, d.attackMode.manual ? "Switched on by hand. Signups without a bot check get a challenge until you switch it off." : "Signups jumped above the usual rate. Signups without a bot check get a challenge until the rate calms down.")),
+      el("a", { class: "btn btn-sm", href: href("security") }, "Open Security"),
+    ), { node: "error" }));
+  }
+
+  const animate = !local.hasRevealedOverview;
+  const c = d.cards;
+  const series = d.series || [];
+  const today = series.length ? series[series.length - 1].n || 0 : 0;
+  let running = 0;
+  const cumulative = series.map((p) => (running += p.n || 0));
+
+  const count = (fig, val) => { if (animate && val !== null && val !== undefined) animateNumber(fig.valueEl, val, { animate: true }); return fig; };
+  const primary = el(
+    "div",
+    { class: "figures" },
+    count(figure({ value: fmtNum(c.subscribed), label: "Subscribed", tone: "ok", note: `+${fmtNum(today)} today`, noteTone: today > 0 ? "ok" : "", extra: sparkWithEnd(cumulative, { label: `Signups over the last ${series.length} days` }) }), c.subscribed),
+    count(figure({ value: fmtNum(c.pending), label: "Pending confirmation", tone: "wait", note: `${pct(c.pending, c.pending + c.subscribed)} unconfirmed` }), c.pending),
+    count(figure({ value: fmtNum(c.skipped), label: "Skipped installs", tone: c.skipped === null ? "off" : "", note: c.skipped === null ? "quiet" : "devices" }), c.skipped),
+    count(figure({ value: fmtNum(c.totalReached), label: "Total reached" }), c.totalReached),
+  );
+  const secondary = el(
+    "div",
+    { class: "figures is-secondary" },
+    count(figure({ value: fmtNum(c.betaPreference), label: "Beta preference", tone: "beta" }), c.betaPreference),
+    count(figure({ value: fmtNum(c.betaSignups), label: "Beta signups" }), c.betaSignups),
+    count(figure({ value: fmtNum(c.betaCurrent), label: "Currently on beta" }), c.betaCurrent),
+    count(figure({ value: fmtNum(c.unsubscribed), label: `Unsubscribed · ${fmtNum(c.bounced)} bounced · ${fmtNum(c.complained)} complained`, tone: "off" }), c.unsubscribed),
+  );
+  canvas.appendChild(row("METER", el(
+    "div",
+    {},
+    primary,
+    secondary,
+    c.skipped === null ? el("div", { class: "figure-foot-note" }, "Skipped stays at — until an app build with the prompt reports prompt_shown.") : null,
+  ), { flush: true, node: "live" }));
+
+  const chartBox = el("div", { class: "chart" });
+  const legend = el("div", { class: "legend", "aria-hidden": "true" });
+  const readout = el("p", { class: "chart-readout", "aria-live": "polite" });
+  canvas.appendChild(row(`${d.days}D`, el(
+    "div",
+    {},
+    sectionHead(el("span", {}, "Daily signups ", el("span", { class: "section-meta" }, `${series[0]?.day || ""} → ${series[series.length - 1]?.day || ""}`)), legend),
+    readout,
+    chartBox,
+  ), { node: "live" }));
+  // Measure after insertion so the chart draws at its real width.
+  requestAnimationFrame(() => { if (chartBox.isConnected) renderSignupsChart(chartBox, series, { animate, legendEl: legend, readoutEl: readout }); });
+
+  const f = d.funnel || {};
+  const shown = Number(f.promptShown || 0);
+  const funnel = barRows([
+    { label: "Prompt shown", value: shown, tone: "ink" },
+    { label: "Deferred / never", value: Number(f.deferredOrNever || 0), tone: "wait", note: pct(Number(f.deferredOrNever || 0), shown) },
+    { label: "Subscribed", value: Number(f.subscribedEvents || 0), tone: "ok", note: pct(Number(f.subscribedEvents || 0), shown) },
+  ], { animate, label: "Prompt funnel" });
+  canvas.appendChild(row("FLOW", el(
+    "div",
+    { class: "split" },
+    el("div", { class: "pane" }, sectionHead("Prompt funnel", el("span", { class: "section-meta" }, "install events")), funnel, el("p", { class: "prose-note", style: "margin-top:16px" }, "Skipped counts installs (devices), not people; one person on two devices can count twice. Website signups have no install and count only as Subscribed.")),
+    el("div", { class: "pane" }, sectionHead("Channel split", el("span", { class: "section-meta" }, `${fmtNum(c.subscribed)} confirmed`)), splitBar({ beta: c.betaPreference, stable: Math.max(0, c.subscribed - c.betaPreference) }), kvList([
+      ["Wants beta + stable (preference)", fmtNum(c.betaPreference)],
+      ["Signed up from a beta build", fmtNum(c.betaSignups)],
+      ["Currently seen on beta", fmtNum(c.betaCurrent)],
+      ["Signed up on the website", fmtNum(c.website)],
+    ], "kv-tight")),
+  ), { flush: true }));
+
+  const platNode = d.platforms?.length
+    ? barRows(d.platforms.map((p) => ({ label: p.platform, value: p.n, mono: true })), { animate, label: "Confirmed subscribers by platform" })
+    : el("p", { class: "prose-note" }, "No confirmed platform records yet.");
+  const used = d.sending?.sentToday ?? 0;
+  const limit = d.sending?.dailyLimit ?? 90;
+  const isFull = used >= limit;
+  const capNode = el(
+    "div",
+    {},
+    sectionHead("Daily sending capacity", el("span", { class: "section-meta" }, `${fmtNum(used)} / ${fmtNum(limit)} today`)),
+    meterTicks(used, limit),
+    el("p", { class: "prose-note" }, isFull ? "Daily limit reached. The next batch goes out after the UTC midnight reset." : `${fmtNum(limit - used)} sends left today before the daily cap pauses batches until tomorrow.`),
+  );
+  canvas.appendChild(row("NODES", el("div", { class: "split" }, el("div", { class: "pane" }, sectionHead("Platforms", el("span", { class: "section-meta" }, "confirmed")), platNode), el("div", { class: "pane" }, capNode)), { flush: true }));
+
+  const recentNode = d.recent?.length
+    ? dataTable([
+        ["Subject", false, (r) => el("span", { class: "cell-primary" }, r.subject)],
+        ["Audience", false, (r) => el("span", { class: "cell-mono" }, `${audienceLabel(r.audience)}${r.platform ? ` · ${r.platform}` : ""}`)],
+        ["Status", false, (r) => tag(r.status, r.status)],
+        ["Progress", true, (r) => (r.status === "draft" ? "—" : `${r.sent_count}/${r.total}${r.failed_count ? ` (${r.failed_count} failed)` : ""}`)],
+        ["Created", true, (r) => fmtWhen(r.created_at)],
+      ], d.recent, { onRowClick: (r) => navigate(href("campaigns", r.id)), caption: "Recent campaigns" })
+    : emptyState({ title: "No campaigns yet", body: "Drafts and sent campaigns show up here." });
+  canvas.appendChild(row("MAIL", el("div", {}, sectionHead("Recent campaigns", el("a", { href: href("campaigns"), class: "section-meta" }, "All campaigns →")), recentNode)));
+
+  local.hasRevealedOverview = true;
+}
+
+// --- Subscribers ---------------------------------------------------------
+
+function subscribersCsvUrl() {
+  const { page: _p, ...filters } = local.subFilters;
+  return `${API_BASE}${projectBase()}/subscribers.csv${queryString(filters)}`;
+}
+
+export function renderSubscribers(canvas) {
+  const f = local.subFilters;
+  canvas.appendChild(pageHeader("LIST", "Subscribers", el("p", { id: "sub-total-sub", class: "page-sub", "aria-live": "polite" }, "Subscriber directory"), el("a", { id: "sub-csv-link", class: "btn-link", href: subscribersCsvUrl() }, icon("download"), "Export CSV")));
+
+  const searchInput = el("input", {
+    id: "sub-search",
+    type: "search",
+    value: f.query,
+    placeholder: "Email or name  ( / )",
+    onInput: debounce((e) => { f.query = e.target.value.trim(); f.page = 1; loadSubscribers(); }, 300),
+  });
+  const setFilter = (key) => (v) => { f[key] = v; f.page = 1; loadSubscribers(); };
+
+  canvas.appendChild(row("FILTER", el(
+    "div",
+    { class: "filter-grid", role: "search" },
+    el("div", { class: "field filter-search" }, el("label", { class: "field-label", for: "sub-search" }, "Search"), searchInput),
+    makeSelect("f-status", "Status", f.status, [["", "All"], ["subscribed", "subscribed"], ["pending", "pending"], ["unsubscribed", "unsubscribed"], ["bounced", "bounced"], ["complained", "complained"]], setFilter("status")),
+    makeSelect("f-channel", "Wants", f.channel, [["", "All"], ["stable", "stable"], ["beta", "beta"]], setFilter("channel")),
+    makeSelect("f-signup", "Signup build", f.signupBuild, [["", "All"], ["stable", "stable"], ["beta", "beta"], ["website", "website"], ["unknown", "unknown"]], setFilter("signupBuild")),
+    makeSelect("f-current", "Current build", f.currentBuild, [["", "All"], ["stable", "stable"], ["beta", "beta"], ["unknown", "unknown"]], setFilter("currentBuild")),
+    makeSelect("f-platform", "Platform", f.platform, [["", "All"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["website", "website"]], setFilter("platform")),
+    makeSelect("f-source", "Source", f.source, [["", "All"], ["website", "website"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["unknown", "unknown"]], setFilter("source")),
+  )));
+
+  // Results live in their own slot so typing in search never rebuilds the filter controls.
+  canvas.appendChild(el("div", { id: "sub-results" }));
+  renderSubscribersResults();
+}
+
+function renderSubscribersResults() {
+  const resultsSlot = document.getElementById("sub-results");
+  if (!resultsSlot) return;
+
+  const f = local.subFilters;
+  const d = local.subData;
+  const headerSub = document.getElementById("sub-total-sub");
+  const csvLink = document.getElementById("sub-csv-link");
+  if (csvLink) csvLink.setAttribute("href", subscribersCsvUrl());
+
+  if (!d) { if (headerSub) headerSub.textContent = "Loading subscribers…"; resultsSlot.replaceChildren(skeletonRows(2)); return; }
+  if (d.error) { if (headerSub) headerSub.textContent = "Subscribers did not load"; resultsSlot.replaceChildren(errorRow("Subscribers did not load.", d.error, loadSubscribers)); return; }
+  if (headerSub) headerSub.replaceChildren(el("span", { class: "mono" }, fmtNum(d.total)), d.total === 1 ? " subscriber matches" : " subscribers match");
+
+  if (!d.rows.length) {
+    const hasFilters = Boolean(f.query || f.status || f.channel || f.signupBuild || f.currentBuild || f.platform || f.source);
+    resultsSlot.replaceChildren(row("0", emptyState(hasFilters
+      ? {
+          title: "No subscribers match these filters",
+          body: "Loosen a filter or clear them all.",
+          action: el("button", { type: "button", class: "btn btn-sm", onClick: () => { local.subFilters = { query: "", status: "", channel: "", signupBuild: "", currentBuild: "", platform: "", source: "", page: 1 }; render(); loadSubscribers(); } }, "Clear filters"),
+        }
+      : { title: "No subscribers yet", body: "The first ones arrive from the website signup form or the in-app release-notes prompt." })));
+    return;
+  }
+
+  const table = dataTable([
+    ["Subscriber", false, (s) => el("div", {}, el("div", { class: "cell-primary mono" }, s.email), s.name ? el("div", { class: "cell-secondary" }, s.name) : null)],
+    ["Status", false, (s) => tag(s.status, s.status)],
+    ["Signed up from", false, (s) => tag(s.signup_build_channel, s.signup_build_channel === "beta" ? "beta" : "stable")],
+    ["Wants", false, (s) => tag(s.channel === "beta" ? "beta + stable" : "stable only", s.channel)],
+    ["Platforms", false, (s) => el("span", { class: "cell-mono" }, (s.platforms?.length ? s.platforms.map((p) => p.platform).join(", ") : s.source) || "—")],
+    ["Signup ver", false, (s) => el("span", { class: "cell-mono" }, s.signup_version || "—")],
+    ["Created", true, (s) => fmtWhen(s.created_at)],
+  ], d.rows, { activeId: local.activeSubId, onRowClick: openSubscriberDrawer, caption: "Subscribers" });
+
+  const totalPages = Math.max(1, Math.ceil(d.total / d.limit));
+  const pager = el("nav", { class: "pager", "aria-label": "Pages" },
+    el("span", {}, `Page ${d.page} of ${totalPages} · ${fmtNum(d.total)} total`),
+    el("div", { class: "btn-group" },
+      el("button", { type: "button", class: "btn btn-sm", disabled: d.page <= 1, onClick: () => { f.page -= 1; loadSubscribers(); } }, "Previous"),
+      el("button", { type: "button", class: "btn btn-sm", disabled: d.page >= totalPages, onClick: () => { f.page += 1; loadSubscribers(); } }, "Next"),
+    ),
+  );
+  resultsSlot.replaceChildren(row(`${d.page}/${totalPages}`, el("div", {}, table, pager)));
+}
+
+function openSubscriberDrawer(sub, rowEl) {
+  clearActiveRows();
+  if (rowEl) rowEl.classList.add("is-active");
+  local.activeSubId = sub.id;
+
+  const nameInput = el("input", { id: "d-sub-name", type: "text", value: sub.name || "", maxlength: 100, placeholder: "Optional name" });
+  const nameErr = el("div", { class: "field-error", role: "alert" });
+  const saveNameBtn = el("button", { type: "submit", class: "btn" }, "Save name");
+
+  const nameForm = el("form", {
+    class: "field",
+    onSubmit: async (e) => {
+      e.preventDefault();
+      saveNameBtn.disabled = true;
+      nameErr.textContent = "";
+      try {
+        await papi(`/subscribers/${sub.id}`, { method: "PATCH", body: { name: nameInput.value } });
+        toast("Name saved.", "success");
+        await loadSubscribers();
+      } catch (err) { nameErr.textContent = `Could not save the name (${err.code}).`; }
+      finally { saveNameBtn.disabled = false; }
+    },
+  }, el("label", { class: "field-label", for: "d-sub-name" }, "Name"), el("div", { class: "btn-group", style: "flex-wrap:nowrap" }, el("div", { style: "flex:1;min-width:0" }, nameInput), saveNameBtn), nameErr);
+
+  const patchField = async (body, msg) => {
+    try {
+      await papi(`/subscribers/${sub.id}`, { method: "PATCH", body });
+      toast(msg, "success");
+      await loadSubscribers();
+    } catch (err) { toast(`Update failed (${err.code}).`, "error"); }
+  };
+
+  const platRows = sub.platforms?.length
+    ? kvList(sub.platforms.map((p) => [p.platform, `${p.version || "—"} · ${p.build || "—"} · ${fmtWhen(p.lastSeen)}`]))
+    : el("p", { class: "prose-note" }, "No app platform pings recorded.");
+
+  const section = (title, ...children) => el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, title), ...children);
+
+  openDrawer(sub.email, [
+    section("Record", kvList([
+      ["Status", tag(sub.status, sub.status)],
+      ["Wants", tag(sub.channel === "beta" ? "beta + stable" : "stable only", sub.channel)],
+      ["Linked installs", fmtNum(sub.linkedInstalls)],
+      ["Created", fmtDateTime(sub.created_at)],
+      sub.confirm_expires_at ? ["Confirm link expires", fmtDateTime(sub.confirm_expires_at)] : null,
+      ["Confirmed", fmtDateTime(sub.confirmed_at)],
+      ["Unsubscribed", fmtDateTime(sub.unsubscribed_at)],
+      ["Last seen", fmtDateTime(sub.last_seen_at)],
+      ["Updated", fmtDateTime(sub.updated_at)],
+      ["ID", sub.id],
+    ])),
+    section("Provenance", el("p", { class: "prose-note" }, "Where this person signed up. Never overwritten by later app updates."), kvList([
+      ["Signed up from", sub.signup_build_channel],
+      ["Signup version", sub.signup_version || "—"],
+      ["Source", sub.source],
+    ])),
+    section("Platforms", platRows),
+    section("Actions", el("div", { class: "drawer-actions" },
+      nameForm,
+      el("div", { class: "btn-group" },
+        el("button", { type: "button", class: "btn btn-sm", disabled: sub.channel === "stable", onClick: () => patchField({ channel: "stable" }, "Switched to stable only.") }, "Switch to stable"),
+        el("button", { type: "button", class: "btn btn-sm", disabled: sub.channel === "beta", onClick: () => patchField({ channel: "beta" }, "Switched to beta + stable.") }, "Switch to beta"),
+        sub.status !== "unsubscribed" ? el("button", { type: "button", class: "btn btn-sm", onClick: () => patchField({ status: "unsubscribed" }, `Unsubscribed ${sub.email}.`) }, "Unsubscribe") : null,
+      ),
+      el("div", {}, confirmButton({
+        label: "Delete subscriber", prompt: "Delete this subscriber for good?", confirmLabel: "Delete", small: true,
+        onConfirm: async () => {
+          try {
+            await papi(`/subscribers/${sub.id}`, { method: "DELETE" });
+            toast(`Deleted ${sub.email}.`, "success");
+            closeDrawer({ restoreFocus: false });
+            await loadSubscribers();
+          } catch (err) { toast(`Delete failed (${err.code}).`, "error"); }
+        },
+      })),
+    )),
+  ], { trigger: rowEl, eyebrow: "Subscriber", onClose: onDrawerClose });
+}
+
+// --- Campaigns -----------------------------------------------------------
+
+function newCampaignButton(primary = true) {
+  return el("button", { type: "button", class: `btn${primary ? " btn-primary" : ""}`, onClick: () => navigate(href("campaigns", "new")) }, icon("plus"), "New campaign");
+}
+
+export function renderCampaignsList(canvas) {
+  canvas.appendChild(pageHeader("MAIL", "Campaigns", el("p", { class: "page-sub" }, "Markdown newsletters, previews and daily-capped batches."), newCampaignButton()));
+  const d = local.campaignsData;
+  if (!d) { canvas.appendChild(skeletonRows(2)); return; }
+  if (d.error) { canvas.appendChild(errorRow("Campaigns did not load.", d.error, loadCampaigns)); return; }
+  if (!d.rows.length) {
+    canvas.appendChild(row("0", emptyState({ title: "No campaigns yet", body: "Start a draft to preview the email and send yourself a test.", action: newCampaignButton(false) })));
+    return;
+  }
+
+  const catLabel = (id) => local.categories?.find((c) => c.id === id)?.label || id || "—";
+  canvas.appendChild(row(`${d.rows.length}`, dataTable([
+    ["Subject", false, (c) => el("div", {}, el("div", { class: "cell-primary" }, c.subject), c.preview ? el("div", { class: "cell-secondary" }, c.preview) : null)],
+    ["Category", false, (c) => el("span", { class: "cell-mono" }, catLabel(c.category_id))],
+    ["Audience", false, (c) => el("span", { class: "cell-mono" }, `${audienceLabel(c.audience)}${c.platform ? ` · ${c.platform}` : ""}`)],
+    ["Status", false, (c) => tag(c.status, c.status)],
+    ["Sent / total", true, (c) => (c.status === "draft" || c.status === "cancelled" ? `~${fmtNum(c.estimated)} est.` : `${fmtNum(c.sent_count)} / ${fmtNum(c.total)}${c.failed_count ? ` (${c.failed_count} failed)` : ""}`)],
+    ["Created", true, (c) => fmtWhen(c.created_at)],
+    ["Sent", true, (c) => fmtWhen(c.sent_at)],
+  ], d.rows, { onRowClick: (c) => navigate(href("campaigns", c.id)), caption: "Campaigns" })));
+}
+
+export function renderCampaignComposer(canvas) {
+  const comp = local.composer;
+  const isNew = state.route.param === "new";
+  const head = comp?.data
+    ? el("p", { class: "page-sub" }, tag(comp.data.status, comp.data.status), comp.data.id ? el("span", { class: "mono", style: "margin-left:10px" }, comp.data.id) : null)
+    : el("p", { class: "page-sub" }, "Draft");
+  canvas.appendChild(pageHeader(isNew ? "NEW" : "EDIT", isNew ? "New campaign" : comp?.data?.subject || "Campaign", head, el("a", { class: "btn-link", href: href("campaigns") }, "All campaigns"), { eyebrow: "Campaign" }));
+
+  if (!comp || (!isNew && !comp.data && !comp.error)) { canvas.appendChild(skeletonRows(2)); return; }
+  if (comp.error) { canvas.appendChild(errorRow("The campaign did not load.", comp.error, () => loadCampaignDetail(state.route.param))); return; }
+
+  const c = comp.data;
+  const locked = c.status !== "draft";
+  const subjInput = el("input", { id: "c-subject", type: "text", value: c.subject, maxlength: 200, disabled: locked, placeholder: "Release notes for 1.2", onInput: () => { c.subject = subjInput.value; comp.dirty = true; markDirty("campaign edits"); } });
+  const prevInput = el("input", { id: "c-preview", type: "text", value: c.preview, maxlength: 250, disabled: locked, placeholder: "The line inboxes show after the subject", onInput: () => { c.preview = prevInput.value; comp.dirty = true; markDirty("campaign edits"); } });
+  const bodyArea = el("textarea", {
+    id: "c-body", class: "mono-area", disabled: locked, placeholder: "## What changed\n\nWrite in Markdown…", "aria-describedby": "c-body-hint",
+    onInput: () => { c.body_md = bodyArea.value; comp.dirty = true; markDirty("campaign edits"); },
+    onKeydown: (e) => {
+      if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const s = bodyArea.selectionStart;
+        bodyArea.value = `${bodyArea.value.slice(0, s)}  ${bodyArea.value.slice(bodyArea.selectionEnd)}`;
+        bodyArea.selectionStart = bodyArea.selectionEnd = s + 2;
+        c.body_md = bodyArea.value;
+        comp.dirty = true;
+      } else if (e.key === "Escape") bodyArea.blur();
+    },
+  });
+  bodyArea.value = c.body_md || "";
+
+  const formErr = el("div", { class: "field-error", role: "alert" });
+  const ensureSaved = async () => {
+    if (!c.subject.trim()) { formErr.textContent = "Add a subject first."; subjInput.setAttribute("aria-invalid", "true"); subjInput.focus(); throw new Error("subject_required"); }
+    formErr.textContent = "";
+    subjInput.removeAttribute("aria-invalid");
+    const payload = { subject: c.subject, preview: c.preview, body_md: c.body_md, audience: c.audience, platform: c.platform || "", category_id: c.category_id || "updates", layout_id: c.layout_id || null };
+    if (!c.id) {
+      const created = await papi("/campaigns", { method: "POST", body: payload });
+      c.id = created.id;
+      comp.dirty = false;
+      clearDirty();
+      history.replaceState(null, "", href("campaigns", c.id)); state.lastHash = location.hash;
+      state.route = { ...state.route, param: c.id };
+      await loadCampaignDetail(c.id);
+      return c.id;
+    }
+    if (comp.dirty && c.status === "draft") {
+      await papi(`/campaigns/${c.id}`, { method: "PATCH", body: payload });
+      comp.dirty = false;
+      clearDirty();
+      await loadCampaignDetail(c.id);
+    }
+    return c.id;
+  };
+
+  const listEst = local.campaignsData?.rows?.find((r) => r.id === c.id)?.estimated;
+  const estCount = c.id ? (c.estimated ?? listEst) : null;
+  const estLabel = estCount !== null && estCount !== undefined ? `~${fmtNum(estCount)} recipients` : "Save the draft to estimate recipients";
+  const testInput = el("input", { id: "c-test-to", type: "email", placeholder: "you@example.com", autocomplete: "email" });
+  const sendingNow = c.status === "queued" || c.status === "sending";
+
+  const actions = el("div", { class: "btn-group" },
+    !locked ? el("button", { type: "button", class: "btn btn-primary", onClick: async () => { try { comp.dirty = true; await ensureSaved(); toast("Draft saved.", "success"); } catch (e) { if (e.message !== "subject_required") toast(`Save failed (${e.code}).`, "error"); } } }, "Save draft") : null,
+    sendingNow ? el("button", {
+      type: "button", class: "btn btn-signal",
+      onClick: async () => {
+        try {
+          const res = await papi(`/campaigns/${c.id}/batch`, { method: "POST", body: {} });
+          const summary = `Attempted ${res.attempted}: ${res.sent} sent, ${res.failed} failed, ${res.skipped} skipped, ${res.remaining} left${res.cappedByDailyLimit ? " (daily cap reached)" : ""}`;
+          await loadCampaignDetail(c.id);
+          if (local.composer) { local.composer.batchResult = summary; render(); }
+          toast(`Batch done: ${res.sent} sent, ${res.remaining} left.`, "success");
+        } catch (err) { toast(`Batch failed (${err.code}).`, "error"); }
+      },
+    }, "Send next batch") : null,
+    el("button", { type: "button", class: "btn", onClick: async () => { try { const id = await ensureSaved(); comp.preview = await papi(`/campaigns/${id}/preview`, { method: "POST", body: { subject: c.subject, preview: c.preview, body_md: c.body_md } }); render(); document.getElementById("preview-row")?.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { if (e.message !== "subject_required") toast(`Preview failed (${e.code}).`, "error"); } } }, "Preview"),
+    c.status === "draft" || c.status === "cancelled" ? el("button", { type: "button", class: "btn", onClick: async () => { try { const id = await ensureSaved(); const res = await papi(`/campaigns/${id}/queue`, { method: "POST", body: {} }); toast(`Queued for ${fmtNum(res.total)} recipients.`, "success"); await loadCampaignDetail(id); } catch (e) { if (e.message !== "subject_required") toast(`Queue failed (${e.code}).`, "error"); } } }, "Queue") : null,
+    c.id && sendingNow ? confirmButton({
+      label: "Cancel campaign", prompt: "Stop the rest?", confirmLabel: "Stop sending", cancelLabel: "Keep",
+      onConfirm: async () => { try { const res = await papi(`/campaigns/${c.id}/cancel`, { method: "POST", body: {} }); toast(`Cancelled. ${res.stopped} not sent.`, "success"); await loadCampaignDetail(c.id); } catch (e) { toast(`Cancel failed (${e.code}).`, "error"); } },
+    }) : null,
+  );
+
+  const testBar = el("div", { class: "test-bar" },
+    el("label", { class: "field-label", for: "c-test-to" }, "Send a test to"), testInput,
+    el("button", { type: "button", class: "btn btn-sm", onClick: async () => {
+      const to = testInput.value.trim();
+      if (!to.includes("@")) { toast("Enter an email address for the test.", "error"); testInput.focus(); return; }
+      try {
+        const id = await ensureSaved();
+        const res = await papi(`/campaigns/${id}/test`, { method: "POST", body: { to } });
+        comp.testResult = res.ok ? `Sent · ${res.status || "accepted"}` : `Failed: ${res.error || "send_error"}`;
+        toast(res.ok ? "Test sent." : `Test failed (${res.error || "send_error"}).`, res.ok ? "success" : "error");
+        render();
+      } catch (e) { if (e.message !== "subject_required") toast(`Test failed (${e.code}).`, "error"); }
+    } }, "Send test"),
+    comp.testResult ? el("span", { class: "result-line" }, comp.testResult) : null,
+  );
+
+  const audSel = makeSelect("c-audience", "Audience", c.audience, [["all", "Everyone (all confirmed)"], ["beta", "Beta-aware (wants beta)"], ["stable", "Stable-only (wants stable)"]], (v) => { c.audience = v; comp.dirty = true; });
+  const platSel = makeSelect("c-platform", "Platform", c.platform || "", [["", "Any platform"], ["linux", "linux"], ["windows", "windows"], ["android", "android"], ["website", "website"]], (v) => { c.platform = v || null; comp.dirty = true; });
+  const topicCats = (local.categories || []).filter((x) => x.type === "topic" || x.type === "important" || x.id === c.category_id);
+  const catSel = makeSelect("c-category", "Category", c.category_id || "updates", topicCats.length ? topicCats.map((x) => [x.id, `${x.label} · ${x.type}`]) : [[c.category_id || "updates", c.category_id || "updates"]], (v) => { c.category_id = v; comp.dirty = true; markDirty("campaign edits"); render(); });
+  const laySel = makeSelect("c-layout", "Layout", c.layout_id || "", [["", "From the category"], ...(local.layouts || []).map((l) => [l.id, l.name])], (v) => { c.layout_id = v || null; comp.dirty = true; markDirty("campaign edits"); });
+  if (locked) for (const sel of [audSel, platSel, catSel, laySel]) sel.querySelector("select").disabled = true;
+  const chosenCat = topicCats.find((x) => x.id === c.category_id);
+
+  canvas.appendChild(row("WRITE", el("div", { class: "composer-grid" },
+    fieldWrap("c-subject", "Subject", subjInput),
+    fieldWrap("c-preview", "Preview text", prevInput),
+    el("div", { class: "form-grid-2" }, catSel, laySel),
+    chosenCat?.type === "important" ? el("div", { class: "alert", role: "note" }, el("div", {}, el("p", { class: "alert-title" }, "Important mail goes to everyone"), el("p", { class: "prose-note" }, "Important messages ignore topic opt-outs. Use it only for things every subscriber must know, such as a security notice."))) : null,
+    el("div", { class: "form-grid-2" }, audSel, platSel),
+    el("div", { class: "field" },
+      el("label", { class: "field-label", for: "c-body" }, "Body (Markdown)"),
+      bodyArea,
+      el("p", { class: "prose-note composer-hint", id: "c-body-hint" }, "Supports ", el("code", {}, "# headings"), ", ", el("code", {}, "**bold**"), ", ", el("code", {}, "*italic*"), ", ", el("code", {}, "[links](https://…)"), ", lists, ", el("code", {}, "> quotes"), ", ", el("code", {}, "---"), " and ", el("code", {}, "`code`"), ". Raw HTML is escaped. Tab indents; Esc leaves the editor."),
+    ),
+    formErr,
+    el("div", { class: "composer-bar" }, actions, el("span", { class: "result-line" }, estLabel)),
+    comp.batchResult ? el("p", { class: "result-line" }, comp.batchResult) : null,
+    testBar,
+    c.id && c.status !== "sending" ? el("div", {}, confirmButton({
+      label: "Delete campaign", prompt: "Delete this campaign?", confirmLabel: "Delete", small: true,
+      onConfirm: async () => { try { await papi(`/campaigns/${c.id}`, { method: "DELETE" }); toast("Campaign deleted.", "success"); local.composer = null; navigate(href("campaigns")); } catch (e) { toast(`Delete failed (${e.code}).`, "error"); } },
+    })) : null,
+  )));
+
+  if (c.status !== "draft") {
+    const rt = state.instance?.runtime;
+    const capNote = rt ? `${rt.sentToday} / ${rt.dailyLimit} sent today${rt.sentToday >= rt.dailyLimit ? ". Next batch tomorrow." : ""}` : "Batches obey the daily send limit.";
+    const bk = (comp.breakdown || []).map((b) => `${b.status} ${fmtNum(b.n)}`).join(" · ");
+    canvas.appendChild(row("STATE", el("div", { class: "measure" },
+      c.total ? barRows([{ label: "Sent", value: c.sent_count, tone: "ok", note: pct(c.sent_count, c.total) }, { label: "Failed", value: c.failed_count, tone: c.failed_count ? "wait" : "", note: pct(c.failed_count, c.total) }], { max: c.total, animate: false, label: "Progress" }) : null,
+      kvList([
+        ["Status", tag(c.status, c.status)],
+        ["Progress", `${fmtNum(c.sent_count)} / ${fmtNum(c.total)} sent · ${fmtNum(c.failed_count)} failed`],
+        bk ? ["Recipients", bk] : null,
+        ["Daily cap", capNote],
+      ], c.total ? "kv-spaced" : ""),
+    ), { node: sendingNow ? "live" : "idle" }));
+  }
+
+  if (comp.preview) {
+    const previewRow = row("VIEW", el("div", { class: "stack measure" },
+      el("div", { class: "preview-head" }, el("h2", { class: "section-title" }, comp.preview.subject), el("span", { class: "section-meta" }, "rendered email · sandboxed")),
+      comp.preview.resolved ? el("div", { class: "panel" }, el("h3", { class: "caption" }, "Sent as"), resolvedList(comp.preview.resolved)) : null,
+      el("iframe", { class: "preview-frame", title: "Email preview", sandbox: "allow-same-origin", srcdoc: comp.preview.html || "" }),
+      el("h3", { class: "caption" }, "Plain-text version"),
+      el("pre", { class: "plain-pre" }, comp.preview.text || ""),
+    ));
+    previewRow.id = "preview-row";
+    canvas.appendChild(previewRow);
+  }
+}
+
+// --- Outbox --------------------------------------------------------------
+
+export function renderOutbox(canvas) {
+  const d = local.outboxData;
+  const clearBtn = confirmButton({
+    label: "Clear outbox", prompt: "Remove every captured message?", confirmLabel: "Clear", disabled: !d?.rows?.length,
+    onConfirm: async () => {
+      try {
+        await papi("/outbox", { method: "DELETE" });
+        toast("Outbox cleared.", "success");
+        closeDrawer({ restoreFocus: false });
+        await loadOutbox();
+      } catch (err) { toast(`Clear failed (${err.code}).`, "error"); }
+    },
+  });
+
+  canvas.appendChild(pageHeader("DEV", "Outbox", el("p", { class: "page-sub" }, d?.transport ? ["Transport ", el("span", { class: "mono" }, d.transport)] : "Local mail sink"), clearBtn));
+  canvas.appendChild(row("NOTE", el("p", { class: "prose-note" }, "Messages land here only while the mail transport is “outbox” (development). With a delivery connection configured, mail goes out directly and this list stays empty.")));
+
+  if (!d) { canvas.appendChild(skeletonRows(2)); return; }
+  if (d.error) { canvas.appendChild(errorRow("The outbox did not load.", d.error, loadOutbox)); return; }
+  if (!d.rows.length) { canvas.appendChild(row("0", emptyState({ title: "The outbox is empty", body: "Send a test from a campaign, or sign up on a public page, and the message appears here." }))); return; }
+
+  canvas.appendChild(row(`${d.rows.length}`, dataTable([
+    ["To", false, (m) => el("span", { class: "cell-primary mono" }, m.to_address)],
+    ["Subject", false, (m) => el("span", { class: "cell-primary" }, m.subject)],
+    ["Type", false, (m) => typeBadge(purposeType(m.purpose))],
+    ["Purpose", false, (m) => el("span", { class: "cell-mono" }, purposeLabel(m.purpose))],
+    ["Time", true, (m) => fmtWhen(m.created_at)],
+  ], d.rows, { activeId: local.activeOutboxId, onRowClick: (m, tr) => openOutboxMessage(m, tr), caption: "Captured messages" }), { node: "live" }));
+}
+
+async function openOutboxMessage(row, rowEl) {
+  clearActiveRows();
+  if (rowEl) rowEl.classList.add("is-active");
+  local.activeOutboxId = row.id;
+  try {
+    const mail = { purpose: row.purpose, ...(await papi(`/outbox/${row.id}`)) };
+    openDrawer(mail.subject, [
+      kvList([["To", mail.to_address], ["Type", typeBadge(purposeType(mail.purpose))], ["Purpose", purposeLabel(mail.purpose)], ["Time", fmtDateTime(mail.created_at)]]),
+      el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "HTML"), el("iframe", { class: "preview-frame", title: "Message preview", sandbox: "allow-same-origin", srcdoc: mail.html || "" })),
+      el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "Plain text"), el("pre", { class: "plain-pre" }, mail.text || "")),
+    ], { trigger: rowEl, eyebrow: "Captured message", onClose: onDrawerClose });
+  } catch (err) { toast(`Could not open the message (${err.code}).`, "error"); }
+}
+
+// --- Data loaders --------------------------------------------------------
+
+export async function loadOverview() {
+  local.overviewData = null; render();
+  try {
+    const res = await papi(`/overview?days=${local.overviewDays}`);
+    local.overviewData = res;
+    state.counts.subscribers = res.cards.subscribed;
+    render();
+  } catch (err) { if (err.status !== 401) { local.overviewData = { error: err.code }; render(); } }
+}
+
+export async function loadSubscribers() {
+  try {
+    const res = await papi(`/subscribers${queryString({ ...local.subFilters, limit: 25 })}`);
+    local.subData = res;
+    if (local.activeSubId) {
+      const updated = res.rows.find((r) => r.id === local.activeSubId);
+      if (updated) openSubscriberDrawer(updated);
+      else closeDrawer({ restoreFocus: false });
+    }
+    renderSubscribersResults();
+  } catch (err) { if (err.status !== 401) { local.subData = { error: err.code }; renderSubscribersResults(); } }
+}
+
+export async function loadCampaigns() {
+  local.campaignsData = null; render();
+  try {
+    await loadComposerLists();
+    const res = await papi("/campaigns");
+    local.campaignsData = res;
+    state.counts.campaigns = res.rows.length;
+    render();
+  } catch (err) { if (err.status !== 401) { local.campaignsData = { error: err.code }; render(); } }
+}
+
+async function loadComposerLists() {
+  if (local.categories && local.layouts) return;
+  const [cats, lays] = await Promise.all([papi("/categories").catch(() => ({ rows: [] })), papi("/layouts").catch(() => ({ rows: [] }))]);
+  local.categories = cats.rows || [];
+  local.layouts = lays.rows || [];
+}
+
+export async function loadCampaignDetail(id) {
+  await loadComposerLists();
+  if (id === "new") {
+    local.composer = { data: { id: null, subject: "", preview: "", body_md: "", audience: "all", platform: null, status: "draft", category_id: "updates", layout_id: null }, dirty: false, preview: null, breakdown: [], testResult: "", batchResult: "" };
+    render();
+    return;
+  }
+  const samePreview = local.composer?.data?.id === id ? local.composer.preview : null;
+  local.composer = { data: null, dirty: false, preview: samePreview };
+  render();
+  try {
+    const res = await papi(`/campaigns/${id}`);
+    local.composer = { data: res.campaign, dirty: false, preview: samePreview, breakdown: res.breakdown || [], testResult: "", batchResult: "" };
+    render();
+  } catch (err) { if (err.status !== 401) { local.composer = { error: err.code }; render(); } }
+}
+
+export async function loadOutbox() {
+  local.outboxData = null; render();
+  try {
+    const res = await papi("/outbox");
+    local.outboxData = res;
+    state.counts.outbox = res.rows.length;
+    render();
+  } catch (err) { if (err.status !== 401) { local.outboxData = { error: err.code }; render(); } }
+}
+

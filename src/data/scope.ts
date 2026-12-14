@@ -16,6 +16,7 @@ import type {
   PageTextRow,
   ProjectApiKeyRow,
   ProjectAttackStateRow,
+  PublicRequestHourlyRow,
   PublicRequestLogRow,
   ReconfirmCampaignRow,
   ReconfirmCampaignStatus,
@@ -776,6 +777,16 @@ export function scope(env: Env, projectId: string) {
         input.result,
         at,
       );
+      // Hourly rollup for the security monitoring screens (S5); survives the 50-row trim below.
+      await run(
+        `INSERT INTO public_request_hourly (project_id, hour, endpoint, result, count)
+         VALUES (?, ?, ?, ?, 1)
+         ON CONFLICT (project_id, hour, endpoint, result) DO UPDATE SET count = count + 1`,
+        projectId,
+        at.slice(0, 13),
+        input.endpoint,
+        input.result,
+      );
       await run(
         `DELETE FROM public_request_log
          WHERE project_id = ?
@@ -788,6 +799,32 @@ export function scope(env: Env, projectId: string) {
         projectId,
         projectId,
         maxEntries,
+      );
+    },
+
+    /** Hourly public request counts since `sinceHour` ('YYYY-MM-DDTHH'), for S5 monitoring. */
+    listPublicRequestHourly(sinceHour: string): Promise<PublicRequestHourlyRow[]> {
+      return all<PublicRequestHourlyRow>(
+        `SELECT hour, endpoint, result, count
+         FROM public_request_hourly
+         WHERE project_id = ? AND hour >= ?
+         ORDER BY hour ASC`,
+        projectId,
+        sinceHour,
+      );
+    },
+
+    /** Confirmations per hour since `sinceIso`, from subscribers.confirmed_at (double opt-in only). */
+    listConfirmationsHourly(sinceIso: string): Promise<{ hour: string; n: number }[]> {
+      return all<{ hour: string; n: number }>(
+        `SELECT substr(confirmed_at, 1, 13) AS hour, COUNT(*) AS n
+         FROM subscribers
+         WHERE project_id = ? AND confirmed_at IS NOT NULL AND confirmed_at >= ?
+           AND consent_method = 'double_opt_in'
+         GROUP BY hour
+         ORDER BY hour ASC`,
+        projectId,
+        sinceIso,
       );
     },
 

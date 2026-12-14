@@ -125,6 +125,7 @@ async function resetExtraTables(): Promise<void> {
     env.DB.prepare("DELETE FROM subscriber_installs WHERE project_id != 'default'"),
     env.DB.prepare("DELETE FROM install_events WHERE project_id != 'default'"),
     env.DB.prepare("DELETE FROM public_request_log WHERE project_id != 'default'"),
+    env.DB.prepare("DELETE FROM public_request_hourly WHERE project_id != 'default'"),
     env.DB.prepare("DELETE FROM blocked_origins WHERE project_id != 'default'"),
     env.DB.prepare("DELETE FROM page_texts WHERE project_id != 'default'"),
     env.DB.prepare("DELETE FROM subscribers WHERE project_id != 'default'"),

@@ -75,6 +75,8 @@ import {
   upsertValidatedTemplate,
 } from "../email-config";
 import { revertConfigHistoryEntry } from "../admin-config-io";
+import { resolvePageTexts } from "../pages";
+import { buildMonitoringReport, normalizeWindow } from "../security-monitoring";
 
 const SUB_STATUSES: SubscriberStatus[] = [
   "pending",
@@ -340,8 +342,8 @@ export async function handleProjectAdmin(
 
   // --- page texts --------------------------------------------------------
   if (subPath === "/pages") {
-    if (method === "GET") return getPageTextsRoute(db);
-    if (method === "PUT") return putPageTextsRoute(request, env, project.id, db);
+    if (method === "GET") return getPageTextsRoute(db, project);
+    if (method === "PUT") return putPageTextsRoute(request, env, project, db);
   }
   const pageTextMatch = /^\/pages\/([a-z0-9_-]{1,40})\/([a-z0-9_.-]{1,64})$/.exec(subPath);
   if (pageTextMatch && method === "DELETE") {
@@ -453,6 +455,14 @@ export async function handleProjectAdmin(
   if (subPath === "/public-requests" && method === "GET") {
     const limit = Math.min(Math.max(int(url.searchParams.get("limit"), 20), 1), 100);
     return json({ ok: true, rows: await db.listPublicRequests(limit) });
+  }
+
+  // --- security monitoring (S5, 17.3) ------------------------------------
+  if (subPath === "/security/monitoring" && method === "GET") {
+    const hours = normalizeWindow(url.searchParams.get("hours"));
+    const attack = await getProjectAttackModeStatus(env, project.id, parseProjectConfig(project.config));
+    const report = await buildMonitoringReport(db, hours, { attackActive: attack.active });
+    return json({ ok: true, project_id: project.id, ...report, attack_mode: attack });
   }
 
   // --- project attack mode alias -----------------------------------------
@@ -1327,22 +1337,25 @@ async function testTemplateRoute(
 
 // --- page texts ----------------------------------------------------------
 
-async function getPageTextsRoute(db: ProjectScope): Promise<Response> {
+async function getPageTextsRoute(db: ProjectScope, project: ProjectRow): Promise<Response> {
   const rows = await db.listPageTexts();
   const pages: Record<string, Record<string, string>> = {};
   for (const r of rows) {
     if (!pages[r.page]) pages[r.page] = {};
     pages[r.page]![r.key] = r.value;
   }
-  return json({ ok: true, rows, pages });
+  // The built-in wording for every key, so the editor can show what a blank field falls back to (H10).
+  const defaults = resolvePageTexts([], parseProjectConfig(project.config).brand.wordmark || project.name);
+  return json({ ok: true, rows, pages, defaults });
 }
 
 async function putPageTextsRoute(
   request: Request,
   env: Env,
-  projectId: string,
+  project: ProjectRow,
   db: ProjectScope,
 ): Promise<Response> {
+  const projectId = project.id;
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
 
@@ -1394,7 +1407,7 @@ async function putPageTextsRoute(
       changedAt: at,
     });
   }
-  return getPageTextsRoute(db);
+  return getPageTextsRoute(db, project);
 }
 
 // --- campaigns -----------------------------------------------------------

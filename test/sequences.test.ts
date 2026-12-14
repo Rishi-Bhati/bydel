@@ -84,6 +84,7 @@ async function seedCleanProject(
     env.DB.prepare("DELETE FROM subscriber_installs WHERE project_id = ?").bind(projectId),
     env.DB.prepare("DELETE FROM install_events WHERE project_id = ?").bind(projectId),
     env.DB.prepare("DELETE FROM public_request_log WHERE project_id = ?").bind(projectId),
+    env.DB.prepare("DELETE FROM public_request_hourly WHERE project_id = ?").bind(projectId),
     env.DB.prepare("DELETE FROM config_history WHERE project_id = ?").bind(projectId),
     env.DB.prepare("DELETE FROM mail_outbox WHERE project_id = ?").bind(projectId),
     env.DB.prepare("DELETE FROM subscribers WHERE project_id = ?").bind(projectId),

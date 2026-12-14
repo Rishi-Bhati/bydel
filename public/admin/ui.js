@@ -11,12 +11,14 @@ export function el(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "class") node.className = v;
+    // CSSOM, not a style attribute: the admin CSP (style-src 'self') blocks inline style attributes.
+    else if (k === "style") node.style.cssText = String(v);
     else if (k === "dataset") Object.assign(node.dataset, v);
     else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k in node && k !== "list" && k !== "role" && k !== "style" && k !== "sandbox" && !k.startsWith("aria-")) node[k] = v;
     else node.setAttribute(k, v === true ? "" : String(v));
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child === undefined || child === null || child === false) continue;
     node.appendChild(typeof child === "string" || typeof child === "number" ? document.createTextNode(String(child)) : child);
   }
