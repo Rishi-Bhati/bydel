@@ -306,7 +306,7 @@ export const categoriesScreen = {
       ["Category", false, (c) => el("div", {},
         el("div", { class: "cell-primary" }, c.label, c.builtin ? el("span", { class: "chip" }, "built in") : null),
         el("div", { class: "cell-secondary mono" }, c.id),
-        c.id === "welcome" ? el("div", { class: "cell-secondary" }, "Sent on signup only when confirmation is off (and enabled).") : null,
+        c.id === "welcome" ? el("div", { class: "cell-secondary" }, "Sent right after signup, but only in projects that do not ask people to confirm.") : null,
       )],
       ["Type", false, (c) => typeBadge(c.type)],
       ["State", false, (c) => (c.complaint_status?.paused ? tag("paused", "fail") : c.enabled ? tag("on", "ok") : tag("off", "off"))],

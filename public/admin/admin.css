@@ -2162,3 +2162,6 @@ button.item-link .item-link-meta { text-align: left; }
 @media (max-width: 560px) {
   .totp-setup { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Short fixed-length codes (two-factor): size the field to the code, not the column. */
+input.input-code { max-width: 14ch; letter-spacing: 0.12em; }

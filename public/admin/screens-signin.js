@@ -201,7 +201,7 @@ function twoFactorRow(sec) {
 function setupBlock(setup) {
   let qr;
   try { qr = qrSvg(setup.otpauth_url); } catch { qr = el("p", { class: "prose-note" }, "The setup link is too long for a QR code here. Enter the key by hand."); }
-  const codeInput = el("input", { id: "tf-code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, pattern: "[0-9 ]{6,7}", spellcheck: false, class: "mono", "aria-describedby": "tf-code-hint tf-code-error" });
+  const codeInput = el("input", { id: "tf-code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, pattern: "[0-9 ]{6,7}", spellcheck: false, class: "mono input-code", "aria-describedby": "tf-code-hint tf-code-error" });
   const errEl = el("p", { class: "field-error", id: "tf-code-error", role: "alert" });
   const form = el("form", { class: "form-grid measure-sm", onSubmit: async (e) => {
     e.preventDefault();

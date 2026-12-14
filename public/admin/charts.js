@@ -407,13 +407,14 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
   }
 
   if (legendEl) {
-    legendEl.replaceChildren(
+    // Native replaceChildren() turns null into the text "null", so drop absent items first.
+    legendEl.replaceChildren(...[
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-delivered", "aria-hidden": "true" }), "Delivered ", el("b", {}, fmt(totals.delivered))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "Handed ", el("b", {}, fmt(totals.handed))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-fail", "aria-hidden": "true" }), "Bounced/compl. ", el("b", {}, fmt(totals.bounced))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-failed", "aria-hidden": "true" }), "Failed/unk. ", el("b", {}, fmt(totals.failed))),
       campaignByBucket.size ? el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-today", "aria-hidden": "true" }), "Campaign") : null,
-    );
+    ].filter(Boolean));
   }
   const defaultReadout = () => {
     if (!readoutEl) return;
@@ -510,11 +511,11 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
       const on = () => {
         groups.forEach((g, j) => g.classList.toggle("is-hover", j === i));
         if (readoutEl) {
-          readoutEl.replaceChildren(
+          readoutEl.replaceChildren(...[
             el("b", {}, `${fmtBucket(p.bucket)}${granularity === "hour" ? " UTC" : ""}`),
             ` · ${fmt(p.delivered)} delivered · ${fmt(p.handed)} handed · ${fmt(p.bounced)} bounced/compl. · ${fmt(p.failed)} failed/unk.`,
             camps ? el("span", { class: "is-signal-text" }, ` · campaign: ${camps.join(", ")}`) : null,
-          );
+          ].filter(Boolean));
         }
       };
       const off = () => { groups[i].classList.remove("is-hover"); defaultReadout(); };

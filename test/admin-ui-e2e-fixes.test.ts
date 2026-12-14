@@ -9,6 +9,14 @@ async function readAdminAsset(name: string): Promise<string> {
 }
 
 describe("Admin UI E2E bug & UX fixes", () => {
+  it("never passes a bare null to native replaceChildren in the volume chart (BUG-11 'null' legend)", async () => {
+    // Element.replaceChildren(null) renders the text "null"; optional items must be filtered out first.
+    const charts = await readAdminAsset("charts.js");
+    expect(charts).toContain("legendEl.replaceChildren(...[");
+    expect(charts).toContain("readoutEl.replaceChildren(...[");
+    expect(charts.match(/\]\.filter\(Boolean\)\)/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+  });
+
   it("loads templates list instead of 404ing on /templates/<id> when no custom template exists (BUG-5)", async () => {
     const ctx = await createClashContext({ withAdmin: true });
     const listRes = await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/templates`);
@@ -83,7 +91,7 @@ describe("Admin UI E2E bug & UX fixes", () => {
   it("explains when welcome mail is sent next to the welcome category (UX-5) and confirms Clear outbox (UX-6)", async () => {
     const configJs = await readAdminAsset("screens-config.js");
     expect(configJs).toContain('c.id === "welcome"');
-    expect(configJs).toContain("Sent on signup only when confirmation is off");
+    expect(configJs).toContain("only in projects that do not ask people to confirm");
 
     const mailJs = await readAdminAsset("screens-mail.js");
     expect(mailJs).toContain('confirmButton({\n    label: "Clear outbox", prompt: "Remove every captured message?"');
