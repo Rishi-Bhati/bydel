@@ -396,6 +396,86 @@ export interface SequenceStepStatsRow {
   unsubscribed_count: number;
 }
 
+// --- Per-person export & deletion (design/13-admin.md) --------------------
+
+/** Subscriber row as exported: the confirmation hash is never part of a person export. */
+export type PersonSubscriberRow = Omit<SubscriberRow, "confirm_hash">;
+
+export interface PersonConsent {
+  method: ConsentMethod;
+  source: string;
+  at: string | null;
+  text_version: string | null;
+  confirmed_at: string | null;
+  unsubscribed_at: string | null;
+}
+
+export interface PersonTopicRow {
+  category_id: string;
+  label: string | null;
+  opted_out_at: string;
+}
+
+export interface PersonPlatformRow {
+  platform: string;
+  last_version: string | null;
+  last_build_channel: string | null;
+  last_seen_at: string;
+}
+
+export interface PersonInstallRow {
+  install_id: string;
+  linked_at: string;
+}
+
+export interface PersonInstallEventRow {
+  install_id: string;
+  event: string;
+  platform: string | null;
+  version: string | null;
+  build_channel: string | null;
+  created_at: string;
+}
+
+export interface PersonSequenceEnrollmentRow extends SequenceEnrollmentRow {
+  sequence_name: string | null;
+}
+
+export interface PersonPacingRow {
+  day: string;
+  sent_count: number;
+}
+
+/** Reconfirm recipient as exported: the confirmation token hash is never part of a person export. */
+export type PersonReconfirmRecipientRow = Omit<ReconfirmRecipientRow, "token_hash">;
+
+/** Everything stored about one address inside one project. */
+export interface ProjectPersonExport {
+  project_id: string;
+  subscriber: PersonSubscriberRow | null;
+  consent: PersonConsent | null;
+  platforms: PersonPlatformRow[];
+  installs: PersonInstallRow[];
+  install_events: PersonInstallEventRow[];
+  topics: PersonTopicRow[];
+  messages: MessageRow[];
+  delivery_events: DeliveryEventRow[];
+  sequence_enrollments: PersonSequenceEnrollmentRow[];
+  sequence_pacing: PersonPacingRow[];
+  reconfirm_recipients: PersonReconfirmRecipientRow[];
+  outbox: OutboxRow[];
+  suppressions: SuppressionRow[];
+  has_data: boolean;
+}
+
+/** Rows deleted per table, by the project-scoped eraser. */
+export type PersonDeleteCounts = Record<string, number>;
+
+export interface PersonProjectDeletion {
+  project_id: string;
+  counts: PersonDeleteCounts;
+}
+
 /** Derive the build channel from a version string when the client did not send one. */
 export function buildChannelFromVersion(version: string, fallback: BuildChannel = "unknown"): BuildChannel {
   if (!version) return fallback;

@@ -20,6 +20,8 @@ import type {
 
 export const DEFAULT_PROJECT_ID = "default";
 
+const encoder = new TextEncoder();
+
 export interface HealthInfo {
   ok: boolean;
   instance: InstanceRow | null;
@@ -699,10 +701,65 @@ export async function addSuppression(
 }
 
 export async function isSuppressed(env: Env, email: string): Promise<boolean> {
-  const row = await env.DB.prepare("SELECT 1 AS hit FROM suppressions WHERE email = ?")
-    .bind(email.toLowerCase())
+  const normalized = email.trim().toLowerCase();
+  const plain = await env.DB.prepare("SELECT 1 AS hit FROM suppressions WHERE email = ?")
+    .bind(normalized)
     .first<{ hit: number }>();
-  return row?.hit === 1;
+  if (plain?.hit === 1) return true;
+  return hashedSuppressionHit(env, await hashPersonEmail(env, normalized));
+}
+
+/**
+ * Hash-only suppressions live in `suppression_hashes` (migration 0019). During an upgrade from an
+ * older schema the table may not exist yet; that is the same as "no erased person", not an error.
+ */
+async function hashedSuppressionHit(env: Env, emailHash: string): Promise<boolean> {
+  try {
+    const row = await env.DB.prepare("SELECT 1 AS hit FROM suppression_hashes WHERE email_hash = ?")
+      .bind(emailHash)
+      .first<{ hit: number }>();
+    return row?.hit === 1;
+  } catch (error) {
+    if (/no such table/i.test(String((error as Error)?.message ?? error))) return false;
+    throw error;
+  }
+}
+
+/**
+ * Keyed hash of an address for an erased person (design/13-admin.md).
+ * HMAC-SHA-256 with `MANAGE_SECRET` (the long-lived signing secret) makes the hash useless for
+ * a dictionary attack without the secret, and it survives restarts and redeploys.
+ */
+export async function hashPersonEmail(env: Env, email: string): Promise<string> {
+  const normalized = email.trim().toLowerCase();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(env.MANAGE_SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, encoder.encode(`bydel-person-suppression-v1:${normalized}`)),
+  );
+  let hex = "";
+  for (const byte of sig) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
+
+export interface HashedSuppressionRow {
+  reason: SuppressionReason;
+  created_at: string;
+}
+
+/** The hash-only suppression left behind by a person deletion, if any. Never returns the address. */
+export async function getHashedSuppression(env: Env, email: string): Promise<HashedSuppressionRow | null> {
+  const hash = await hashPersonEmail(env, email);
+  return (
+    (await env.DB.prepare("SELECT reason, created_at FROM suppression_hashes WHERE email_hash = ?")
+      .bind(hash)
+      .first<HashedSuppressionRow>()) ?? null
+  );
 }
 
 export async function recordDeliveryEvent(

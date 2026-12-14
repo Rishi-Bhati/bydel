@@ -143,6 +143,7 @@ export async function createClashContext(opts: ClashCaseOptions = {}): Promise<C
   await env.DB.batch([
     env.DB.prepare("DELETE FROM rate_limits"),
     env.DB.prepare("DELETE FROM suppressions"),
+    env.DB.prepare("DELETE FROM suppression_hashes"),
     env.DB.prepare("DELETE FROM messages"),
     env.DB.prepare("DELETE FROM send_counts"),
   ]);

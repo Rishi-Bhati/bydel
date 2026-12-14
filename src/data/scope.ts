@@ -11,11 +11,24 @@ import type {
   CampaignRow,
   CategoryRow,
   ConsentMethod,
+  DeliveryEventRow,
   LayoutRow,
+  MessageRow,
   OutboxRow,
   PageTextRow,
+  PersonConsent,
+  PersonDeleteCounts,
+  PersonInstallEventRow,
+  PersonInstallRow,
+  PersonPacingRow,
+  PersonPlatformRow,
+  PersonReconfirmRecipientRow,
+  PersonSequenceEnrollmentRow,
+  PersonSubscriberRow,
+  PersonTopicRow,
   ProjectApiKeyRow,
   ProjectAttackStateRow,
+  ProjectPersonExport,
   PublicRequestHourlyRow,
   PublicRequestLogRow,
   ReconfirmCampaignRow,
@@ -2228,6 +2241,325 @@ export function scope(env: Env, projectId: string) {
         campaignId,
       );
       return (res.meta.changes ?? 0) > 0;
+    },
+
+    // --- Per-person export & deletion (design/13-admin.md) ----------------
+    // Every query below carries `project_id = ?`: one project's copy of a person, never another's.
+
+    async exportPerson(email: string): Promise<ProjectPersonExport> {
+      const normalized = email.trim().toLowerCase();
+      const sub = await one<SubscriberRow>(
+        "SELECT * FROM subscribers WHERE project_id = ? AND email = ?",
+        projectId,
+        normalized,
+      );
+      const subscriberId = sub?.id ?? null;
+
+      // Messages may exist for an address that never subscribed (transactional sends).
+      const messageArgs: unknown[] = [projectId, normalized];
+      let messageWhere = "project_id = ? AND (lower(to_address) = ?";
+      if (subscriberId) {
+        messageWhere += " OR subscriber_id = ?";
+        messageArgs.push(subscriberId);
+      }
+      messageWhere += ")";
+      const messages = await all<MessageRow>(
+        `SELECT * FROM messages WHERE ${messageWhere} ORDER BY created_at ASC, id ASC`,
+        ...messageArgs,
+      );
+
+      const messageIds = messages.map((m) => m.id);
+      const deliveryEvents: DeliveryEventRow[] = [];
+      for (let i = 0; i < messageIds.length; i += 80) {
+        const chunk = messageIds.slice(i, i + 80);
+        const placeholders = chunk.map(() => "?").join(",");
+        deliveryEvents.push(
+          ...(await all<DeliveryEventRow>(
+            `SELECT * FROM delivery_events WHERE message_id IN (${placeholders}) ORDER BY id ASC`,
+            ...chunk,
+          )),
+        );
+      }
+
+      const platforms = subscriberId
+        ? await all<PersonPlatformRow>(
+            `SELECT platform, last_version, last_build_channel, last_seen_at
+             FROM subscriber_platforms WHERE project_id = ? AND subscriber_id = ?
+             ORDER BY platform ASC`,
+            projectId,
+            subscriberId,
+          )
+        : [];
+
+      const installs = subscriberId
+        ? await all<PersonInstallRow>(
+            `SELECT install_id, linked_at FROM subscriber_installs
+             WHERE project_id = ? AND subscriber_id = ?
+             ORDER BY linked_at ASC, install_id ASC`,
+            projectId,
+            subscriberId,
+          )
+        : [];
+
+      const installEvents: PersonInstallEventRow[] = [];
+      const installIds = installs.map((r) => r.install_id);
+      for (let i = 0; i < installIds.length; i += 80) {
+        const chunk = installIds.slice(i, i + 80);
+        const placeholders = chunk.map(() => "?").join(",");
+        installEvents.push(
+          ...(await all<PersonInstallEventRow>(
+            `SELECT install_id, event, platform, version, build_channel, created_at
+             FROM install_events WHERE project_id = ? AND install_id IN (${placeholders})
+             ORDER BY created_at ASC, install_id ASC, event ASC`,
+            projectId,
+            ...chunk,
+          )),
+        );
+      }
+
+      const topics = subscriberId
+        ? await all<PersonTopicRow>(
+            `SELECT t.category_id, c.label, t.opted_out_at
+             FROM subscriber_topics t
+             LEFT JOIN categories c ON c.project_id = t.project_id AND c.id = t.category_id
+             WHERE t.project_id = ? AND t.subscriber_id = ?
+             ORDER BY t.category_id ASC`,
+            projectId,
+            subscriberId,
+          )
+        : [];
+
+      const enrollments = subscriberId
+        ? await all<PersonSequenceEnrollmentRow>(
+            `SELECT e.*, q.name AS sequence_name
+             FROM sequence_enrollments e
+             LEFT JOIN sequences q ON q.project_id = e.project_id AND q.id = e.sequence_id
+             WHERE e.project_id = ? AND e.subscriber_id = ?
+             ORDER BY e.started_at ASC, e.sequence_id ASC`,
+            projectId,
+            subscriberId,
+          )
+        : [];
+
+      const pacing = subscriberId
+        ? await all<PersonPacingRow>(
+            `SELECT day, sent_count FROM sequence_pacing
+             WHERE project_id = ? AND subscriber_id = ?
+             ORDER BY day ASC`,
+            projectId,
+            subscriberId,
+          )
+        : [];
+
+      const reconfirmArgs: unknown[] = [projectId, normalized];
+      let reconfirmWhere = "project_id = ? AND (lower(email) = ?";
+      if (subscriberId) {
+        reconfirmWhere += " OR subscriber_id = ?";
+        reconfirmArgs.push(subscriberId);
+      }
+      reconfirmWhere += ")";
+      const reconfirmRecipients = await all<PersonReconfirmRecipientRow>(
+        `SELECT project_id, campaign_id, subscriber_id, email, status, sent_at, confirmed_at, unsubscribed_at
+         FROM reconfirm_recipients WHERE ${reconfirmWhere}
+         ORDER BY campaign_id ASC, subscriber_id ASC`,
+        ...reconfirmArgs,
+      );
+
+      const outbox = await all<OutboxRow>(
+        `SELECT * FROM mail_outbox WHERE project_id = ? AND lower(to_address) = ?
+         ORDER BY created_at ASC, id ASC`,
+        projectId,
+        normalized,
+      );
+
+      const suppressions = await all<SuppressionRow>(
+        `SELECT email, reason, project_id, created_at FROM suppressions
+         WHERE project_id = ? AND email = ?
+         ORDER BY created_at ASC`,
+        projectId,
+        normalized,
+      );
+
+      let subscriber: PersonSubscriberRow | null = null;
+      let consent: PersonConsent | null = null;
+      if (sub) {
+        const { confirm_hash: _confirmHash, ...rest } = sub;
+        subscriber = rest;
+        consent = {
+          method: sub.consent_method,
+          source: sub.consent_source,
+          at: sub.consent_at,
+          text_version: sub.consent_text_version,
+          confirmed_at: sub.confirmed_at,
+          unsubscribed_at: sub.unsubscribed_at,
+        };
+      }
+
+      const hasData =
+        sub !== null ||
+        messages.length > 0 ||
+        deliveryEvents.length > 0 ||
+        platforms.length > 0 ||
+        installs.length > 0 ||
+        installEvents.length > 0 ||
+        topics.length > 0 ||
+        enrollments.length > 0 ||
+        pacing.length > 0 ||
+        reconfirmRecipients.length > 0 ||
+        outbox.length > 0 ||
+        suppressions.length > 0;
+
+      return {
+        project_id: projectId,
+        subscriber,
+        consent,
+        platforms,
+        installs,
+        install_events: installEvents,
+        topics,
+        messages,
+        delivery_events: deliveryEvents,
+        sequence_enrollments: enrollments,
+        sequence_pacing: pacing,
+        reconfirm_recipients: reconfirmRecipients,
+        outbox,
+        suppressions,
+        has_data: hasData,
+      };
+    },
+
+    /** Erase one project's copy of a person. Returns rows deleted per table. */
+    async erasePerson(email: string): Promise<PersonDeleteCounts> {
+      const normalized = email.trim().toLowerCase();
+      const subscribers = await all<{ id: string }>(
+        "SELECT id FROM subscribers WHERE project_id = ? AND email = ?",
+        projectId,
+        normalized,
+      );
+      const subscriberIds = subscribers.map((r) => r.id);
+      const subPlaceholders = subscriberIds.map(() => "?").join(",");
+
+      const messageArgs: unknown[] = [projectId, normalized, ...subscriberIds];
+      const messages = await all<{ id: string }>(
+        `SELECT id FROM messages
+         WHERE project_id = ? AND (lower(to_address) = ?${subscriberIds.length ? ` OR subscriber_id IN (${subPlaceholders})` : ""})`,
+        ...messageArgs,
+      );      const messageIds = messages.map((r) => r.id);
+
+      const installs = subscriberIds.length
+        ? await all<{ install_id: string }>(
+            `SELECT install_id FROM subscriber_installs WHERE project_id = ? AND subscriber_id IN (${subPlaceholders})`,
+            projectId,
+            ...subscriberIds,
+          )
+        : [];
+      const installIds = installs.map((r) => r.install_id);
+
+      const stmts: { label: string; stmt: D1PreparedStatement }[] = [];
+      const pushChunked = (
+        label: string,
+        sqlPrefix: string,
+        sqlSuffix: string,
+        values: string[],
+        prefixArgs: unknown[] = [],
+      ) => {
+        for (let i = 0; i < values.length; i += 80) {
+          const chunk = values.slice(i, i + 80);
+          const placeholders = chunk.map(() => "?").join(",");
+          stmts.push({
+            label,
+            stmt: db.prepare(`${sqlPrefix} IN (${placeholders})${sqlSuffix}`).bind(...prefixArgs, ...chunk),
+          });
+        }
+      };
+
+      // Delivery events first: they point at messages that are deleted below.
+      pushChunked("delivery_events", "DELETE FROM delivery_events WHERE message_id", "", messageIds);
+      pushChunked("messages", "DELETE FROM messages WHERE id", "", messageIds);
+      stmts.push({
+        label: "mail_outbox",
+        stmt: db
+          .prepare("DELETE FROM mail_outbox WHERE project_id = ? AND lower(to_address) = ?")
+          .bind(projectId, normalized),
+      });
+      stmts.push({
+        label: "reconfirm_recipients",
+        stmt: db
+          .prepare(
+            `DELETE FROM reconfirm_recipients
+             WHERE project_id = ? AND (lower(email) = ?${subscriberIds.length ? ` OR subscriber_id IN (${subPlaceholders})` : ""})`,
+          )
+          .bind(projectId, normalized, ...subscriberIds),
+      });
+      pushChunked(
+        "install_events",
+        "DELETE FROM install_events WHERE project_id = ? AND install_id",
+        "",
+        installIds,
+        [projectId],
+      );
+      if (subscriberIds.length) {
+        pushChunked(
+          "sequence_enrollments",
+          "DELETE FROM sequence_enrollments WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+        pushChunked(
+          "sequence_pacing",
+          "DELETE FROM sequence_pacing WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+        pushChunked(
+          "campaign_recipients",
+          "DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+        pushChunked(
+          "subscriber_platforms",
+          "DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+        pushChunked(
+          "subscriber_installs",
+          "DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+        pushChunked(
+          "subscriber_topics",
+          "DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+      }
+      stmts.push({
+        label: "subscribers",
+        stmt: db.prepare("DELETE FROM subscribers WHERE project_id = ? AND email = ?").bind(projectId, normalized),
+      });
+      stmts.push({
+        label: "suppressions",
+        stmt: db.prepare("DELETE FROM suppressions WHERE project_id = ? AND email = ?").bind(projectId, normalized),
+      });
+
+      const counts: PersonDeleteCounts = {};
+      for (let i = 0; i < stmts.length; i += 40) {
+        const chunk = stmts.slice(i, i + 40);
+        const results = await db.batch(chunk.map((c) => c.stmt));
+        chunk.forEach((c, idx) => {
+          counts[c.label] = (counts[c.label] ?? 0) + (results[idx]?.meta.changes ?? 0);
+        });
+      }
+      return counts;
     },
   };
 }

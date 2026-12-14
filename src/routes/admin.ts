@@ -121,6 +121,7 @@ import {
 import { exportConfig, importConfig, revertConfigHistoryEntry } from "../admin-config-io";
 import { handleProjectAdmin } from "./admin-project";
 import { handleEmailAdmin } from "./admin-email";
+import { handlePeopleAdmin } from "./admin-people";
 
 const APP_VERSION = "0.0.0";
 const SUPPRESSION_REASONS = new Set<SuppressionReason>(["failed", "bounce", "complaint", "manual"]);
@@ -192,6 +193,13 @@ export async function handleAdmin(
   // --- email dashboard (H17, design/21.10) ------------------------------
   if (rest.startsWith("/email")) {
     const handled = await handleEmailAdmin(request, env, url, rest, method);
+    if (handled) return handled;
+    return fail("not_found", 404);
+  }
+
+  // --- per-person export & deletion across projects (design/13-admin.md) -
+  if (rest === "/people" || rest.startsWith("/people/")) {
+    const handled = await handlePeopleAdmin(request, env, url, rest, method);
     if (handled) return handled;
     return fail("not_found", 404);
   }
