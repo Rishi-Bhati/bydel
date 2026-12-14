@@ -7,9 +7,10 @@
  */
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
-import { createClashContext, jsonPost, jsonPut } from "./clash-helpers";
+import { createClashContext, jsonPatch, jsonPost, jsonPut } from "./clash-helpers";
 import { runCron } from "../src/cron";
 import { blockedReason, buildMonitoringReport } from "../src/security-monitoring";
+import { scope } from "../src/data";
 
 interface Monitoring {
   ok: boolean;
@@ -183,5 +184,111 @@ describe("H10 page texts editor data", () => {
     const b = (await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/pages`)).json()) as typeof a;
     expect(b.pages.subscribe?.heading).toBeUndefined();
     expect(b.defaults.subscribe?.heading).not.toContain("Alpha News");
+  });
+});
+
+describe("S5 daily security summary email", () => {
+  it("stores, validates, and clears defaults.alert_email on /api/admin/instance", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+
+    const bad = await ctx.adminFetch("/api/admin/instance", jsonPatch({ defaults: { alert_email: "not-an-email" } }));
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toBe("invalid_alert_email");
+
+    const setRes = await ctx.adminFetch("/api/admin/instance", jsonPatch({ defaults: { alert_email: "Ops@Example.COM" } }));
+    expect(setRes.status).toBe(200);
+    const setBody = (await setRes.json()) as { defaults: { alert_email: string | null } };
+    expect(setBody.defaults.alert_email).toBe("ops@example.com");
+
+    const getRes = await ctx.adminFetch("/api/admin/instance");
+    expect(getRes.status).toBe(200);
+    expect(((await getRes.json()) as { defaults: { alert_email: string | null } }).defaults.alert_email).toBe(
+      "ops@example.com",
+    );
+
+    const clearRes = await ctx.adminFetch("/api/admin/instance", jsonPatch({ defaults: { alert_email: null } }));
+    expect(clearRes.status).toBe(200);
+    expect(((await clearRes.json()) as { defaults: { alert_email: string | null } }).defaults.alert_email).toBeNull();
+  });
+
+  it("skips when unset or quiet, sends once per UTC day via delivery pipeline when anomalies exist, and repeats next day", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const day1Ms = Date.UTC(2026, 11, 14, 12, 30, 0);
+    const day2Ms = day1Ms + 86_400_000;
+
+    // 1. No alert_email set -> skipped even if an anomaly exists.
+    const on1 = await ctx.adminFetch(
+      `/api/admin/projects/${ctx.fixture.projectA}/security/attack-mode`,
+      jsonPut({ manual: true }),
+    );
+    expect(on1.status).toBe(200);
+    const noEmailRun = await runCron(env, { nowMs: day1Ms });
+    expect(noEmailRun.securityDigest.sent).toBe(false);
+    expect(noEmailRun.securityDigest.skippedReason).toBe("no_alert_email");
+
+    // 2. Configure alert_email, turn off attack mode -> quiet instance, skipped.
+    await ctx.adminFetch(
+      "/api/admin/instance",
+      jsonPatch({ public_url: "https://bydel.example.com", defaults: { alert_email: "ops@example.com" } }),
+    );
+    const off1 = await ctx.adminFetch(
+      `/api/admin/projects/${ctx.fixture.projectA}/security/attack-mode`,
+      jsonPut({ manual: false }),
+    );
+    expect(off1.status).toBe(200);
+    const quietRun = await runCron(env, { nowMs: day1Ms });
+    expect(quietRun.securityDigest.sent).toBe(false);
+    expect(quietRun.securityDigest.skippedReason).toBe("no_anomalies");
+    const outboxQuiet = await scope(env, "default").listOutbox(20);
+    expect(outboxQuiet.filter((m) => m.to_address === "ops@example.com")).toHaveLength(0);
+
+    // 3. Trigger anomalies on project A (attack mode + signup spike) -> sends 1 email on day 1.
+    const on2 = await ctx.adminFetch(
+      `/api/admin/projects/${ctx.fixture.projectA}/security/attack-mode`,
+      jsonPut({ manual: true }),
+    );
+    expect(on2.status).toBe(200);
+    for (let i = 0; i < 15; i++) {
+      await ctx.scopeA.recordPublicRequest(
+        { endpoint: "subscribe", result: "check_email", at: new Date(day1Ms - 60_000).toISOString() },
+        1000,
+      );
+    }
+
+    const firstSend = await runCron(env, { nowMs: day1Ms });
+    expect(firstSend.securityDigest.sent).toBe(true);
+    expect(firstSend.securityDigest.day).toBe("2026-12-14");
+    expect(firstSend.securityDigest.projectsAffected).toBe(1);
+    expect(firstSend.securityDigest.anomalyCount).toBeGreaterThanOrEqual(2);
+
+    const outboxAfterFirst = (await scope(env, "default").listOutbox(20)).filter(
+      (m) => m.to_address === "ops@example.com",
+    );
+    expect(outboxAfterFirst).toHaveLength(1);
+    const digestMsg = await scope(env, "default").getOutboxItem(outboxAfterFirst[0]!.id);
+    expect(digestMsg?.subject).toContain("2026-12-14");
+    expect(digestMsg?.text).toContain(ctx.fixture.projectA);
+    expect(digestMsg?.text).toContain("Attack mode is on");
+    expect(digestMsg?.text).toContain("https://bydel.example.com/admin/#/p/");
+    expect(digestMsg?.text).not.toContain(ctx.fixture.projectB);
+
+    // 4. Running cron again on the same UTC day hits the per-day idempotency key and sends nothing.
+    const repeatSameDay = await runCron(env, { nowMs: day1Ms + 300_000 });
+    expect(repeatSameDay.securityDigest.sent).toBe(false);
+    expect(repeatSameDay.securityDigest.idempotentHit).toBe(true);
+    expect(repeatSameDay.securityDigest.skippedReason).toBe("already_sent");
+    const outboxAfterRepeat = (await scope(env, "default").listOutbox(20)).filter(
+      (m) => m.to_address === "ops@example.com",
+    );
+    expect(outboxAfterRepeat).toHaveLength(1);
+
+    // 5. Next UTC day sends a fresh digest because the idempotency key includes the UTC day.
+    const nextDay = await runCron(env, { nowMs: day2Ms });
+    expect(nextDay.securityDigest.sent).toBe(true);
+    expect(nextDay.securityDigest.day).toBe("2026-12-15");
+    const outboxNextDay = (await scope(env, "default").listOutbox(20)).filter(
+      (m) => m.to_address === "ops@example.com",
+    );
+    expect(outboxNextDay).toHaveLength(2);
   });
 });

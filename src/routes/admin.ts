@@ -1250,6 +1250,7 @@ async function buildInstancePayload(env: Env) {
       confirmation: defaults.confirmation === "off" ? "off" : "on",
       important_complaint_threshold: importantThreshold,
       retention_days: defaults.retention_days ? Number.parseInt(defaults.retention_days, 10) : 90,
+      alert_email: defaults.alert_email ?? null,
     },
     runtime: {
       sentToday: sent,
@@ -1345,6 +1346,18 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
     const days = Number(defInput.retention_days);
     if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("invalid_retention_days", 400);
     await setInstanceDefault(env, "retention_days", String(days));
+    updatedDefaults = true;
+  }
+  if (defInput.alert_email !== undefined) {
+    if (defInput.alert_email === null || str(defInput.alert_email, 254) === "") {
+      await deleteInstanceDefault(env, "alert_email");
+    } else {
+      const email = normalizeEmail(str(defInput.alert_email, 254));
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return fail("invalid_alert_email", 400);
+      }
+      await setInstanceDefault(env, "alert_email", email);
+    }
     updatedDefaults = true;
   }
 

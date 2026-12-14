@@ -22,6 +22,7 @@ import {
   type PipelineOptions,
 } from "./delivery";
 import { sweepAttackMode } from "./attack-mode";
+import { sendDailySecurityDigest, type DailyDigestResult } from "./security-monitoring";
 import { runSequencesCron, type SequencesCronResult } from "./sequences";
 
 /**
@@ -76,6 +77,7 @@ export interface CronRunResult {
   reconfirmUnsubscribed: number;
   retentionMessagesDeleted: number;
   retentionEventsDeleted: number;
+  securityDigest: DailyDigestResult;
 }
 
 /**
@@ -174,6 +176,22 @@ export async function runCron(
   await pruneAdminSessions(env, nowSec - 7 * 86_400);
   await pruneLoginAttempts(env, nowSec - 86_400);
 
+  // 9. S5 daily security summary email when anomalies exist (at most once per UTC day via idempotency key)
+  let securityDigest: DailyDigestResult;
+  try {
+    securityDigest = await sendDailySecurityDigest(env, opts);
+  } catch (error) {
+    console.error("cron: daily security digest failed", error);
+    securityDigest = {
+      sent: false,
+      idempotentHit: false,
+      day: nowIso.slice(0, 10),
+      projectsAffected: 0,
+      anomalyCount: 0,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+
   return {
     retentionMessagesDeleted: retention.messages_deleted,
     retentionEventsDeleted: retention.events_deleted,
@@ -187,5 +205,6 @@ export async function runCron(
     attackModeCleared: attackSweep.cleared,
     reconfirmFinalized,
     reconfirmUnsubscribed,
+    securityDigest,
   };
 }

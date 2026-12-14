@@ -574,6 +574,7 @@ export async function importConfig(
       "confirmation",
       "important_complaint_threshold",
       "retention_days",
+      "alert_email",
     ]);
     for (const [k, v] of Object.entries(bundle.instance_defaults as Record<string, unknown>)) {
       if (!allowedDefaultKeys.has(k)) continue;

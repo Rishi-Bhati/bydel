@@ -392,7 +392,7 @@ export const instanceScreen = {
     if (d.error) { canvas.appendChild(errorRow("Instance settings did not load.", d.error, () => loadInstance())); return; }
     const inst = d.instance || {};
     const def = d.defaults;
-    const draft = { name: inst.name || "", public_url: inst.public_url || "", daily_cap: def.daily_cap, immediate_reserve: def.immediate_reserve, default_connection_id: def.default_connection_id || "", fallback_layout: def.fallback_layout, confirmation: def.confirmation, retention_days: def.retention_days, important_complaint_threshold: def.important_complaint_threshold };
+    const draft = { name: inst.name || "", public_url: inst.public_url || "", daily_cap: def.daily_cap, immediate_reserve: def.immediate_reserve, default_connection_id: def.default_connection_id || "", fallback_layout: def.fallback_layout, confirmation: def.confirmation, retention_days: def.retention_days, important_complaint_threshold: def.important_complaint_threshold, alert_email: def.alert_email || "" };
     const dirty = () => markDirty("instance settings");
     const err = formError();
     const num = (id, key, attrs = {}) => { const n = el("input", { id, type: "number", value: draft[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft[key] = n.value === "" ? null : Number(n.value); dirty(); }); return n; };
@@ -404,7 +404,7 @@ export const instanceScreen = {
     const save = async () => {
       err.textContent = "";
       try {
-        const res = await api("/instance", { method: "PATCH", body: { name: draft.name, public_url: draft.public_url, defaults: { daily_cap: draft.daily_cap, immediate_reserve: draft.immediate_reserve, default_connection_id: draft.default_connection_id || null, fallback_layout: draft.fallback_layout, confirmation: draft.confirmation, retention_days: draft.retention_days, important_complaint_threshold: draft.important_complaint_threshold } } });
+        const res = await api("/instance", { method: "PATCH", body: { name: draft.name, public_url: draft.public_url, defaults: { daily_cap: draft.daily_cap, immediate_reserve: draft.immediate_reserve, default_connection_id: draft.default_connection_id || null, fallback_layout: draft.fallback_layout, confirmation: draft.confirmation, retention_days: draft.retention_days, important_complaint_threshold: draft.important_complaint_threshold, alert_email: draft.alert_email.trim() || null } } });
         clearDirty();
         if (res.warning) toast(res.warning, "info");
         toast("Instance saved.", "success");
@@ -434,7 +434,10 @@ export const instanceScreen = {
         fieldWrap("in-ret", "Keep message details (days)", num("in-ret", "retention_days", { min: 1, max: 3650 }), "Daily totals are kept after details are deleted."),
       ),
       confWarn,
-      fieldWrap("in-thr", "Pause important mail at complaint rate", num("in-thr", "important_complaint_threshold", { min: 0.0001, max: 1, step: 0.0001 }), `Now ${(Number(def.important_complaint_threshold) * 100).toFixed(2)}%.`),
+      el("div", { class: "form-grid-2" },
+        fieldWrap("in-thr", "Pause important mail at complaint rate", num("in-thr", "important_complaint_threshold", { min: 0.0001, max: 1, step: 0.0001 }), `Now ${(Number(def.important_complaint_threshold) * 100).toFixed(2)}%.`),
+        fieldWrap("in-alert", "Security alert email", txt("in-alert", "alert_email", { type: "email", maxlength: 254, placeholder: "ops@example.com" }), "Daily summary of unusual signup activity goes here. Leave blank to turn off."),
+      ),
       err,
       el("div", { class: "composer-bar" }, el("button", { type: "button", class: "btn btn-primary", onClick: save }, "Save instance")),
     ), { node: "live" }));
