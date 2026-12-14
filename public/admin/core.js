@@ -72,6 +72,8 @@ export function errText(err, what) {
 
 // --- API client -------------------------------------------------------------
 
+const CREDENTIAL_ERRORS = new Set(["invalid_password", "invalid_totp", "invalid_recovery_code", "totp_required"]);
+
 export async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
   const headers = new Headers(opts.headers || {});
@@ -87,7 +89,9 @@ export async function api(path, opts = {}) {
   });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
-  if (res.status === 401 && path !== "/login") {
+  // A 401 means the session is gone, except when the request itself checked a password or code (changing the
+  // password, turning two-factor off): then it is a wrong answer and the screen shows it.
+  if (res.status === 401 && path !== "/login" && !CREDENTIAL_ERRORS.has(data?.error)) {
     unauthorizedHandler();
     throw Object.assign(new Error("unauthorized"), { status: 401, code: "unauthorized" });
   }
@@ -161,10 +165,10 @@ export function projectMark(project) {
 
 // --- Routes -----------------------------------------------------------------
 // #/p/<project>/<section>[/<param>]  project screens
-// #/all, #/connections, #/instance, #/history, #/email, #/new-project  instance screens
+// #/all, #/connections, #/tokens, #/signin, #/instance, #/history, #/email, #/new-project  instance screens
 
 export const PROJECT_SECTIONS = ["overview", "subscribers", "campaigns", "sequences", "templates", "integrate", "security", "senders", "categories", "layouts", "pages", "email", "outbox", "history", "settings"];
-export const INSTANCE_SECTIONS = ["all", "email", "connections", "tokens", "people", "instance", "history", "new-project"];
+export const INSTANCE_SECTIONS = ["all", "email", "connections", "tokens", "signin", "people", "instance", "history", "new-project"];
 
 export function parseHash(hash = location.hash) {
   const raw = hash.replace(/^#\/?/, "");

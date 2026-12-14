@@ -2149,3 +2149,16 @@ button.item-link .item-link-meta { text-align: left; }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* Sign-in: two-factor setup (QR code) and the one-time recovery codes. The QR code keeps dark modules on a
+ * light ground in both themes, because scanners need that contrast. */
+.totp-setup { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s-6); align-items: start; }
+.qr-code { display: block; width: 196px; height: 196px; border-radius: var(--r-sm); }
+.qr-code .qr-light { fill: #fff; }
+.qr-code .qr-dark { fill: #000; }
+.recovery-codes { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, max-content); gap: 6px 28px; font-family: var(--font-mono); font-size: 13.5px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.alert > .stack { flex: 1 1 auto; min-width: 0; }
+.alert-title[tabindex="-1"]:focus { outline: none; }
+@media (max-width: 560px) {
+  .totp-setup { grid-template-columns: minmax(0, 1fr); }
+}
