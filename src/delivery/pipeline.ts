@@ -164,6 +164,34 @@ export interface SendImmediateOutcome {
 }
 
 /**
+ * Pre-flight check: whether a project currently has a valid, checked sender and
+ * delivery connection configured for immediate sends of the given category.
+ * Used before consuming confirmation throttle slots so deterministically broken
+ * projects do not consume-then-refund in a loop (security audit F6).
+ */
+export async function canSendImmediateCategory(
+  env: Env,
+  projectId: string,
+  categoryId: string,
+): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
+  try {
+    const target = await resolveDeliveryTarget(env, projectId, categoryId);
+    const senderCheck = checkSenderReady(target, { isTestSend: categoryId === "test" });
+    if (!senderCheck.ok) {
+      return { ok: false, code: senderCheck.code, error: senderCheck.message };
+    }
+    const capCheck = checkCategoryCapabilities(target);
+    if (!capCheck.ok) {
+      return { ok: false, code: capCheck.code, error: capCheck.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.slice(0, 120) : "delivery_not_configured";
+    return { ok: false, code: "delivery_not_configured", error: msg };
+  }
+}
+
+/**
  * Send one immediate message (confirmations, system emails, test sends) synchronously during the request.
  * Never waits behind campaigns; uses the immediate reserve slice of the instance daily cap.
  */

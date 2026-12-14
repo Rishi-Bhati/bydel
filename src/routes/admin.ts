@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { effectivePublicOrigin, now, uuid, siteOrigin } from "../env";
+import { effectivePublicOrigin, normalizePublicOrigin, now, uuid, siteOrigin } from "../env";
 import {
   ADMIN_SETTING_KEYS,
   addProjectHost,
@@ -1470,9 +1470,14 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
     instPatch.name = name;
   }
   if (body.public_url !== undefined) {
-    const publicUrl = str(body.public_url, 300);
-    if (publicUrl && !/^https?:\/\/[^\s]+$/.test(publicUrl)) return fail("invalid_public_url", 400);
-    instPatch.public_url = publicUrl;
+    const rawPublicUrl = str(body.public_url, 300);
+    if (rawPublicUrl) {
+      const normalized = normalizePublicOrigin(rawPublicUrl);
+      if (!normalized) return fail("invalid_public_url", 400);
+      instPatch.public_url = normalized;
+    } else {
+      instPatch.public_url = "";
+    }
   }
   if (body.setup_done === true) {
     instPatch.setup_done_at = now();

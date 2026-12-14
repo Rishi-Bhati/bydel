@@ -42,6 +42,12 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- `public_url` and `SITE_ORIGIN` are now validated through a single bare-origin parser (`normalizePublicOrigin` in `src/env.ts`) across setup step 2, `PATCH /api/admin/instance`, config import/revert, emailed links, CLI `verification_uri`, and the Node runtime, rejecting userinfo, paths, queries, and fragments with `invalid_public_url`.
+- Confirmation throttle release now checks sender/connection readiness before consuming slots and refunds only the exact consumed `(bucket, window_start)` rows (`count > 0`, once per failed send, capped per 24-hour window) so repeated failing sends cannot grant unlimited attempts.
+- `POST /api/admin/cli-auth/device/start` now validates `project_id` (`404 unknown_project`) and `scope` (`400 invalid_scope`), caps pending device codes per IP (3 per 10 minutes), sanitizes and length-caps labels to 80 characters, and marks labels as client-supplied in the admin pending table.
+- Lowering the absolute admin session timeout (`session_absolute_sec`) now applies immediately to existing sessions on their next request, revoking sessions whose creation time exceeds the new limit.
+- Public and admin request-keyed lookup tables (`SUBSCRIBE_ERROR_MESSAGES`, `EVENT_WIRE_TO_DB`, `PERIODS`, and adapter/webhook maps) now use own-property lookups (`Object.hasOwn`) so prototype property names like `constructor` or `__proto__` never match.
+- `bydel` CLI now explicitly tightens the credentials directory mode to `0700` on POSIX even when the directory already exists, and refuses to write into a symlinked parent directory.
 - Cookie-authenticated `POST /api/admin/logout` now requires the `X-Bydel-Admin: 1` CSRF header, and the email dashboard message drawer now renders HTML previews through the sandboxed `emailPreviewFrame` helper instead of `srcdoc`.
 - Node runtime static asset serving now resolves files with `realpathSync` and refuses any symlink pointing outside the `public/` assets root.
 - All admin CSV export endpoints (`/api/admin/email/messages.csv`, `/api/admin/subscribers.csv`, `/api/admin/suppressions.csv`, and `/api/admin/projects/:id/subscribers.csv`) now send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.

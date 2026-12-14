@@ -29,7 +29,7 @@ import type { ResolvedProject } from "../resolve";
 import { buildConfirmEmailUrl, buildSubscriberEmailLinks } from "../email-links";
 import { hasReleaseCategories } from "../email-config";
 import { fail, html, json, methodNotAllowed, ok, redirect, str, type Json } from "../http";
-import { sendImmediateMessage } from "../delivery";
+import { canSendImmediateCategory, sendImmediateMessage } from "../delivery";
 import {
   brandFromConfig,
   confirmPage,
@@ -116,6 +116,32 @@ const SUBSCRIBE_ERROR_MESSAGES: Record<string, string> = {
   invalid_platform: "That platform is not supported for this project.",
   invalid_install_id: "Invalid installation identifier.",
 };
+
+function lookupEventWireToDb(wireEvent: string): DbInstallEvent | undefined {
+  return Object.hasOwn(EVENT_WIRE_TO_DB, wireEvent) ? EVENT_WIRE_TO_DB[wireEvent] : undefined;
+}
+
+function lookupSubscribeErrorMessage(code: string): string | undefined {
+  return Object.hasOwn(SUBSCRIBE_ERROR_MESSAGES, code) ? SUBSCRIBE_ERROR_MESSAGES[code] : undefined;
+}
+
+async function recordConfirmDeliveryFailure(
+  env: Env,
+  db: ProjectScope,
+  projectId: string,
+  reason: string,
+): Promise<void> {
+  await Promise.all([
+    db.recordPublicRequest({ endpoint: "subscribe", result: `confirm_mail_failed:${reason}` }),
+    recordConfigHistory(env, {
+      projectId,
+      entity: "confirmation_delivery",
+      entityId: "confirm",
+      before: null,
+      after: { error: reason, at: now() },
+    }),
+  ]).catch(() => {});
+}
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -1054,7 +1080,7 @@ async function subscribeV1(
         brand: ctx.brand,
         title: "Subscription error",
         heading: "Could not subscribe",
-        body: SUBSCRIBE_ERROR_MESSAGES[outcome.error] ?? "Check your details and try again.",
+        body: lookupSubscribeErrorMessage(outcome.error) ?? "Check your details and try again.",
         actionLabel: "Back to signup form",
         actionHref: `${resolved.basePath}/subscribe`,
       }),
@@ -1072,7 +1098,7 @@ async function subscribeV1(
   ): Promise<Response> => {
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: code });
     if (noJsForm) return respondNoJs({ ok: false, error: code, status });
-    const message = SUBSCRIBE_ERROR_MESSAGES[code] ?? "Check your details and try again.";
+    const message = lookupSubscribeErrorMessage(code) ?? "Check your details and try again.";
     return json({ ok: false, error: code, message, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
@@ -1352,12 +1378,17 @@ async function subscribeV1(
         consentTextVersion,
         at,
       });
-      const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
-      if (throttle.allowed) {
-        await runMailTask(env, execCtx, async () => {
-          const sent = await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
-          if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, email);
-        });
+      const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
+      if (!ready.ok) {
+        await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
+      } else {
+        const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
+        if (throttle.allowed) {
+          await runMailTask(env, execCtx, async () => {
+            const sent = await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
+            if (!sent) await releaseConfirmationThrottle(env, throttle.token);
+          });
+        }
       }
     } else {
       next = "done";
@@ -1412,6 +1443,11 @@ async function refreshPending(
   at: string,
   execCtx?: ExecutionContext,
 ): Promise<void> {
+  const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
+  if (!ready.ok) {
+    await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
+    return;
+  }
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return;
 
@@ -1419,7 +1455,7 @@ async function refreshPending(
   await db.updatePendingConfirmation(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
   await runMailTask(env, execCtx, async () => {
     const sent = await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
-    if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, subscriber.email);
+    if (!sent) await releaseConfirmationThrottle(env, throttle.token);
   });
 }
 
@@ -1433,11 +1469,13 @@ async function refreshSubscribed(
   execCtx?: ExecutionContext,
 ): Promise<void> {
   await db.refreshSubscribedSubscriber(subscriber.id, null, at);
+  const ready = await canSendImmediateCategory(env, resolved.project.id, "already_subscribed");
+  if (!ready.ok) return;
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (throttle.allowed) {
     await runMailTask(env, execCtx, async () => {
       const sent = await deliverAlreadySubscribed(env, url, resolved, subscriber);
-      if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, subscriber.email);
+      if (!sent) await releaseConfirmationThrottle(env, throttle.token);
     });
   }
 }
@@ -1453,6 +1491,11 @@ async function restartSubscription(
   consentTextVersion?: string | null,
   execCtx?: ExecutionContext,
 ): Promise<void> {
+  const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
+  if (!ready.ok) {
+    await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
+    return;
+  }
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return;
 
@@ -1463,7 +1506,7 @@ async function restartSubscription(
   });
   await runMailTask(env, execCtx, async () => {
     const sent = await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
-    if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, subscriber.email);
+    if (!sent) await releaseConfirmationThrottle(env, throttle.token);
   });
 }
 
@@ -1512,7 +1555,7 @@ async function recordEventV1(
   }
 
   const wireEvent = str(body.event, 40);
-  const dbEvent = EVENT_WIRE_TO_DB[wireEvent];
+  const dbEvent = lookupEventWireToDb(wireEvent);
   if (!dbEvent) {
     await db.recordPublicRequest({ endpoint: "events", result: "invalid_event" });
     return json({ ok: false, error: "invalid_event" }, 400, corsHeaders);
@@ -1659,7 +1702,7 @@ async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): 
   const installId = validInstallId(body.install_id);
   if (!installId) return fail("invalid_install_id");
 
-  const dbEvent = EVENT_WIRE_TO_DB[str(body.event, 40)];
+  const dbEvent = lookupEventWireToDb(str(body.event, 40));
   if (!dbEvent) return fail("invalid_event");
 
   const version = str(body.version, LIMITS.version);
@@ -1749,7 +1792,7 @@ async function subscribeGet(
   const releaseMode = hasReleaseCategories(categories);
   const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
   const bydelParam = url.searchParams.get("bydel") ?? "";
-  const errorMessage = SUBSCRIBE_ERROR_MESSAGES[bydelParam];
+  const errorMessage = lookupSubscribeErrorMessage(bydelParam);
   return pageResponse(
     subscribePage({
       ctx,
@@ -1852,6 +1895,11 @@ async function confirmPost(
     if (!canResend || !lookup) {
       return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
     }
+    const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
+    if (!ready.ok) {
+      await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
+      return pageResponse(resendPage({ ctx, token, state: "sent" }));
+    }
     const throttle = await checkConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
     if (!throttle.allowed) {
       return pageResponse(resendPage({ ctx, token, state: "throttled" }), 429);
@@ -1866,8 +1914,8 @@ async function confirmPost(
       true,
     );
     const sent = await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
-    // A failed send must not use up the resend allowance (E2E B2).
-    if (!sent) await releaseConfirmationThrottle(env, resolved.project.id, lookup.subscriber.email);
+    // A failed send must not use up the resend allowance (E2E B2), bounded by F6 refund rules.
+    if (!sent) await releaseConfirmationThrottle(env, throttle.token);
     return pageResponse(resendPage({ ctx, token, state: "sent" }));
   }
 

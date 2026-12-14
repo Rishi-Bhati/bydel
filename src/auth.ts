@@ -286,6 +286,11 @@ export async function verifySessionDetailed(
   if (row.expires_at <= nowSec) return { valid: false, reason: "expired_absolute" };
 
   const sec = await readAdminSecuritySettings(env);
+  const absoluteSec = Math.min(Math.max(sec.sessionAbsoluteSec, MIN_SESSION_ABSOLUTE_SEC), MAX_SESSION_SEC);
+  if (row.created_at + absoluteSec <= nowSec) {
+    await revokeAdminSession(env, row.jti, nowSec);
+    return { valid: false, reason: "expired_absolute" };
+  }
   const idleSec = Math.min(Math.max(sec.sessionIdleSec, MIN_SESSION_IDLE_SEC), MAX_SESSION_SEC);
   if (nowSec - row.last_seen > idleSec) {
     await revokeAdminSession(env, row.jti, nowSec);

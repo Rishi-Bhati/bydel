@@ -191,7 +191,8 @@ export function mapPostmarkMessageDetails(
   const events = details.MessageEvents ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]!;
-    const mapped = ev.Type ? EVENT_STATE_MAP[ev.Type.toLowerCase()] : undefined;
+    const evKey = ev.Type ? ev.Type.toLowerCase() : "";
+    const mapped = evKey && Object.hasOwn(EVENT_STATE_MAP, evKey) ? EVENT_STATE_MAP[evKey] : undefined;
     if (mapped) {
       const detail = ev.Details?.DeliveryMessage || ev.Details?.Summary || ev.Type;
       return {
@@ -204,7 +205,7 @@ export function mapPostmarkMessageDetails(
   }
 
   const statusKey = details.Status?.toLowerCase();
-  const state = statusKey ? STATUS_STATE_MAP[statusKey] : undefined;
+  const state = statusKey && Object.hasOwn(STATUS_STATE_MAP, statusKey) ? STATUS_STATE_MAP[statusKey] : undefined;
   if (!state) return null;
 
   return {

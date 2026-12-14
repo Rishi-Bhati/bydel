@@ -26,7 +26,7 @@ function decodeEntities(input: string): string {
       const code = Number.parseInt(key.slice(1), 10);
       return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
-    return ENTITIES[key] ?? match;
+    return Object.hasOwn(ENTITIES, key) ? ENTITIES[key]! : match;
   });
 }
 

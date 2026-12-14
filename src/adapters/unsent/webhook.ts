@@ -142,7 +142,8 @@ export async function parseUnsentWebhook(conn: Connection, request: Request): Pr
     return [];
   }
 
-  const mappedType = EVENT_TYPE_MAP[payload.type];
+  const mappedType =
+    payload.type && Object.hasOwn(EVENT_TYPE_MAP, payload.type) ? EVENT_TYPE_MAP[payload.type] : undefined;
   if (!mappedType) {
     return [];
   }

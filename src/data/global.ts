@@ -478,9 +478,19 @@ export async function cleanupRateLimits(env: Env, olderThanWindowStart: number):
   await env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?").bind(olderThanWindowStart).run();
 }
 
+export interface ConfirmationThrottleToken {
+  projectBucket: string;
+  instanceBucket: string;
+  projectWindowStart: number;
+  instanceWindowStart: number;
+  released?: boolean;
+}
+
 export interface ConfirmationThrottleCheck {
   allowed: boolean;
   reason?: "project" | "instance";
+  /** Present when allowed === true; pass to releaseConfirmationThrottle on send failure. */
+  token?: ConfirmationThrottleToken;
 }
 
 /**
@@ -524,10 +534,19 @@ export async function consumeRollingThrottleBuckets(
     .bind(input.projectBucket, input.nowSec, cutoff, cutoff)
     .run();
 
-  const updatedProj = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
+  const updatedProj = await env.DB.prepare("SELECT window_start, count FROM rate_limits WHERE bucket = ?")
     .bind(input.projectBucket)
-    .first<{ count: number }>();
+    .first<{ window_start: number; count: number }>();
+  const projWindowStart = updatedProj?.window_start ?? input.nowSec;
   if ((updatedProj?.count ?? 1) > input.projectLimit) {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
+      ).bind(input.projectBucket, projWindowStart),
+      env.DB.prepare(
+        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
+      ).bind(input.projectBucket, projWindowStart),
+    ]);
     return { allowed: false, reason: "project" };
   }
 
@@ -540,33 +559,96 @@ export async function consumeRollingThrottleBuckets(
     .bind(input.instanceBucket, input.nowSec, cutoff, cutoff)
     .run();
 
-  const updatedInst = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
+  const updatedInst = await env.DB.prepare("SELECT window_start, count FROM rate_limits WHERE bucket = ?")
     .bind(input.instanceBucket)
-    .first<{ count: number }>();
+    .first<{ window_start: number; count: number }>();
+  const instWindowStart = updatedInst?.window_start ?? input.nowSec;
   if ((updatedInst?.count ?? 1) > input.instanceLimit) {
-    await env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ? AND count = 1")
-      .bind(input.projectBucket)
-      .run();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
+      ).bind(input.projectBucket, projWindowStart),
+      env.DB.prepare(
+        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
+      ).bind(input.projectBucket, projWindowStart),
+      env.DB.prepare(
+        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
+      ).bind(input.instanceBucket, instWindowStart),
+      env.DB.prepare(
+        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
+      ).bind(input.instanceBucket, instWindowStart),
+    ]);
     return { allowed: false, reason: "instance" };
   }
 
-  return { allowed: true };
+  return {
+    allowed: true,
+    token: {
+      projectBucket: input.projectBucket,
+      instanceBucket: input.instanceBucket,
+      projectWindowStart: projWindowStart,
+      instanceWindowStart: instWindowStart,
+    },
+  };
 }
 
 /**
- * Release previously consumed rolling-window confirmation throttle buckets when the
- * confirmation mail could not be sent (e.g. missing sender or connection, B2).
+ * Release the exact rolling-window confirmation throttle consumption when an attempted
+ * confirmation mail fails transiently (security audit F6).
+ *
+ * Guarantees:
+ * - Idempotent: each token can be released at most once.
+ * - Window-conditional: only decrements rows matching the exact `window_start` with `count > 0`.
+ * - Bounded: when `refundBucket` / `refundLimit` are supplied, caps refunds per rolling window
+ *   so repeated failing sends cannot grant unlimited attempts.
  */
 export async function releaseRollingThrottleBuckets(
   env: Env,
-  input: { projectBucket: string; instanceBucket: string },
-): Promise<void> {
-  for (const bucket of [input.projectBucket, input.instanceBucket]) {
+  token: ConfirmationThrottleToken,
+  opts?: {
+    refundBucket?: string;
+    refundLimit?: number;
+    windowSeconds?: number;
+    nowSec?: number;
+  },
+): Promise<boolean> {
+  if (token.released) return false;
+  token.released = true;
+
+  if (opts?.refundBucket && opts.refundLimit && opts.windowSeconds) {
+    const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+    const cutoff = nowSec - opts.windowSeconds;
+    await env.DB.prepare(
+      `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
+       ON CONFLICT(bucket) DO UPDATE SET
+         count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
+         window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END`,
+    )
+      .bind(opts.refundBucket, nowSec, cutoff, cutoff)
+      .run();
+    const row = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
+      .bind(opts.refundBucket)
+      .first<{ count: number }>();
+    if ((row?.count ?? 1) > opts.refundLimit) {
+      return false;
+    }
+  }
+
+  const pairs: Array<[string, number]> = [
+    [token.projectBucket, token.projectWindowStart],
+    [token.instanceBucket, token.instanceWindowStart],
+  ];
+  for (const [bucket, windowStart] of pairs) {
     await env.DB.batch([
-      env.DB.prepare("UPDATE rate_limits SET count = count - 1 WHERE bucket = ?").bind(bucket),
-      env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ? AND count <= 0").bind(bucket),
+      env.DB.prepare(
+        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
+      ).bind(bucket, windowStart),
+      env.DB.prepare(
+        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
+      ).bind(bucket, windowStart),
     ]);
   }
+  return true;
 }
 
 /** Find projects that have expired pending subscribers awaiting clean-up (design/17-security.md 17.2). */

@@ -5,7 +5,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import worker from "../../src/index";
-import type { Env } from "../../src/env";
+import { normalizePublicOrigin, type Env } from "../../src/env";
 import { getInstance, getProjectByHost } from "../../src/data";
 import { setDefaultSmtpTransportFactory } from "../../src/adapters/smtp/transport";
 import { createAssetsFetcher } from "./assets";
@@ -123,11 +123,10 @@ function hostHeaderHostname(hostValue: string): string {
 }
 
 function parseConfiguredOrigin(raw: string | undefined): URL | null {
-  const trimmed = raw?.trim();
-  if (!trimmed) return null;
+  const normalized = normalizePublicOrigin(raw);
+  if (!normalized) return null;
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const parsed = new URL(normalized);
     if (!isValidHostHeader(parsed.host)) return null;
     return parsed;
   } catch {

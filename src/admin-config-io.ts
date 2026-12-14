@@ -4,7 +4,7 @@
  * Delegates all database access to src/data/, src/delivery/, and src/email-config/ (rule 5.2).
  */
 import type { Env } from "./env";
-import { now } from "./env";
+import { normalizePublicOrigin, now } from "./env";
 import { getAdapter } from "./adapters/registry";
 import type { ConnectionSettings } from "./adapters/types";
 import {
@@ -386,6 +386,28 @@ export async function importConfig(
     problems.push({ path: "format", code: "unsupported_format", message: "Expected format 'bydel-config-v1'." });
   }
 
+  let normalizedInstancePublicUrl: string | undefined;
+  if (bundle.instance && typeof bundle.instance === "object" && !Array.isArray(bundle.instance)) {
+    const inst = bundle.instance as Record<string, unknown>;
+    if (typeof inst.public_url === "string") {
+      const trimmed = inst.public_url.trim().slice(0, 300);
+      if (trimmed) {
+        const norm = normalizePublicOrigin(trimmed);
+        if (!norm) {
+          problems.push({
+            path: "instance.public_url",
+            code: "invalid_public_url",
+            message: "public_url must be a bare http(s) origin with no credentials, path, query, or fragment.",
+          });
+        } else {
+          normalizedInstancePublicUrl = norm;
+        }
+      } else {
+        normalizedInstancePublicUrl = "";
+      }
+    }
+  }
+
   // Validate connections
   const connectionsIn = Array.isArray(bundle.connections) ? bundle.connections : [];
   for (let i = 0; i < connectionsIn.length; i++) {
@@ -669,7 +691,7 @@ export async function importConfig(
     const inst = bundle.instance as Record<string, unknown>;
     await updateInstance(env, {
       name: typeof inst.name === "string" && inst.name.trim() ? inst.name.trim().slice(0, 120) : undefined,
-      public_url: typeof inst.public_url === "string" ? inst.public_url.trim().slice(0, 300) : undefined,
+      public_url: normalizedInstancePublicUrl,
     });
     summary.instance_updated = true;
   }
@@ -1192,14 +1214,17 @@ export async function revertConfigHistoryEntry(
       const currentInst = await getInstance(env);
       const currentDefaults = await getInstanceDefaults(env);
       const bInst = (b.instance ?? b) as Record<string, unknown>;
-      if (typeof bInst.public_url === "string" && bInst.public_url.trim()) {
-        try {
-          const parsedUrl = new URL(bInst.public_url.trim());
-          if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      let revertedPublicUrl: string | undefined;
+      if (typeof bInst.public_url === "string") {
+        const trimmed = bInst.public_url.trim().slice(0, 300);
+        if (trimmed) {
+          const norm = normalizePublicOrigin(trimmed);
+          if (!norm) {
             return { ok: false, code: "invalid_public_url", status: 400 };
           }
-        } catch {
-          return { ok: false, code: "invalid_public_url", status: 400 };
+          revertedPublicUrl = norm;
+        } else {
+          revertedPublicUrl = "";
         }
       }
       let nextDefaultsSanitized: Record<string, string | null> | null = null;
@@ -1215,7 +1240,7 @@ export async function revertConfigHistoryEntry(
       }
       await updateInstance(env, {
         name: typeof bInst.name === "string" ? bInst.name.trim().slice(0, 120) : undefined,
-        public_url: typeof bInst.public_url === "string" ? bInst.public_url.trim().slice(0, 300) : undefined,
+        public_url: revertedPublicUrl,
       });
       if (nextDefaultsSanitized) {
         for (const k of Object.keys(currentDefaults)) {

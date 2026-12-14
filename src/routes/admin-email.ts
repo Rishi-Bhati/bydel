@@ -36,7 +36,7 @@ const PERIODS: Record<string, number> = {
 function parseFilter(url: URL, forcedProjectId?: string): DashboardFilter {
   const nowMs = Date.now();
   const period = str(url.searchParams.get("period"), 16) || "7d";
-  const span = PERIODS[period] ?? PERIODS["7d"]!;
+  const span = Object.hasOwn(PERIODS, period) ? PERIODS[period]! : PERIODS["7d"]!;
   let toMs = nowMs;
   let fromMs = nowMs - span;
   const from = url.searchParams.get("from");

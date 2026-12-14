@@ -7,12 +7,16 @@ import {
   recordRateLimitHit,
   releaseRollingThrottleBuckets,
   type ConfirmationThrottleCheck,
+  type ConfirmationThrottleToken,
 } from "./data";
+
+export type { ConfirmationThrottleCheck, ConfirmationThrottleToken };
 
 const enc = new TextEncoder();
 const CONFIRM_WINDOW_SECONDS = 86_400;
 const CONFIRM_PROJECT_LIMIT = 1;
 const CONFIRM_INSTANCE_LIMIT = 3;
+const CONFIRM_REFUND_LIMIT = 2;
 
 export type RateLimitTier = "global_ip" | "ip_project" | "project_overall";
 
@@ -312,22 +316,23 @@ export async function checkConfirmationThrottle(
 }
 
 /**
- * Undo confirmation throttle consumption when the email could not be sent
- * (missing sender, unchecked sender, missing connection, etc., B2).
+ * Undo a specific confirmation throttle consumption when the email could not be sent
+ * transiently. Refunds are conditional on the exact `window_start`, idempotent per token,
+ * and capped per rolling window so repeated failing sends cannot grant unlimited attempts (F6).
  */
 export async function releaseConfirmationThrottle(
   env: Env,
-  projectId: string,
-  email: string,
-): Promise<void> {
-  const normalized = email.trim().toLowerCase();
-  const sessionSecret = requireSecret(env.SESSION_SECRET, "SESSION_SECRET");
-  const [projectDigest, instanceDigest] = await Promise.all([
-    hmacHex(sessionSecret, `confirm-project|${projectId}|${normalized}`),
-    hmacHex(sessionSecret, `confirm-instance|${normalized}`),
-  ]);
-  await releaseRollingThrottleBuckets(env, {
-    projectBucket: `ct:${projectDigest}`,
-    instanceBucket: `ct:${instanceDigest}`,
+  token: ConfirmationThrottleToken | undefined,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  if (!token || token.released) return false;
+  const refundBucket = token.projectBucket.startsWith("ct:")
+    ? `ctr:${token.projectBucket.slice(3)}`
+    : `ctr:${token.projectBucket}`;
+  return releaseRollingThrottleBuckets(env, token, {
+    refundBucket,
+    refundLimit: CONFIRM_REFUND_LIMIT,
+    windowSeconds: CONFIRM_WINDOW_SECONDS,
+    nowSec: Math.floor(nowMs / 1000),
   });
 }

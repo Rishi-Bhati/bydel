@@ -122,5 +122,6 @@ const LAST_EVENT_MAP: Record<string, MessageState> = {
 /** Map Resend's `last_event` string to Bydel's MessageState. */
 export function mapResendLastEvent(lastEvent: string | undefined): MessageState | null {
   if (!lastEvent) return null;
-  return LAST_EVENT_MAP[lastEvent.toLowerCase()] ?? null;
+  const key = lastEvent.toLowerCase();
+  return Object.hasOwn(LAST_EVENT_MAP, key) ? LAST_EVENT_MAP[key]! : null;
 }
