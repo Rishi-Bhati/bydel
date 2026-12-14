@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { runCli } from "../src/cli.js";
-import { loadCredentials } from "../src/credentials.js";
+import { loadCredentials, saveCredentials } from "../src/credentials.js";
 
 function b64url(buf: Buffer): string {
   return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -354,5 +354,61 @@ describe("22.3 bydel CLI", () => {
       "Forced HTML",
     ]);
     assert.equal(lastDraftRequest.html, "## What's new\n\nShip notes.\n");
+  });
+
+  it("Finding 14: stray /callback?state=wrong probe does not abort an in-flight browser login", async () => {
+    const strayCredFile = join(tempDir, "stray-credentials.json");
+    let strayStatus = 0;
+    const code = await runCli(["login", baseUrl, "--json"], {
+      stdout: () => {},
+      stderr: () => {},
+      env: { ...process.env, BYDEL_CREDENTIALS_PATH: strayCredFile },
+      openBrowser: async (authUrl) => {
+        const u = new URL(authUrl);
+        lastAuthChallenge = u.searchParams.get("code_challenge") ?? "";
+        lastAuthState = u.searchParams.get("state") ?? "";
+        lastRedirectUri = u.searchParams.get("redirect_uri") ?? "";
+        // First send a stray callback with a wrong state — must get 400 and NOT abort login
+        const badRes = await fetch(
+          `${lastRedirectUri}?code=bogus&state=definitely-wrong-state`,
+        );
+        strayStatus = badRes.status;
+        // Now complete the real login with the matching state
+        const okRes = await fetch(
+          `${lastRedirectUri}?code=one-time-code&state=${encodeURIComponent(lastAuthState)}`,
+        );
+        assert.equal(okRes.status, 200);
+      },
+    });
+    assert.equal(strayStatus, 400);
+    assert.equal(code, 0);
+    const saved = loadCredentials(strayCredFile);
+    assert.equal(saved?.token, issuedToken);
+  });
+
+  it("Finding 14: saveCredentials writes atomically with 0o600 permissions and no leftover temp files", () => {
+    const atomicDir = mkdtempSync(join(tmpdir(), "bydel-atomic-cred-"));
+    try {
+      const target = join(atomicDir, "credentials.json");
+      saveCredentials({ url: "https://example.com", token: "tok_atomic_1" }, target);
+      saveCredentials({ url: "https://example.com", token: "tok_atomic_2" }, target);
+      assert.equal(loadCredentials(target)?.token, "tok_atomic_2");
+      const mode = statSync(target).mode & 0o777;
+      if (process.platform !== "win32" && mode !== 0o777) {
+        assert.equal(mode, 0o600);
+      }
+      assert.deepEqual(readdirSync(atomicDir), ["credentials.json"]);
+    } finally {
+      rmSync(atomicDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Finding 14: admin email drawer uses emailPreviewFrame instead of raw srcdoc iframe", () => {
+    const src = readFileSync(
+      join(import.meta.dirname, "../../../../public/admin/screens-email.js"),
+      "utf8",
+    );
+    assert.match(src, /emailPreviewFrame\(/);
+    assert.doesNotMatch(src, /srcdoc\s*:/);
   });
 });

@@ -68,9 +68,9 @@ export async function loginWithBrowser(opts: LoginOptions): Promise<StoredCreden
     const code = reqUrl.searchParams.get("code") ?? "";
 
     if (gotState !== state) {
+      // Ignore stray bad-state probes so they cannot abort an in-flight login.
       res.writeHead(400, { "content-type": "text/plain" });
       res.end("State mismatch. You can close this tab.");
-      rejectCode(new Error("CLI login failed: state_mismatch"));
       return;
     }
     if (errParam) {
