@@ -415,10 +415,10 @@ function alertsRow(sec) {
     ),
     codeInput
       ? el("div", { class: "form-grid-2" },
-        fieldWrap("al-password", "Current password", pwInput),
+        fieldWrap("al-password", "Current password", pwInput, "Needed to save these settings."),
         fieldWrap("al-code", "Two-factor code", codeInput, "Required when turning alerts off or changing the alert address. App code or recovery code."),
       )
-      : fieldWrap("al-password", "Current password", pwInput),
+      : el("div", { class: "form-grid-2" }, fieldWrap("al-password", "Current password", pwInput, "Needed to save these settings.")),
     errEl,
     el("div", { class: "composer-bar" }, saveBtn),
   );
@@ -474,7 +474,7 @@ function timeoutsRow(sec) {
       fieldWrap("to-absolute", "Sign out after, at most", absolute, "However active. Lowering it applies to existing sessions straight away."),
     ),
     note,
-    fieldWrap("to-password", "Current password", pwInput),
+    el("div", { class: "form-grid-2" }, fieldWrap("to-password", "Current password", pwInput, "Needed to save these settings.")),
     errEl,
     el("div", { class: "composer-bar" }, saveBtn),
   );
