@@ -13,6 +13,7 @@ import {
 } from "../src/attack-mode";
 import { checkSubscribeRateLimit } from "../src/ratelimit";
 import { DEFAULT_DISPOSABLE_DOMAINS, domainCandidates, normalizeDomain } from "../src/disposable";
+import { hashApiKey } from "../src/send-api";
 import { resetTurnstileTransport, setTurnstileTransport, TURNSTILE_TEST_KEYS } from "../src/turnstile";
 import { createClashContext, jsonPost, jsonPut } from "./clash-helpers";
 import { seedClashProjects, setupTestDb } from "./helpers";
@@ -237,7 +238,15 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
       },
     });
 
-    // Fire a burst of 25 app signups from 25 distinct IPs (no single IP hits per-IP rate limit)
+    // Fire a burst of 25 authenticated app signups from 25 distinct IPs (no single IP hits per-IP rate limit)
+    const rawAppKey = "bydel_sk_test_s3_burst_app_single_opt_in";
+    await ctx.scopeA.createApiKey({
+      id: "k-s3-burst",
+      label: "S3 Burst App Key",
+      keyPrefix: rawAppKey.slice(0, 16),
+      keyHash: await hashApiKey(rawAppKey),
+      categories: [],
+    });
     let okCount = 0;
     let challengedCount = 0;
     let sampleChallengeUrl = "";
@@ -250,7 +259,7 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
             platform: "linux",
             install_id: `inst-burst-${String(i).padStart(4, "0")}`,
           },
-          { "cf-connecting-ip": `10.20.0.${i}` },
+          { "cf-connecting-ip": `10.20.0.${i}`, authorization: `Bearer ${rawAppKey}` },
         ),
       );
       const body = (await res.json()) as { ok: boolean; error?: string; next?: string; challenge_url?: string };
@@ -358,7 +367,10 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
 
     const recovered = await ctx.fetchA(
       "/v1/subscribe",
-      jsonPost({ email: "after-clear@example.com", platform: "linux" }, { "cf-connecting-ip": "10.20.1.4" }),
+      jsonPost(
+        { email: "after-clear@example.com", platform: "linux" },
+        { "cf-connecting-ip": "10.20.1.4", authorization: `Bearer ${rawAppKey}` },
+      ),
     );
     expect(recovered.status).toBe(200);
     expect(((await recovered.json()) as { next: string }).next).toBe("done");

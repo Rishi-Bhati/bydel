@@ -10,7 +10,7 @@ Every Bydel client library (TypeScript, Rust, Kotlin, and future languages) impl
 | `clients/openapi.yaml` | OpenAPI 3.1.0 definition for public API v1 (`/v1/config`, `/v1/subscribe`, `/v1/events`, `/v1/status`). |
 | `clients/check-openapi.mjs` | Zero-dependency validator that cross-checks `openapi.yaml` against `SPEC.md`. |
 | `clients/fixtures/schema.json` | JSON Schema (Draft 2020-12) for the shared conformance fixture suites. |
-| `clients/fixtures/*.json` | 50 shared conformance test cases across 7 suites covering the full contract. |
+| `clients/fixtures/*.json` | 53 shared conformance test cases across 7 suites covering the full contract. |
 | `clients/fake-server/server.mjs` | Dependency-free Node HTTP fake Bydel server with `/__control/*` scripting endpoints. |
 | `clients/fake-server/run-fixture.mjs` | Smoke script and reference harness documenting how libraries drive the fake server. |
 | `clients/<language>/` | Language implementations (`typescript/`, `rust/`, `kotlin/`, added in tasks C3–C5). |
@@ -35,8 +35,8 @@ Pass `--port 0` to bind an ephemeral localhost port; the server prints `READY ht
 1. Start `clients/fake-server/server.mjs --port 0` as a child process and parse the `READY http://127.0.0.1:<port>` line.
 2. Load every `clients/fixtures/*.json` file (excluding `schema.json`).
 3. For each test case in `suite.cases`:
-   - `POST /__control/script` with `{"responses": testCase.server}`.
-   - Rewrite `testCase.client.projectUrl` so its origin points at `http://127.0.0.1:<port>` while keeping any `/p/<slug>` path prefix.
+   - Rewrite `testCase.client.projectUrl` so its origin points at `http://127.0.0.1:<port>` while keeping any `/p/<slug>` path prefix, and rewrite any URLs in `testCase.server`, `testCase.steps`, and `testCase.expectOpenUrls` that match the original `projectUrl` origin (leaving cross-origin test URLs untouched).
+   - `POST /__control/script` with `{"responses": rewrittenServer}`.
    - Construct the client with an in-memory `Storage` pre-seeded from `testCase.initialStorage`, a controllable clock initialized to `testCase.clock`, deterministic `rng` (`testCase.client.rng ?? 0.5`), deterministic `uuid` (`testCase.client.generatedInstallId`), and an `openUrl` recorder.
    - Execute `testCase.steps` in order and assert each step's `expect` value.
    - `GET /__control/requests` and assert the recorded HTTP requests match `testCase.expectRequests`.

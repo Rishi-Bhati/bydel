@@ -93,18 +93,6 @@ fn fixtures_dir() -> PathBuf {
 
 fn run_case(server: &FakeServer, case: &Value) -> Result<(), String> {
     let base = &server.base;
-    let script = case
-        .get("server")
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
-    control(
-        base,
-        Method::Post,
-        "/__control/script",
-        Some(json!({ "responses": script })),
-    )
-    .map_err(|error| format!("scripting the fake server: {error}"))?;
-
     let client = case
         .get("client")
         .and_then(Value::as_object)
@@ -113,6 +101,22 @@ fn run_case(server: &FakeServer, case: &Value) -> Result<(), String> {
         .get("projectUrl")
         .and_then(Value::as_str)
         .ok_or_else(|| "client.projectUrl missing".to_owned())?;
+    let raw_origin = origin_of(project_url);
+    let script = rewrite_matching_origin(
+        &case
+            .get("server")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())),
+        &raw_origin,
+        base,
+    );
+    control(
+        base,
+        Method::Post,
+        "/__control/script",
+        Some(json!({ "responses": script })),
+    )
+    .map_err(|error| format!("scripting the fake server: {error}"))?;
     let platform = client
         .get("platform")
         .and_then(Value::as_str)
@@ -170,9 +174,14 @@ fn run_case(server: &FakeServer, case: &Value) -> Result<(), String> {
         origin,
     });
 
-    let steps = case
-        .get("steps")
-        .and_then(Value::as_array)
+    let steps_val = rewrite_matching_origin(
+        case.get("steps")
+            .ok_or_else(|| "case.steps missing".to_owned())?,
+        &raw_origin,
+        base,
+    );
+    let steps = steps_val
+        .as_array()
         .ok_or_else(|| "case.steps missing".to_owned())?;
     for (index, step) in steps.iter().enumerate() {
         let call = step
@@ -189,6 +198,16 @@ fn run_case(server: &FakeServer, case: &Value) -> Result<(), String> {
             if !matches(&actual, expected) {
                 return Err(format!(
                     "step {index} ({call}) expected {expected}, got {actual}"
+                ));
+            }
+            if call == "subscribe"
+                && expected.get("error").and_then(Value::as_str) == Some("challenge_required")
+                && expected.get("challengeUrl").is_none()
+                && !actual.get("challengeUrl").unwrap_or(&Value::Null).is_null()
+            {
+                return Err(format!(
+                    "step {index} ({call}) expected null challengeUrl, got {}",
+                    actual["challengeUrl"]
                 ));
             }
         }
@@ -214,7 +233,7 @@ fn run_case(server: &FakeServer, case: &Value) -> Result<(), String> {
         let expected: Vec<String> = expected_urls
             .iter()
             .filter_map(Value::as_str)
-            .map(str::to_owned)
+            .map(|url| rewrite_origin_str(url, &raw_origin, base))
             .collect();
         if opened != expected {
             return Err(format!("opened URLs expected {expected:?}, got {opened:?}"));
@@ -544,6 +563,49 @@ fn non_empty(value: Option<&Value>) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
+}
+
+fn origin_of(project_url: &str) -> String {
+    let scheme_end = project_url.find("://").map(|i| i + 3).unwrap_or(0);
+    match project_url[scheme_end..].find('/') {
+        Some(idx) => project_url[..scheme_end + idx].to_owned(),
+        None => project_url.to_owned(),
+    }
+}
+
+fn rewrite_origin_str(text: &str, raw_origin: &str, target_origin: &str) -> String {
+    if text == raw_origin {
+        return target_origin.to_owned();
+    }
+    if let Some(rest) = text.strip_prefix(raw_origin) {
+        if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+            return format!("{target_origin}{rest}");
+        }
+    }
+    text.to_owned()
+}
+
+fn rewrite_matching_origin(value: &Value, raw_origin: &str, target_origin: &str) -> Value {
+    match value {
+        Value::String(s) => Value::String(rewrite_origin_str(s, raw_origin, target_origin)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| rewrite_matching_origin(item, raw_origin, target_origin))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        rewrite_matching_origin(v, raw_origin, target_origin),
+                    )
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn rewrite_project_url(project_url: &str, base: &str) -> String {

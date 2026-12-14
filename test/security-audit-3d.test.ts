@@ -51,6 +51,15 @@ async function mintToken(
 describe("Security audit 3d (Muse Ember findings #1-#12)", () => {
   beforeEach(async () => {
     await setupTestDb();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM connections WHERE id != 'outbox-default'"),
+      env.DB.prepare("UPDATE connections SET is_default = 1 WHERE id = 'outbox-default'"),
+      env.DB.prepare("UPDATE instance SET public_url = 'https://example.com'"),
+      env.DB.prepare(
+        "INSERT OR REPLACE INTO instance_defaults (key, value) VALUES ('default_connection_id', 'outbox-default')",
+      ),
+      env.DB.prepare("INSERT OR REPLACE INTO instance_defaults (key, value) VALUES ('confirmation', 'on')"),
+    ]);
   });
 
   afterEach(() => {
@@ -539,9 +548,57 @@ describe("Security audit 3d (Muse Ember findings #1-#12)", () => {
       webhookSecretEnc: null,
       isDefault: false,
     });
+    await createConnection(env, {
+      id: "conn-rs-cap",
+      adapter: "resend",
+      label: "Resend Cap",
+      settings: JSON.stringify({}),
+      secretsEnc: await encryptSecrets(env, { api_key: "re-key", webhook_secret: "whsec_dGVzdA==" }),
+      maxPerMinute: 60,
+      dailyCap: null,
+      queueHighWater: null,
+      webhookSecretEnc: await encryptString(env, "whsec_dGVzdA=="),
+      isDefault: false,
+    });
+    await createConnection(env, {
+      id: "conn-un-cap",
+      adapter: "unsent",
+      label: "Unsent Cap",
+      settings: JSON.stringify({ base_url: "https://api.unsent.dev" }),
+      secretsEnc: await encryptSecrets(env, { api_key: "un-key", webhook_secret: "whsec_dGVzdA==" }),
+      maxPerMinute: 60,
+      dailyCap: null,
+      queueHighWater: null,
+      webhookSecretEnc: await encryptString(env, "whsec_dGVzdA=="),
+      isDefault: false,
+    });
+    await createConnection(env, {
+      id: "conn-sg-cap",
+      adapter: "sendgrid",
+      label: "SendGrid Cap",
+      settings: JSON.stringify({}),
+      secretsEnc: await encryptSecrets(env, { api_key: "sg-key", webhook_public_key: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE" }),
+      maxPerMinute: 60,
+      dailyCap: null,
+      queueHighWater: null,
+      webhookSecretEnc: null,
+      isDefault: false,
+    });
+    await createConnection(env, {
+      id: "conn-ses-cap",
+      adapter: "ses",
+      label: "SES Cap",
+      settings: JSON.stringify({ region: "us-east-1", sns_topic_arn: "arn:aws:sns:us-east-1:123456789012:bydel" }),
+      secretsEnc: await encryptSecrets(env, { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "ses-secret-key" }),
+      maxPerMinute: 60,
+      dailyCap: null,
+      queueHighWater: null,
+      webhookSecretEnc: null,
+      isDefault: false,
+    });
 
     const oversized = "x".repeat(1_000_001);
-    for (const connId of ["conn-mg-cap", "conn-pm-cap"]) {
+    for (const connId of ["conn-mg-cap", "conn-pm-cap", "conn-rs-cap", "conn-un-cap", "conn-sg-cap", "conn-ses-cap"]) {
       // With explicit content-length
       const res = await SELF.fetch(`https://example.com/api/webhooks/${connId}`, {
         method: "POST",

@@ -1126,13 +1126,11 @@ fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     let lower = trimmed.to_ascii_lowercase();
     let (scheme, default_port, rest) = if let Some(r) = lower.strip_prefix("https://") {
         ("https", 443u16, r)
-    } else if let Some(r) = lower.strip_prefix("http://") {
-        ("http", 80u16, r)
     } else {
-        return None;
+        ("http", 80u16, lower.strip_prefix("http://")?)
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
         return None;
     }
     let (host, port_str) = if let Some(after_open) = authority.strip_prefix('[') {
@@ -1157,7 +1155,9 @@ fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     }
     let port = match port_str {
         None => default_port,
-        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u16>().ok()?,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            p.parse::<u16>().ok().filter(|&n| n > 0)?
+        }
         Some(_) => return None,
     };
     Some((scheme.to_owned(), host, port))
@@ -1398,17 +1398,61 @@ mod tests {
     fn open_url_rejects_unsafe_challenge_urls() {
         let now = time::parse("2026-06-01T12:00:00.000Z").unwrap();
         let cases = [
-            ("https://news.example.com", "https://news.example.com/subscribe?from=app", true),
-            ("https://news.example.com/p/alpha", "https://news.example.com/p/alpha/subscribe?from=app", true),
-            ("https://news.example.com", "https://evil.example/phish", false),
-            ("https://news.example.com", "https://news.example.com:8443/subscribe", false),
-            ("https://news.example.com", "https://user:pass@news.example.com/subscribe", false),
-            ("https://news.example.com", "http://127.0.0.1:8787/subscribe?from=app", false),
-            ("http://127.0.0.1:8787", "http://127.0.0.1:8787/subscribe?from=app", true),
-            ("http://localhost:8787", "http://localhost:8787/subscribe?from=app", true),
-            ("http://[::1]:8787", "http://[::1]:8787/subscribe?from=app", true),
-            ("http://127.0.0.1:8787", "http://localhost:8787/subscribe?from=app", false),
-            ("https://news.example.com", "http://news.example.com/subscribe?from=app", false),
+            (
+                "https://news.example.com",
+                "https://news.example.com/subscribe?from=app",
+                true,
+            ),
+            (
+                "https://news.example.com/p/alpha",
+                "https://news.example.com/p/alpha/subscribe?from=app",
+                true,
+            ),
+            (
+                "https://news.example.com",
+                "https://evil.example/phish",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "https://news.example.com:8443/subscribe",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "https://user:pass@news.example.com/subscribe",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "http://127.0.0.1:8787/subscribe?from=app",
+                false,
+            ),
+            (
+                "http://127.0.0.1:8787",
+                "http://127.0.0.1:8787/subscribe?from=app",
+                true,
+            ),
+            (
+                "http://localhost:8787",
+                "http://localhost:8787/subscribe?from=app",
+                true,
+            ),
+            (
+                "http://[::1]:8787",
+                "http://[::1]:8787/subscribe?from=app",
+                true,
+            ),
+            (
+                "http://127.0.0.1:8787",
+                "http://localhost:8787/subscribe?from=app",
+                false,
+            ),
+            (
+                "https://news.example.com",
+                "http://news.example.com/subscribe?from=app",
+                false,
+            ),
             ("https://news.example.com", "javascript:alert(1)", false),
             ("https://news.example.com", "file:///etc/passwd", false),
             ("https://news.example.com", "myapp://evil/deep-link", false),

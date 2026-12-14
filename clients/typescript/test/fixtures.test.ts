@@ -59,6 +59,31 @@ function loadSuites(): FixtureSuite[] {
     .map((f) => JSON.parse(readFileSync(join(FIXTURES_DIR, f), "utf8")) as FixtureSuite);
 }
 
+function rewriteMatchingOrigin<T>(value: T, rawOrigin: string, targetOrigin: string): T {
+  if (typeof value === "string") {
+    if (
+      value === rawOrigin ||
+      value.startsWith(`${rawOrigin}/`) ||
+      value.startsWith(`${rawOrigin}?`) ||
+      value.startsWith(`${rawOrigin}#`)
+    ) {
+      return `${targetOrigin}${value.slice(rawOrigin.length)}` as unknown as T;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => rewriteMatchingOrigin(item, rawOrigin, targetOrigin)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = rewriteMatchingOrigin(v, rawOrigin, targetOrigin);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 function assertSubset(actual: unknown, expected: unknown, label: string): void {
   if (expected === null || typeof expected !== "object") {
     expect(actual, label).toBe(expected);
@@ -164,26 +189,33 @@ afterAll(async () => {
 
 const suites = loadSuites();
 
-describe("Bydel conformance fixtures (52 shared cases)", () => {
-  it("loads all 52 conformance cases across 7 suites", () => {
+describe("Bydel conformance fixtures (53 shared cases)", () => {
+  it("loads all 53 conformance cases across 7 suites", () => {
     const total = suites.reduce((sum, s) => sum + s.cases.length, 0);
     expect(suites.length).toBe(7);
-    expect(total).toBe(52);
+    expect(total).toBe(53);
   });
 
   for (const suite of suites) {
     describe(suite.suite, () => {
       for (const tc of suite.cases) {
         it(tc.id, async () => {
+          const parsedUrl = new URL(tc.client.projectUrl);
+          const rawOrigin = parsedUrl.origin;
+          const rewrittenProjectUrl = `${serverBaseUrl}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
+          const scriptedResponses = rewriteMatchingOrigin(tc.server, rawOrigin, serverBaseUrl);
+          const steps = rewriteMatchingOrigin(tc.steps, rawOrigin, serverBaseUrl);
+          const expectOpenUrls =
+            tc.expectOpenUrls !== undefined
+              ? rewriteMatchingOrigin(tc.expectOpenUrls, rawOrigin, serverBaseUrl)
+              : undefined;
+
           const scriptRes = await fetch(`${serverBaseUrl}/__control/script`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ responses: tc.server }),
+            body: JSON.stringify({ responses: scriptedResponses }),
           });
           expect(scriptRes.status).toBe(200);
-
-          const parsedUrl = new URL(tc.client.projectUrl);
-          const rewrittenProjectUrl = `${serverBaseUrl}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
 
           const initialRaw =
             tc.initialStorage === null
@@ -221,8 +253,8 @@ describe("Bydel conformance fixtures (52 shared cases)", () => {
             },
           });
 
-          for (let i = 0; i < tc.steps.length; i++) {
-            const step = tc.steps[i]!;
+          for (let i = 0; i < steps.length; i++) {
+            const step = steps[i]!;
             let actual: unknown;
             switch (step.call) {
               case "state":
@@ -266,6 +298,15 @@ describe("Bydel conformance fixtures (52 shared cases)", () => {
             }
             if ("expect" in step) {
               assertSubset(actual, step.expect, `${tc.id} step#${i} (${step.call})`);
+              if (
+                step.call === "subscribe" &&
+                step.expect &&
+                typeof step.expect === "object" &&
+                (step.expect as Record<string, unknown>).error === "challenge_required" &&
+                !("challengeUrl" in (step.expect as Record<string, unknown>))
+              ) {
+                expect((actual as Record<string, unknown>).challengeUrl, `${tc.id} step#${i} challengeUrl omitted`).toBeUndefined();
+              }
             }
           }
 
@@ -303,8 +344,8 @@ describe("Bydel conformance fixtures (52 shared cases)", () => {
           }
 
           // Verify openUrl calls
-          if (tc.expectOpenUrls !== undefined) {
-            expect(openedUrls).toEqual(tc.expectOpenUrls);
+          if (expectOpenUrls !== undefined) {
+            expect(openedUrls).toEqual(expectOpenUrls);
           }
 
           // Verify final persisted storage

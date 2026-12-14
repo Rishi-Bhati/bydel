@@ -100,13 +100,13 @@ async function seedFixtureProject(
   });
 }
 
-describe("clients/fixtures server contract conformance (all 52 fixtures)", () => {
+describe("clients/fixtures server contract conformance (all 53 fixtures)", () => {
   beforeEach(async () => {
     await setupTestDb();
   });
 
-  it("accounts for all 52 fixtures across the 7 suites", () => {
-    expect(ALL_CASES).toHaveLength(52);
+  it("accounts for all 53 fixtures across the 7 suites", () => {
+    expect(ALL_CASES).toHaveLength(53);
     const withServer = ALL_CASES.filter((c) => c.server.length > 0);
     expect(withServer.length).toBeGreaterThan(20);
   });

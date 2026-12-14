@@ -304,16 +304,18 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
 }
 
 function safeChallengeUrl(raw: string | null | undefined, projectUrl?: string): string | null {
-  if (!raw) return null;
+  if (!raw || !projectUrl) return null;
   try {
     const u = new URL(raw);
+    const base = new URL(projectUrl);
     if (u.username || u.password) return null;
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    if (projectUrl) {
-      const base = new URL(projectUrl);
-      if (u.origin !== base.origin) return null;
+    if (u.origin !== base.origin) return null;
+    if (u.protocol === "https:") return u.toString();
+    if (u.protocol === "http:") {
+      const h = u.hostname.toLowerCase();
+      return h === "localhost" || h === "127.0.0.1" || h === "[::1]" ? u.toString() : null;
     }
-    return u.toString();
+    return null;
   } catch {
     return null;
   }

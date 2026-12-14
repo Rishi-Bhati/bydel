@@ -179,7 +179,7 @@ Subscribes an email address to the project.
 | `topics` | `string[] \| null` | No | List of `topic` category IDs the subscriber wants. When omitted or `null`, subscriber receives **all** enabled topics. When provided (including `[]`), any enabled `topic` category not in the list is recorded as opted out in `subscriber_topics`. |
 | `install_id` | `string \| null` | No | Random install identifier, matches `^[a-zA-Z0-9-]{8,64}$`. Links install to subscriber and records `subscribed` install event. |
 | `platform` | `string \| null` | No | Platform identifier (e.g. `"linux"`, `"windows"`, `"android"`, `"macos"`, `"ios"`, `"website"`), max 20 chars. |
-| `source` | `string \| null` | No | Signup source: `"app"`, `"website"`, `"hosted_page"`, `"api"`, or a platform id (compatible with legacy v0). Default inferred from `platform` / client. |
+| `source` | `string \| null` | No | Signup source: `"app"`, `"website"`, `"hosted_page"`, `"api"`, or a platform id (compatible with legacy v0). Default inferred from `platform` / client. When effective `website` confirmation is `"on"`, claiming `"app"` or `"api"` requires a valid project API key (`Authorization: Bearer <key>` or `X-Api-Key: <key>`) to obtain single opt-in (`next: "done"`); unauthenticated callers receive `next: "check_email"`. |
 | `version` | `string \| null` | No | App version string, max 60 chars (e.g. `"3.1.0-beta.2"`). |
 | `build_channel` | `string \| null` | No | Observed build channel: `"stable"`, `"beta"`, or `"unknown"`. If omitted, server may derive from `version` (`/-beta[.\-]/i`). |
 | `turnstile_token` | `string \| null` | No | Cloudflare Turnstile token (website / embed / hosted page). |
@@ -214,7 +214,7 @@ Returned when Turnstile verification is required (attack mode, risky request, or
   "challenge_url": "https://news.example.com/subscribe?email=user%40example.com&from=app&install_id=a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 }
 ```
-- `challenge_url` (`string`): Hosted signup page URL pre-filled with the query parameters (`email`, `from=app`, and optional `install_id`, `channel`, `name`) so the user can complete the bot check in their system browser.
+- `challenge_url` (`string`): Hosted signup page URL pre-filled with the query parameters (`email`, `from=app`, and optional `install_id`, `channel`, `name`) so the user can complete the bot check in their system browser. Clients MUST verify before returning or opening `challenge_url` that it has the exact same `origin` as the configured `projectUrl`, contains no userinfo, and uses `https:` (or loopback `http:` only when `projectUrl` itself is loopback HTTP).
 
 #### No-JS HTML Form Submission (§2.2.4)
 When a plain HTML `<form method="post" action="{p}/v1/subscribe">` posts `application/x-www-form-urlencoded` or `multipart/form-data` without `Accept: application/json`:
