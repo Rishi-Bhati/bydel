@@ -5,6 +5,7 @@
  */
 import type { Env } from "./env";
 import { normalizePublicOrigin, now } from "./env";
+import { normalizeBareHostname } from "./http";
 import { getAdapter } from "./adapters/registry";
 import type { ConnectionSettings } from "./adapters/types";
 import {
@@ -501,27 +502,50 @@ export async function importConfig(
 
     const hostsRaw = Array.isArray(pr.hosts) ? pr.hosts : [];
     const hosts: { host: string; isPrimary: boolean }[] = [];
+    const seenProjectHosts = new Set<string>();
     for (const hr of hostsRaw) {
-      const hostStr =
+      const rawHost =
         typeof hr === "string"
-          ? hr.trim().toLowerCase()
-          : hr && typeof hr === "object" && typeof (hr as Record<string, unknown>).host === "string"
-            ? String((hr as Record<string, unknown>).host).trim().toLowerCase()
-            : "";
-      if (!hostStr || hostStr.length > 253 || /\s/.test(hostStr)) {
-        problems.push({ path: `${p}.hosts`, code: "invalid_host", message: `Invalid host '${hostStr}'.` });
+          ? hr
+          : hr && typeof hr === "object"
+            ? (hr as Record<string, unknown>).host
+            : null;
+      const hostStr = normalizeBareHostname(rawHost);
+      if (!hostStr) {
+        problems.push({
+          path: `${p}.hosts`,
+          code: "invalid_host",
+          message: `Invalid host '${String(rawHost ?? "")}'. Must be a bare DNS hostname.`,
+        });
+        continue;
+      }
+      if (seenProjectHosts.has(hostStr)) {
+        problems.push({
+          path: `${p}.hosts`,
+          code: "duplicate_host",
+          message: `Host '${hostStr}' is listed more than once for project '${id}'.`,
+        });
         continue;
       }
       const existingClaim = claimedHosts.get(hostStr);
       if (existingClaim && existingClaim !== id) {
-        problems.push({ path: `${p}.hosts`, code: "duplicate_host", message: `Host '${hostStr}' claimed by multiple projects.` });
+        problems.push({
+          path: `${p}.hosts`,
+          code: "host_taken",
+          message: `Host '${hostStr}' is already claimed by project '${existingClaim}'.`,
+        });
         continue;
       }
       const dbHost = await getProjectHost(env, hostStr);
       if (dbHost && dbHost.project_id !== id && !seenProjectIds.has(dbHost.project_id)) {
-        problems.push({ path: `${p}.hosts`, code: "host_in_use", message: `Host '${hostStr}' is already bound to project '${dbHost.project_id}'.` });
+        problems.push({
+          path: `${p}.hosts`,
+          code: "host_taken",
+          message: `Host '${hostStr}' is already bound to project '${dbHost.project_id}'.`,
+        });
         continue;
       }
+      seenProjectHosts.add(hostStr);
       claimedHosts.set(hostStr, id);
       hosts.push({
         host: hostStr,

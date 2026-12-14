@@ -449,21 +449,28 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
     expect(campaignMail?.subject).toBe("Node Runtime Hello");
   });
 
-  it("Finding 11: normalises //admin redirect path and validates Host header (preferring SITE_ORIGIN)", async () => {
-    // 1. Protocol-relative //admin must redirect to /admin/ (never //admin/)
-    const rawRes = await new Promise<{ status: number; location?: string }>((resolve, reject) => {
+  it("Finding 11: rejects non-canonical //admin path (never protocol-relative redirect) and validates Host header (preferring SITE_ORIGIN)", async () => {
+    // 1. Protocol-relative //admin must be rejected as non-canonical (404 + admin security headers, never redirecting to //admin/)
+    const rawRes = await new Promise<{ status: number; location?: string; csp?: string; xfo?: string }>((resolve, reject) => {
       const req = http.request(
         { host: "127.0.0.1", port: running.port, path: "//admin", method: "GET" },
         (res) => {
           res.resume();
-          resolve({ status: res.statusCode ?? 0, location: res.headers.location });
+          resolve({
+            status: res.statusCode ?? 0,
+            location: res.headers.location,
+            csp: typeof res.headers["content-security-policy"] === "string" ? res.headers["content-security-policy"] : undefined,
+            xfo: typeof res.headers["x-frame-options"] === "string" ? res.headers["x-frame-options"] : undefined,
+          });
         },
       );
       req.on("error", reject);
       req.end();
     });
-    expect(rawRes.status).toBe(307);
-    expect(rawRes.location).toBe("/admin/");
+    expect(rawRes.status).toBe(404);
+    expect(rawRes.location).toBeUndefined();
+    expect(rawRes.csp).toContain("frame-ancestors 'none'");
+    expect(rawRes.xfo).toBe("DENY");
 
     // 2. Malformed Host header -> 400 invalid_host
     const badHostRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
@@ -860,6 +867,129 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
       const body = (await res.json()) as { verification_uri: string };
       expect(body.verification_uri).not.toContain("attacker.example");
       expect(body.verification_uri.startsWith(running.origin)).toBe(true);
+    } finally {
+      await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("N1: rejects non-canonical /admin/*, preview-frame, and /setup/* paths with security headers on Node runtime", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-n1-"));
+    const running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: path.join(tmpDir, "bydel.sqlite"),
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      processEnv: {
+        ENVIRONMENT: "development",
+        SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+        MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+        SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+        MAIL_MODE: "outbox",
+      },
+    });
+    const rawGet = (reqPath: string) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port: running.port, path: reqPath, method: "GET" },
+          (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (c) => (data += c));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: data }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+
+    try {
+      // Canonical admin + preview-frame + setup still work with full headers
+      const adminOk = await rawGet("/admin/");
+      expect(adminOk.status).toBe(200);
+      expect(adminOk.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+      expect(adminOk.headers["x-frame-options"]).toBe("DENY");
+
+      const previewOk = await rawGet("/admin/preview-frame.html");
+      expect(previewOk.status).toBe(200);
+      expect(previewOk.headers["content-security-policy"]).toContain("script-src 'none'");
+      expect(previewOk.headers["x-frame-options"]).toBe("SAMEORIGIN");
+
+      const setupOk = await rawGet("/setup/index.html");
+      expect(setupOk.status).toBe(200);
+      expect(setupOk.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+
+      // Non-canonical admin paths must all be rejected (404) with admin security headers
+      const nonCanonicalAdmin = [
+        "//admin/",
+        "//admin/index.html",
+        "/%61dmin/",
+        "/%61dmin/index.html",
+        "/admin//x",
+        "/./admin/",
+        "/./admin/index.html",
+        "/admin/%2e%2e/",
+        "/admin/%2e%2e/admin/index.html",
+      ];
+      for (const p of nonCanonicalAdmin) {
+        const res = await rawGet(p);
+        expect(res.status, `path=${p}`).toBe(404);
+        expect(res.headers["content-security-policy"], `csp for ${p}`).toContain("frame-ancestors 'none'");
+        expect(res.headers["x-frame-options"], `xfo for ${p}`).toBe("DENY");
+        expect(res.headers["x-content-type-options"], `nosniff for ${p}`).toBe("nosniff");
+        expect(res.headers["cache-control"], `cache-control for ${p}`).toBe("no-store");
+      }
+
+      // Non-canonical preview-frame variants must be rejected (404) with EMAIL_PREVIEW_CSP
+      for (const p of [
+        "/%61dmin/preview-frame.html",
+        "//admin/preview-frame.html",
+        "/./admin/preview-frame.html",
+        "/admin//preview-frame.html",
+      ]) {
+        const res = await rawGet(p);
+        expect(res.status, `path=${p}`).toBe(404);
+        expect(res.headers["content-security-policy"], `csp for ${p}`).toContain("script-src 'none'");
+      }
+
+      // Non-canonical /setup variants before AND after setup_done_at
+      const nonCanonicalSetup = [
+        "//setup/",
+        "//setup/index.html",
+        "/%73etup/index.html",
+        "/setup//setup.js",
+        "/./setup/index.html",
+        "/setup/%2e%2e/setup/setup.js",
+      ];
+      for (const p of nonCanonicalSetup) {
+        const res = await rawGet(p);
+        expect(res.status, `pre-setup path=${p}`).toBe(404);
+        expect(res.headers["content-security-policy"], `pre-setup csp for ${p}`).toContain("frame-ancestors 'none'");
+      }
+
+      await running.db
+        .prepare("UPDATE instance SET setup_done_at = ? WHERE id = (SELECT id FROM instance LIMIT 1)")
+        .bind("2026-12-15T00:00:00.000Z")
+        .run();
+
+      const setupLocked = await rawGet("/setup/index.html");
+      expect(setupLocked.status).toBe(410);
+      expect(setupLocked.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+
+      for (const p of nonCanonicalSetup) {
+        const res = await rawGet(p);
+        expect(res.status, `post-setup path=${p}`).toBe(404);
+        expect(res.headers["content-security-policy"], `post-setup csp for ${p}`).toContain("frame-ancestors 'none'");
+      }
+
+      // Direct createAssetsFetcher defense in depth: rejects non-canonical paths
+      const assets = createAssetsFetcher(PUBLIC_DIR);
+      for (const p of ["//admin/index.html", "/%61dmin/index.html", "/admin//index.html"]) {
+        const assetRes = await assets.fetch(`http://127.0.0.1${p}`);
+        expect(assetRes.status, `assets path=${p}`).toBe(404);
+      }
     } finally {
       await running.close();
       rmSync(tmpDir, { recursive: true, force: true });

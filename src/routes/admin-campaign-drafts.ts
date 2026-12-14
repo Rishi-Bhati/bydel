@@ -8,20 +8,11 @@ import type { Env } from "../env";
 import { now, uuid } from "../env";
 import { LIMITS, getProject, scope, type CampaignRow, type CategoryType } from "../data";
 import { IMPORTANT_WARNING_TEXT, checkCampaignCategoryAllowed } from "../email-config";
-import { fail, json, readJson, str } from "../http";
+import { fail, isHttpUrl, json, readJson, str } from "../http";
 import type { AdminPrincipal } from "../admin-scopes";
 import { htmlToMarkdown } from "../campaign-drafts";
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname.length > 0;
-  } catch {
-    return false;
-  }
-}
 
 function draftResponse(campaign: CampaignRow, created: boolean, categoryType: CategoryType): Response {
   return json(

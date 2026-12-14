@@ -3,6 +3,7 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { canonicalizePathname } from "../../src/http";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -40,9 +41,11 @@ function cacheControlFor(urlPath: string): string {
 }
 
 function safeResolve(rootDir: string, urlPath: string): string | null {
+  const canon = canonicalizePathname(urlPath);
+  if (!canon.ok || !canon.isCanonical) return null;
   let decoded: string;
   try {
-    decoded = decodeURIComponent(urlPath);
+    decoded = decodeURIComponent(canon.canonical);
   } catch {
     return null;
   }
