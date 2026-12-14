@@ -18,6 +18,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- Scheduled campaigns (up to a year ahead; reschedule or cancel before sending starts) and per-project send windows (days, hours and an IANA time zone, DST-safe). Campaign and sequence sends outside the window wait for the next opening; confirmation, welcome and transactional sends never wait.
+- Release posts to draft campaigns: `POST /api/admin/campaign-drafts` lets a `draft`-scoped admin token turn a Markdown or HTML post into a draft campaign, idempotently and without ever sending; `bydel campaigns draft --from-file post.md` uses it.
 - `bydel` command-line tool with `bydel login` (browser or device code), scoped admin API tokens (read, draft, admin, optionally limited to one project) and an Admin API OpenAPI spec.
 - Export everything stored about one email address across all projects, or erase it everywhere while keeping a keyed hash so it is never mailed again.
 - Daily security summary email to an operator address when something unusual happens.
