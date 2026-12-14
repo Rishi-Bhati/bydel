@@ -44,7 +44,7 @@ import {
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
 import { csvCell, fail, int, json, ok, readJson, str } from "../http";
-import { enforceQueuedCampaignScope, type AdminPrincipal } from "../admin-scopes";
+import { enforceQueuedCampaignScope, scopeSatisfies, type AdminPrincipal } from "../admin-scopes";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
@@ -151,7 +151,7 @@ export async function handleProjectAdmin(
   // --- project detail / update / archive ---------------------------------
   if (subPath === "" || subPath === "/") {
     if (method === "GET") return getProjectDetail(env, project, db);
-    if (method === "PATCH") return patchProjectRoute(request, env, project);
+    if (method === "PATCH") return patchProjectRoute(request, env, project, principal);
     if (method === "DELETE") return archiveProjectRoute(env, project);
     return fail("method_not_allowed", 405);
   }
@@ -474,7 +474,12 @@ async function getProjectDetail(env: Env, project: ProjectRow, db: ProjectScope)
   });
 }
 
-async function patchProjectRoute(request: Request, env: Env, project: ProjectRow): Promise<Response> {
+async function patchProjectRoute(
+  request: Request,
+  env: Env,
+  project: ProjectRow,
+  principal: AdminPrincipal,
+): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const nonConf = checkNonConfigurableOverrides(body);
@@ -518,6 +523,17 @@ async function patchProjectRoute(request: Request, env: Env, project: ProjectRow
       currentCfg.confirmation.attack_fallback,
       validated.value.confirmation.attack_fallback,
     );
+
+    if (
+      (transitions.anyTurnedOff || transitions.attackFallbackTurnedOff) &&
+      !scopeSatisfies(principal.scope, "admin")
+    ) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "changing confirmation or attack fallback requires admin scope",
+      });
+    }
 
     const explicitTurnstileMode =
       body.config &&

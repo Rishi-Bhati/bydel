@@ -235,7 +235,7 @@ describe("22.1 Scoped Admin API tokens", () => {
       { name: "PATCH /instance", method: "PATCH", path: "/api/admin/instance", body: { name: "Bydel" }, minScope: "admin", allowProjA: false },
       { name: "GET /adapters", method: "GET", path: "/api/admin/adapters", minScope: "read", allowProjA: true },
       { name: "GET /projects", method: "GET", path: "/api/admin/projects", minScope: "read", allowProjA: true },
-      { name: "POST /projects", method: "POST", path: "/api/admin/projects", body: { id: "temp-p", name: "Temp" }, minScope: "draft", allowProjA: false },
+      { name: "POST /projects", method: "POST", path: "/api/admin/projects", body: { id: "temp-p", name: "Temp" }, minScope: "admin", allowProjA: false },
       { name: "GET /projects/overview", method: "GET", path: "/api/admin/projects/overview", minScope: "read", allowProjA: false },
       { name: "GET /connections", method: "GET", path: "/api/admin/connections", minScope: "read", allowProjA: false },
       { name: "POST /connections", method: "POST", path: "/api/admin/connections", body: { id: "c1", adapter: "outbox", label: "O" }, minScope: "admin", allowProjA: false },
@@ -668,5 +668,58 @@ describe("22.1 Scoped Admin API tokens", () => {
       { method: "PATCH", body: { name: "Admin Updated" } },
     );
     expect(patchByAdmin.status).toBe(200);
+  });
+
+  it("blocks draft tokens from creating projects or modifying project security, confirmation, or turnstile settings", async () => {
+    const draftTok = (await createToken(cookie, { label: "Draft Proj", scope: "draft" })).token;
+    const adminTok = (await createToken(cookie, { label: "Admin Proj", scope: "admin" })).token;
+
+    // Draft token cannot create a project
+    const createByDraft = await bearerFetch(draftTok, "/api/admin/projects", {
+      method: "POST",
+      body: {
+        id: "draft-created",
+        name: "Should Fail",
+        config: { confirmation: { default: "off" }, turnstile: { mode: "off" } },
+      },
+    });
+    expect(createByDraft.status).toBe(403);
+    expect(((await createByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Draft token cannot modify turnstile, confirmation (including inherit), security, or rate_limits
+    for (const patchBody of [
+      { config: { turnstile: { mode: "off" } } },
+      { config: { confirmation: { default: "inherit" } } },
+      { config: { confirmation: { default: "off", attack_fallback: false } } },
+      { config: { security: { block_disposable_domains: false } } },
+      { config: { rate_limits: { subscribe_per_ip_10m: 999 } } },
+    ]) {
+      const res = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}`, {
+        method: "PATCH",
+        body: patchBody,
+      });
+      expect(res.status, JSON.stringify(patchBody)).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe("insufficient_scope");
+    }
+
+    // Draft token can still edit non-security project fields (e.g. name)
+    const renameByDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}`, {
+      method: "PATCH",
+      body: { name: "Alpha Safe Edit" },
+    });
+    expect(renameByDraft.status).toBe(200);
+
+    // Admin token can create a project and update turnstile/confirmation settings
+    const createByAdmin = await bearerFetch(adminTok, "/api/admin/projects", {
+      method: "POST",
+      body: { id: "admin-created", name: "Admin Project" },
+    });
+    expect(createByAdmin.status).toBe(201);
+
+    const turnstileByAdmin = await bearerFetch(adminTok, `/api/admin/projects/${fx.projectA}`, {
+      method: "PATCH",
+      body: { config: { turnstile: { mode: "suspicious" } } },
+    });
+    expect(turnstileByAdmin.status).toBe(200);
   });
 });

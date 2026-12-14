@@ -14,6 +14,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- `draft`-scoped admin tokens can no longer create projects or modify project security, confirmation, Turnstile, or rate-limit settings.
 - `/admin/cli-auth` now validates `redirect_uri` (loopback HTTP only: `127.0.0.1`, `[::1]`, or `localhost`) both on the server and in `cli-auth.js` before approving or denying, preventing open redirects.
 - Node/SQLite runtime now uses the real socket remote address by default (`TRUST_PROXY=false`), trusts only the right-most `X-Forwarded-For` hop (or `CF-Connecting-IP` when `X-Forwarded-For` is absent) when `TRUST_PROXY=true`, and uses a per-request fallback instead of collapsing unknown IPs into a shared rate-limit or lockout bucket.
 - `draft`-scoped admin tokens can no longer edit active or paused sequences; only `admin` tokens can change live sequences.
