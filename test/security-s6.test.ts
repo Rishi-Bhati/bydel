@@ -778,7 +778,8 @@ describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-se
 
     // Subscriber 1 opens GET /subscribe/reconfirm?t=... then submits POST
     const reconfirmUrl = extractLink(keepMail!.text, /(https?:\/\/[^\s]+\/subscribe\/reconfirm\?t=[^\s]+)/);
-    const reconfirmPath = new URL(reconfirmUrl).pathname + new URL(reconfirmUrl).search;
+    // Follow the link as emailed: alpha has its own host, so the link carries that host, not the default one.
+    const reconfirmPath = reconfirmUrl;
     const getPage = await workerFetch(reconfirmPath);
     expect(getPage.status).toBe(200);
     expect(await getPage.text()).toContain("Yes, keep me subscribed");

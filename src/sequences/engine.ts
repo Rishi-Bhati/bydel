@@ -4,7 +4,7 @@
  * per-person daily pacing, pause/resume/delete, outbox test runs, and bounded cron delivery.
  */
 import type { Env } from "../env";
-import { now, siteOrigin, uuid } from "../env";
+import { now, uuid } from "../env";
 import { parseProjectConfig, type ProjectConfig } from "../config";
 import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
 import {
@@ -31,7 +31,7 @@ import {
   summarizeResolvedConfig,
   validateLayoutForCategoryType,
 } from "../email-config";
-import { linkToken } from "../tokens";
+import { buildSubscriberEmailLinks } from "../email-links";
 import {
   resolveDeliveryTarget,
   sendImmediateMessage,
@@ -678,9 +678,11 @@ async function renderSequenceStepEmail(
   step: Pick<SequenceStepRow, "category_id" | "subject" | "preheader" | "body_md">,
   target: Awaited<ReturnType<typeof resolveDeliveryTarget>>,
 ): Promise<{ subject: string; html: string; text: string; headers: Record<string, string> }> {
-  const origin = siteOrigin(env);
-  const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, subscriber.id, "manage", projectId)}`;
-  const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, subscriber.id, "unsubscribe", projectId)}`;
+  const { manageUrl, unsubscribeUrl: unsubUrl, topicUnsubscribeUrl } = await buildSubscriberEmailLinks(
+    env,
+    projectId,
+    subscriber.id,
+  );
 
   const subjectLine = oneLine(step.subject, 200);
   const preheaderLine = oneLine(step.preheader, 250);
@@ -703,7 +705,7 @@ async function renderSequenceStepEmail(
     preheader: preheaderLine,
     manageUrl,
     unsubscribeUrl: unsubUrl,
-    topicUnsubscribeUrl: manageUrl,
+    topicUnsubscribeUrl,
     footerAddress: target.footerAddress,
     brand: target.projectConfig.brand,
     subscriber: { email: subscriber.email, name: subscriber.name },

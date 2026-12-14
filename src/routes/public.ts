@@ -25,6 +25,7 @@ import {
   type SubscriberRow,
 } from "../data";
 import type { ResolvedProject } from "../resolve";
+import { buildConfirmEmailUrl, buildSubscriberEmailLinks } from "../email-links";
 import { fail, html, json, methodNotAllowed, ok, redirect, str, type Json } from "../http";
 import { sendImmediateMessage } from "../delivery";
 import {
@@ -620,25 +621,6 @@ async function issueConfirmation(env: Env, projectId: string, subscriberId: stri
   };
 }
 
-async function trustedEmailOrigin(env: Env, url: URL, resolved: ResolvedProject): Promise<string> {
-  if (resolved.via === "host") return url.origin || siteOrigin(env);
-  if (env.SITE_ORIGIN?.trim()) return siteOrigin(env);
-  const inst = await getInstance(env);
-  const pub = inst?.public_url?.trim().replace(/\/+$/, "");
-  if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
-    return pub;
-  }
-  const hosts = await scope(env, resolved.project.id).listHosts();
-  const primary = hosts[0];
-  if (primary) {
-    return `https://${primary}`;
-  }
-  if (env.ENVIRONMENT === "production") {
-    return siteOrigin(env);
-  }
-  return url.origin || siteOrigin(env);
-}
-
 async function deliverConfirmation(
   env: Env,
   url: URL,
@@ -647,10 +629,9 @@ async function deliverConfirmation(
   token: string,
   subscriberId?: string,
 ): Promise<boolean> {
-  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const confirmUrl = `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`;
+  const confirmUrl = await buildConfirmEmailUrl(env, resolved.project.id, token, { url, resolved });
   const db = scope(env, resolved.project.id);
   const customTemplate = await db.getTemplate("confirm");
 
@@ -731,21 +712,14 @@ async function deliverWelcomeIfEnabled(
   const welcomeCat = await db.getCategory("welcome");
   if (!welcomeCat || welcomeCat.enabled !== 1) return;
 
-  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const unsubUrl = `${origin}${resolved.basePath}/subscribe/unsubscribe?t=${await linkToken(
+  const { unsubscribeUrl: unsubUrl, manageUrl } = await buildSubscriberEmailLinks(
     env,
-    subscriberId,
-    "unsubscribe",
     resolved.project.id,
-  )}`;
-  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
-    env,
     subscriberId,
-    "manage",
-    resolved.project.id,
-  )}`;
+    { url, resolved },
+  );
 
   const customTemplate = await db.getTemplate("welcome");
   let subject = `Welcome to ${wordmark}`;
@@ -812,15 +786,12 @@ async function deliverAlreadySubscribed(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
 ): Promise<void> {
-  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
-  const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
-    env,
-    subscriber.id,
-    "manage",
-    resolved.project.id,
-  )}`;
+  const { manageUrl } = await buildSubscriberEmailLinks(env, resolved.project.id, subscriber.id, {
+    url,
+    resolved,
+  });
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
     body: `This address is already on the ${wordmark} list. You can change what you get at any time.`,
@@ -986,55 +957,8 @@ async function subscribeV1(
     return json({ ok: false, error: code, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
-  const turnstileToken =
-    str(parsed?.body?.turnstile_token, 2048) || str(parsed?.body?.["cf-turnstile-response"], 2048);
-  let turnstileVerified = false;
-  if (turnstileToken) {
-    // Cap outbound Turnstile siteverify calls per IP before hitting Cloudflare's API.
-    const rlCfg = resolved.config.rate_limits;
-    const verifyLimit =
-      rlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject;
-    const verifyWindow = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
-    const verifyRl = await checkRateLimit(
-      env,
-      request,
-      `${db.projectId}:turnstile_verify`,
-      verifyLimit,
-      verifyWindow,
-    );
-    if (!verifyRl.allowed) {
-      return failSubscribe(
-        rateLimitErrorCode,
-        429,
-        { retry_after: verifyRl.retryAfter },
-        { "retry-after": String(verifyRl.retryAfter) },
-      );
-    }
-    const projectHosts = await db.listHosts();
-    const allowedHostnames = resolveAllowedTurnstileHostnames(resolved, url, projectHosts);
-    const verification = await verifyTurnstileToken(
-      env,
-      db.projectId,
-      turnstileToken,
-      allowedHostnames,
-      clientIp(request, env),
-    );
-    turnstileVerified = verification.ok;
-  }
-
-  const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
-    hasTurnstileToken: turnstileVerified,
-    config: resolved.config,
-  });
-  if (!rl.allowed) {
-    return failSubscribe(
-      rateLimitErrorCode,
-      429,
-      { retry_after: rl.retryAfter },
-      { "retry-after": String(rl.retryAfter) },
-    );
-  }
-
+  // Cheap checks run BEFORE any outbound Turnstile verification so invalid, closed,
+  // honeypot, too-fast, or rate-limited requests never call siteverify or consume tokens.
   if (!(await isSignupOpen(env, resolved))) {
     return failSubscribe("signup_closed", 403);
   }
@@ -1125,7 +1049,7 @@ async function subscribeV1(
     consentSource,
   );
 
-  // Honeypot: fake success without DB write or mail (17.3, S2)
+  // Honeypot: fake success without DB write, Turnstile verify, or mail (17.3, S2)
   if (typeof body.hp === "string" && body.hp.trim().length > 0) {
     const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "honeypot" });
@@ -1140,6 +1064,59 @@ async function subscribeV1(
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "timing_rejected" });
     if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
     return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+  }
+
+  const turnstileToken =
+    str(body.turnstile_token, 2048) || str(body["cf-turnstile-response"], 2048);
+  let turnstileVerified = false;
+  if (turnstileToken) {
+    // Cap outbound Turnstile siteverify calls per IP before hitting Cloudflare's API.
+    const rlCfg = resolved.config.rate_limits;
+    const verifyLimit =
+      rlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject;
+    const verifyWindow = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
+    const verifyRl = await checkRateLimit(
+      env,
+      request,
+      `${db.projectId}:turnstile_verify`,
+      verifyLimit,
+      verifyWindow,
+    );
+    if (!verifyRl.allowed) {
+      return failSubscribe(
+        rateLimitErrorCode,
+        429,
+        { retry_after: verifyRl.retryAfter },
+        { "retry-after": String(verifyRl.retryAfter) },
+        platform,
+        version,
+      );
+    }
+    const projectHosts = await db.listHosts();
+    const allowedHostnames = resolveAllowedTurnstileHostnames(resolved, url, projectHosts);
+    const verification = await verifyTurnstileToken(
+      env,
+      db.projectId,
+      turnstileToken,
+      allowedHostnames,
+      clientIp(request, env),
+    );
+    turnstileVerified = verification.ok;
+  }
+
+  const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
+    hasTurnstileToken: turnstileVerified,
+    config: resolved.config,
+  });
+  if (!rl.allowed) {
+    return failSubscribe(
+      rateLimitErrorCode,
+      429,
+      { retry_after: rl.retryAfter },
+      { "retry-after": String(rl.retryAfter) },
+      platform,
+      version,
+    );
   }
 
   // Automatic & manual attack mode (17.3, 17.4, S3)

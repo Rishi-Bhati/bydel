@@ -141,7 +141,17 @@ async function call(conn: Connection, method: "GET" | "POST", path: string, body
     credentials: { accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey },
   });
   try {
-    const res = await fetchFor(conn)(url, { method, headers: signed.headers, body });
+    const res = await fetchFor(conn)(url, { method, headers: signed.headers, body, redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        fail: {
+          ok: false,
+          code: "redirect_refused",
+          message: `Amazon SES returned an unexpected redirect (HTTP ${res.status}).`,
+          retryable: false,
+        },
+      };
+    }
     return { reply: { status: res.status, headers: res.headers, text: await res.text() } };
   } catch {
     return { fail: { ok: false, code: "unreachable", message: "Could not reach Amazon SES.", retryable: true } };

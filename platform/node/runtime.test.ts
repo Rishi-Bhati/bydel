@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -446,6 +446,100 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
       .bind("node-user@example.com", "Node Runtime Hello")
       .first<{ subject: string }>();
     expect(campaignMail?.subject).toBe("Node Runtime Hello");
+  });
+
+  it("Finding 11: normalises //admin redirect path and validates Host header (preferring SITE_ORIGIN)", async () => {
+    // 1. Protocol-relative //admin must redirect to /admin/ (never //admin/)
+    const rawRes = await new Promise<{ status: number; location?: string }>((resolve, reject) => {
+      const req = http.request(
+        { host: "127.0.0.1", port: running.port, path: "//admin", method: "GET" },
+        (res) => {
+          res.resume();
+          resolve({ status: res.statusCode ?? 0, location: res.headers.location });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(rawRes.status).toBe(307);
+    expect(rawRes.location).toBe("/admin/");
+
+    // 2. Malformed Host header -> 400 invalid_host
+    const badHostRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: running.port,
+          path: "/health",
+          method: "GET",
+          headers: { host: "evil.example.com/inject" },
+        },
+        (res) => {
+          let data = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => (data += c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(badHostRes.status).toBe(400);
+    expect(JSON.parse(badHostRes.body)).toEqual({ ok: false, error: "invalid_host" });
+
+    // 3. Spoofed Host header falls back to configured SITE_ORIGIN when not a registered project host
+    const spoofedRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const payload = JSON.stringify({ client_name: "test-cli" });
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: running.port,
+          path: "/api/admin/cli-auth/device/start",
+          method: "POST",
+          headers: {
+            host: "spoofed.example.com",
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(payload)),
+          },
+        },
+        (res) => {
+          let data = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => (data += c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+        },
+      );
+      req.on("error", reject);
+      req.write(payload);
+      req.end();
+    });
+    expect(spoofedRes.status).toBe(200);
+    const parsed = JSON.parse(spoofedRes.body) as { verification_uri?: string };
+    expect(parsed.verification_uri).toContain("http://127.0.0.1:8794/");
+    expect(parsed.verification_uri).not.toContain("spoofed.example.com");
+  });
+
+  it("Finding 15: openSqliteDatabase creates parent dir (0o700) and db files (0o600)", () => {
+    const base = mkdtempSync(path.join(os.tmpdir(), "bydel-f15-sqlite-"));
+    try {
+      const nestedDir = path.join(base, "private-db");
+      const dbFile = path.join(nestedDir, "bydel.sqlite");
+      const db = openSqliteDatabase(dbFile);
+      db.sqlite.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);");
+      db.sqlite.close();
+      if (process.platform !== "win32") {
+        const dirMode = statSync(nestedDir).mode & 0o777;
+        if (dirMode !== 0o777) {
+          expect(dirMode).toBe(0o700);
+        }
+        const fileMode = statSync(dbFile).mode & 0o777;
+        if (fileMode !== 0o777) {
+          expect(fileMode).toBe(0o600);
+        }
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

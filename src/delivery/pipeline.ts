@@ -3,7 +3,7 @@
  * Handles immediate mail (confirmations, system, test) and high-throughput batched campaign sends.
  */
 import type { Env } from "../env";
-import { now, siteOrigin, uuid } from "../env";
+import { now, uuid } from "../env";
 import type { Adapter, OutgoingMessage, SendResult as AdapterSendResult } from "../adapters/types";
 import {
   applyBounceOrComplaintForProject,
@@ -35,7 +35,7 @@ import {
   renderLayout,
   validateLayoutForCategoryType,
 } from "../email-config";
-import { linkToken } from "../tokens";
+import { buildSubscriberEmailLinks, resolveProjectEmailBase } from "../email-links";
 import { loadRuntimeConnection } from "./connections";
 import { computeSendQuota } from "./limits";
 import { resolveDeliveryTarget, type ResolvedDeliveryTarget } from "./resolve";
@@ -190,18 +190,16 @@ export async function sendImmediateMessage(
     };
   }
 
-  // 0b. Rule 11.4.9: transactional mail must target a single recipient per call.
-  if (target.categoryType === "transactional") {
-    const singleErr = checkTransactionalSingleRecipient(input.to);
-    if (singleErr) {
-      return {
-        ok: false,
-        code: singleErr.code,
-        error: singleErr.message,
-        connectionId: target.connectionRow.id,
-        adapterKind: target.adapter.kind,
-      };
-    }
+  // 0b. Rule 11.4.9: every immediate send (including test and system sends) must target a single recipient.
+  const singleErr = checkTransactionalSingleRecipient(input.to);
+  if (singleErr) {
+    return {
+      ok: false,
+      code: singleErr.code,
+      error: singleErr.message,
+      connectionId: target.connectionRow.id,
+      adapterKind: target.adapter.kind,
+    };
   }
 
   // 0c. Rule 11.4.4: system and transactional mail carry only their own message, never promotion or list headers.
@@ -363,9 +361,8 @@ export async function sendImmediateMessage(
     const hasPost = Object.keys(merged).some((k) => k.toLowerCase() === "list-unsubscribe-post");
     if (!hasUnsub) {
       if (input.subscriberId) {
-        const origin = siteOrigin(env);
-        const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, input.subscriberId, "unsubscribe", input.projectId)}`;
-        merged["List-Unsubscribe"] = `<${unsubUrl}>, <mailto:${target.unsubscribeMailto}>`;
+        const { unsubscribeUrl } = await buildSubscriberEmailLinks(env, input.projectId, input.subscriberId);
+        merged["List-Unsubscribe"] = `<${unsubscribeUrl}>, <mailto:${target.unsubscribeMailto}>`;
       } else {
         merged["List-Unsubscribe"] = `<mailto:${target.unsubscribeMailto}>`;
       }
@@ -707,7 +704,7 @@ export async function sendCampaignBatch(
 
   const instance = await getInstance(env);
   const instanceId = instance?.id ?? "local";
-  const origin = siteOrigin(env);
+  const emailBase = await resolveProjectEmailBase(env, projectId);
   const batchCreatedAt = now();
   const startedMs = Date.now();
 
@@ -728,8 +725,12 @@ export async function sendCampaignBatch(
       continue;
     }
 
-    const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, row.subscriber_id, "manage", projectId)}`;
-    const unsubUrl = `${origin}/subscribe/unsubscribe?t=${await linkToken(env, row.subscriber_id, "unsubscribe", projectId)}`;
+    const { manageUrl, unsubscribeUrl: unsubUrl, topicUnsubscribeUrl } = await buildSubscriberEmailLinks(
+      env,
+      projectId,
+      row.subscriber_id,
+      { base: emailBase },
+    );
     const subjectLine = oneLine(campaign.subject, 200);
     const previewLine = oneLine(campaign.preview, 250);
     const escName = row.name && row.name.trim()
@@ -744,7 +745,7 @@ export async function sendCampaignBatch(
       preheader: previewLine,
       manageUrl,
       unsubscribeUrl: unsubUrl,
-      topicUnsubscribeUrl: manageUrl,
+      topicUnsubscribeUrl,
       footerAddress: target.footerAddress,
       brand: target.projectConfig.brand,
       subscriber: { email, name: row.name },

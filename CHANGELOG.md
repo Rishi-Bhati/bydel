@@ -7,6 +7,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Unsubscribe, manage, confirmation, and reconfirmation links now preserve each project's custom host or `/p/<project>` base path instead of falling back to the default project path.
+- Campaign batch delivery now excludes addresses recorded in `suppression_hashes` (previously erased addresses) so suppressed recipients never receive campaign mail.
 - The Docker image build failed on a missing embed bundle; `docker build` and Compose work again (image about 63 MB compressed).
 - The admin pages now carry the full security headers, and email previews render in a sandboxed frame.
 - The default layout's plain-text version had a literal `\n` instead of line breaks.
@@ -25,6 +27,14 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Node/SQLite runtime now uses the real socket remote address by default (`TRUST_PROXY=false`), trusts only the right-most `X-Forwarded-For` hop (or `CF-Connecting-IP` when `X-Forwarded-For` is absent) when `TRUST_PROXY=true`, and uses a per-request fallback instead of collapsing unknown IPs into a shared rate-limit or lockout bucket.
 - `draft`-scoped admin tokens can no longer edit active or paused sequences; only `admin` tokens can change live sequences.
 - Project-restricted admin tokens can no longer target another project by sending a different `project_id` in the request body on API key, Turnstile, or attack-mode endpoints.
+- Cloudflare Worker configs (`wrangler.example.jsonc` and `install.sh`) now set `assets.run_worker_first` for `/admin`, `/admin/*`, `/setup`, and `/setup/*` so admin and setup routes always pass through Worker security headers and authentication checks.
+- Mailgun webhook verification now requires integer timestamps, rejects future timestamps beyond 60 seconds of clock skew, and keys replay protection on the verified HMAC signature with a TTL of at least 2× the timestamp tolerance.
+- Legacy `POST /api/admin/campaigns/:id/test` now normalizes recipient email addresses and `sendImmediateMessage` enforces the single-recipient check on every call.
+- The Node.js runtime now normalizes directory redirect paths to prevent protocol-relative `//...` redirects and validates the `Host` header syntax, preferring `SITE_ORIGIN` / `public_url` unless the host matches a registered project host.
+- SendGrid and Postmark webhook events without a provider event ID now receive a deterministic SHA-256 fallback ID for deduplication, and SendGrid webhooks reject timestamps more than 60 seconds in the future.
+- Config import now strips secret-schema keys from connection settings and validates `instance_defaults`; config history revert now runs the same validators as normal edits; public subscribe runs cheap validation, honeypot, and timing checks before Turnstile verification; and outbound SES, Resend, Postmark, SendGrid, and Mailgun fetches disable automatic redirects (`redirect: "manual"`) and treat 3xx responses as errors.
+- The admin email message preview drawer now uses the sandboxed `emailPreviewFrame()` helper instead of a raw `srcdoc` iframe; CLI browser login now ignores stray `/callback` requests with mismatched `state` instead of aborting an in-flight login; and CLI credentials are now written atomically via a `0600` temp file and rename.
+- Self-hosted SQLite database directories are now created with mode `0700` and database files with mode `0600`; `EMAIL_PREVIEW_CSP` now includes `base-uri 'none'` and `form-action 'none'`; and the CLI `--token` flag is marked as discouraged in help text and documentation.
 - Fixes for all 18 findings of the first security audit, among them: double opt-in could be bypassed by a two-step re-subscribe or a spoofed source; SES/SNS and Mailgun webhooks could be spoofed or replayed; SSRF gaps in outgoing URL checks and config import; link injection from subscriber names into emails; cross-project leaks in email dashboard figures and suppressions; CSV formula injection in exports; spoofable `X-Forwarded-For`; short or empty secrets are now refused.
 
 ### Added

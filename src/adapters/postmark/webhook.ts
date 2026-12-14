@@ -92,20 +92,29 @@ function classifyBounceKind(bounceType: string | undefined, inactive: boolean | 
   return inactive === true ? "hard" : "soft";
 }
 
+async function fallbackEventId(raw: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(raw)));
+  let hex = "";
+  for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
+  return `pm-sha256:${hex}`;
+}
+
 /** Verify HTTP Basic Auth in constant time and parse a Postmark webhook into DeliveryEvents. */
 export async function parsePostmarkWebhook(conn: Connection, request: Request): Promise<DeliveryEvent[]> {
   verifyBasicAuth(conn, request);
 
+  const rawBody = await request.text();
   let body: PostmarkWebhookPayload;
   try {
-    body = (await request.json()) as PostmarkWebhookPayload;
+    body = JSON.parse(rawBody) as PostmarkWebhookPayload;
   } catch {
     return [];
   }
 
   const recordType = body.RecordType;
   const nowIso = new Date().toISOString();
-  const eventId = body.ID !== undefined ? String(body.ID) : undefined;
+  const explicitId = body.ID !== undefined && body.ID !== null && String(body.ID).trim() ? String(body.ID).trim() : undefined;
+  const eventId = explicitId ?? (await fallbackEventId(rawBody));
 
   switch (recordType) {
     case "Delivery":
@@ -116,6 +125,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
           ...(body.MessageID ? { remote_id: body.MessageID } : {}),
           ...(body.Recipient ? { email: body.Recipient } : {}),
           ...(body.Details ? { detail: body.Details } : {}),
+          event_id: eventId,
         },
       ];
 
@@ -128,7 +138,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
             ...(body.MessageID ? { remote_id: body.MessageID } : {}),
             ...(body.Email ? { email: body.Email } : {}),
             ...(body.Description || body.Details ? { detail: body.Description || body.Details } : {}),
-            ...(eventId ? { event_id: eventId } : {}),
+            event_id: eventId,
           },
         ];
       }
@@ -141,7 +151,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
           ...(body.MessageID ? { remote_id: body.MessageID } : {}),
           ...(body.Email ? { email: body.Email } : {}),
           ...(detail ? { detail } : {}),
-          ...(eventId ? { event_id: eventId } : {}),
+          event_id: eventId,
         },
       ];
     }
@@ -154,7 +164,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
           ...(body.MessageID ? { remote_id: body.MessageID } : {}),
           ...(body.Email ? { email: body.Email } : {}),
           ...(body.Description || body.Details ? { detail: body.Description || body.Details } : {}),
-          ...(eventId ? { event_id: eventId } : {}),
+          event_id: eventId,
         },
       ];
 
@@ -173,6 +183,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
             ...(body.MessageID ? { remote_id: body.MessageID } : {}),
             ...(body.Recipient ? { email: body.Recipient } : {}),
             ...(detail ? { detail } : {}),
+            event_id: eventId,
           },
         ];
       }
@@ -183,6 +194,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
           ...(body.MessageID ? { remote_id: body.MessageID } : {}),
           ...(body.Recipient ? { email: body.Recipient } : {}),
           ...(detail ? { detail } : {}),
+          event_id: eventId,
         },
       ];
     }
@@ -194,6 +206,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
           at: body.ReceivedAt || nowIso,
           ...(body.MessageID ? { remote_id: body.MessageID } : {}),
           ...(body.Recipient ? { email: body.Recipient } : {}),
+          event_id: eventId,
         },
       ];
 
@@ -204,6 +217,7 @@ export async function parsePostmarkWebhook(conn: Connection, request: Request): 
           at: body.ReceivedAt || nowIso,
           ...(body.MessageID ? { remote_id: body.MessageID } : {}),
           ...(body.Recipient ? { email: body.Recipient } : {}),
+          event_id: eventId,
         },
       ];
 

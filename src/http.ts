@@ -6,7 +6,7 @@ export const ADMIN_CSP =
 
 /** Sandboxed CSP for /admin/preview-frame.html: scripts blocked, inline email styles allowed, same-origin framing only. */
 export const EMAIL_PREVIEW_CSP =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; frame-ancestors 'self'";
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /** Strict CSP for hosted public pages (/subscribe, /manage, /unsubscribe); allows Turnstile widget. */
 export const PUBLIC_PAGE_CSP =

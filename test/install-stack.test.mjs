@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -131,4 +131,36 @@ test("--unsent-url must be https", () => {
   ]);
   assert.equal(result.status, 1, output(result));
   assert.match(output(result), /Invalid Unsent URL/);
+});
+
+test("wrangler.example.jsonc and install.sh set run_worker_first for /admin and /setup", () => {
+  const expected = ["/admin", "/admin/*", "/setup", "/setup/*"];
+
+  // 1. Check wrangler.example.jsonc template (also used by scripts/make-config.mjs)
+  const rawTemplate = readFileSync(join(repo, "wrangler.example.jsonc"), "utf8");
+  const stripped = rawTemplate.replace(/^\s*\/\/.*$/gm, "");
+  const templateCfg = JSON.parse(stripped);
+  assert.deepEqual(templateCfg.assets?.run_worker_first, expected);
+
+  // 2. Run install.sh --local-only --yes with stubbed npm/npx in a sandbox and inspect generated wrangler.jsonc
+  const root = sandbox();
+  const fakeBin = join(root, "fake-bin");
+  mkdirSync(fakeBin, { recursive: true });
+  for (const cmd of ["npm", "npx", "openssl"]) {
+    const p = join(fakeBin, cmd);
+    const body =
+      cmd === "openssl"
+        ? "#!/usr/bin/env bash\necho 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        : "#!/usr/bin/env bash\nexit 0\n";
+    writeFileSync(p, body, { mode: 0o755 });
+  }
+  const result = spawnSync("bash", ["install.sh", "--local-only", "--yes", "--worker-name", "bydel-test"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 60_000,
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, NODE_ENV: "test" },
+  });
+  assert.equal(result.status, 0, output(result));
+  const generated = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8"));
+  assert.deepEqual(generated.assets?.run_worker_first, expected);
 });

@@ -34,6 +34,7 @@ import {
   type SubscriberStatus,
 } from "../data";
 import { getProjectAttackModeStatus, setManualAttackMode } from "../attack-mode";
+import { buildReconfirmEmailUrl, buildSubscriberEmailLinks, resolveProjectEmailBase } from "../email-links";
 import { parseProjectConfig, validateProjectConfig } from "../config";
 import {
   ATTACK_FALLBACK_OFF_WARNING_TEXT,
@@ -1792,19 +1793,18 @@ async function createReconfirmCampaignRoute(
     issued.map((r) => ({ subscriberId: r.subscriberId, email: r.email, tokenHash: r.tokenHash })),
   );
 
-  const origin = siteOrigin(env);
-  const basePath = project.id === DEFAULT_PROJECT_ID ? "" : `/p/${project.id}`;
+  const emailBase = await resolveProjectEmailBase(env, project.id);
   const footerAddress = cfg.brand.footer_address || (await mailConfig(env)).footerAddress;
 
   let sentCount = 0;
   for (const r of issued) {
-    const reconfirmUrl = `${origin}${basePath}/subscribe/reconfirm?t=${encodeURIComponent(r.token)}`;
-    const unsubUrl = `${origin}${basePath}/subscribe/unsubscribe?t=${await linkToken(
+    const reconfirmUrl = await buildReconfirmEmailUrl(env, project.id, r.token, { base: emailBase });
+    const { unsubscribeUrl: unsubUrl } = await buildSubscriberEmailLinks(
       env,
-      r.subscriberId,
-      "unsubscribe",
       project.id,
-    )}`;
+      r.subscriberId,
+      { base: emailBase },
+    );
     const rendered = renderSystemEmail({
       heading: `Keep your ${wordmark} subscription?`,
       body: bodyMd,

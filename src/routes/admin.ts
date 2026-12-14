@@ -940,8 +940,8 @@ async function testCampaign(
   id: string,
 ): Promise<Response> {
   const body = await readJson(request);
-  const to = str(body?.to, LIMITS.email).toLowerCase();
-  if (!to.includes("@")) return fail("invalid_email");
+  const to = normalizeEmail(body?.to);
+  if (!to) return fail("invalid_email");
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 

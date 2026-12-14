@@ -124,11 +124,11 @@ export function createAssetsFetcher(publicDir: string): Fetcher {
         return new Response("Not Found", { status: 404 });
       }
       if (!url.pathname.endsWith("/")) {
-        const redirectUrl = new URL(url.toString());
-        redirectUrl.pathname = `${url.pathname}/`;
+        const normalizedPath = path.posix.normalize(url.pathname).replace(/^\/+/, "/");
+        const safeLocationPath = normalizedPath.endsWith("/") ? normalizedPath : `${normalizedPath}/`;
         return new Response(null, {
           status: 307,
-          headers: { location: redirectUrl.pathname + redirectUrl.search },
+          headers: { location: safeLocationPath + url.search },
         });
       }
       targetFile = realIndex;
