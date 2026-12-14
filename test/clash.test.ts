@@ -1676,6 +1676,38 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeA.getReconfirmCampaign("rc-cancel"))?.status).toBe("cancelled");
     expect((await scopeB.getReconfirmCampaign("rc-cancel"))?.status).toBe("sent");
   },
+
+  async exportPerson({ fixture, scopeA, scopeB }) {
+    const a = await scopeA.exportPerson(fixture.sharedEmail);
+    expect(a.has_data).toBe(true);
+    expect(a.project_id).toBe(fixture.projectA);
+    expect(a.subscriber?.id).toBe(fixture.sharedSubscriberId);
+    expect(a.subscriber?.name).toBe("Alpha Reader");
+    expect(JSON.stringify(a)).not.toContain("Beta Project Reader");
+
+    const b = await scopeB.exportPerson(fixture.sharedEmail);
+    expect(b.project_id).toBe(fixture.projectB);
+    expect(b.subscriber?.name).toBe("Beta Project Reader");
+    expect(JSON.stringify(b)).not.toContain("Alpha Reader");
+
+    // An address that only exists in project A is invisible to project B.
+    const onlyA = await scopeB.exportPerson("only-a@example.com");
+    expect(onlyA.has_data).toBe(false);
+  },
+
+  async erasePerson({ fixture, scopeA, scopeB }) {
+    const countsA = await scopeA.erasePerson(fixture.sharedEmail);
+    expect(countsA.subscribers).toBe(1);
+    expect(await scopeA.subscriberByEmail(fixture.sharedEmail)).toBeNull();
+
+    // Project B keeps its own copy with the same id and address.
+    expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.name).toBe("Beta Project Reader");
+    expect((await scopeB.subscriberByEmail(fixture.sharedEmail))?.email).toBe(fixture.sharedEmail);
+
+    const countsB = await scopeB.erasePerson(fixture.sharedEmail);
+    expect(countsB.subscribers).toBe(1);
+    expect(await scopeB.subscriberByEmail(fixture.sharedEmail)).toBeNull();
+  },
 };
 
 describe("H13 clash suite: scope() data layer", () => {
@@ -2383,6 +2415,96 @@ describe("H13 clash suite: admin endpoints (/api/newsletter/admin/*)", () => {
       expect(db.defSenders[0]?.from_address).toBe("def-updated@example.com");
       expect(db.aSenders[0]?.from_address).toBe("news@example.com");
       expect(db.bSenders[0]?.from_address).toBe("news@example.com");
+    },
+  );
+
+  adminClashCase(
+    "GET /api/admin/people/export groups the clashing email by project and never leaks another address",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "alpha-only@example.com",
+        name: "Alpha Secret",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      const res = await ctx.adminFetch(
+        `/api/admin/people/export?email=${encodeURIComponent(ctx.fixture.sharedEmail)}`,
+      );
+      const text = await res.text();
+      return { status: res.status, text, doc: JSON.parse(text) as { projects: { project_id: string; subscriber: { id: string; name: string } }[] } };
+    },
+    async (ctx) => ({ aOnly: await ctx.scopeA.subscriberByEmail("alpha-only@example.com") }),
+    (res, db, ctx) => {
+      expect(res.status).toBe(200);
+      const byProject = new Map(res.doc.projects.map((p) => [p.project_id, p]));
+      expect(byProject.get("default")?.subscriber.name).toBe("Default Reader");
+      expect(byProject.get("alpha")?.subscriber.name).toBe("Alpha Reader");
+      expect(byProject.get("beta-proj")?.subscriber.name).toBe("Beta Project Reader");
+      for (const project of res.doc.projects) {
+        expect(project.subscriber.id).toBe(ctx.fixture.sharedSubscriberId);
+      }
+      expect(res.text).not.toContain("alpha-only@example.com");
+      expect(res.text).not.toContain("Alpha Secret");
+      expect(db.aOnly?.name).toBe("Alpha Secret");
+    },
+  );
+
+  adminClashCase(
+    "POST /api/admin/people/delete erases the clashing email in both projects and leaves other emails untouched",
+    async (ctx) => {
+      await ctx.scopeA.createSubscriber({
+        id: SUB_ONLY_A,
+        email: "keep-a@example.com",
+        name: "Keep A",
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      await ctx.scopeB.createSubscriber({
+        id: SUB_ONLY_B,
+        email: "keep-b@example.com",
+        name: "Keep B",
+        status: "subscribed",
+        channel: "beta",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: T1,
+      });
+      const res = await ctx.adminFetch(
+        "/api/admin/people/delete",
+        jsonPost({ email: ctx.fixture.sharedEmail, confirm: ctx.fixture.sharedEmail }),
+      );
+      const body = (await res.json()) as {
+        projects: { project_id: string }[];
+        totals: Record<string, number>;
+      };
+      return { status: res.status, projects: body.projects.map((p) => p.project_id).sort(), totals: body.totals };
+    },
+    async (ctx) => ({
+      aKeep: await ctx.scopeA.subscriberByEmail("keep-a@example.com"),
+      bKeep: await ctx.scopeB.subscriberByEmail("keep-b@example.com"),
+    }),
+    (res, db) => {
+      expect(res.status).toBe(200);
+      expect(res.projects).toEqual(["alpha", "beta-proj", "default"]);
+      expect(res.totals.subscribers).toBe(3);
+      expect(db.aKeep?.name).toBe("Keep A");
+      expect(db.bKeep?.name).toBe("Keep B");
     },
   );
 });
