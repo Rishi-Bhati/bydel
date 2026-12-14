@@ -9,6 +9,7 @@ const PROJECT_KEY = "bydel-project";
 export const state = {
   authed: null, // null = checking, false = login, true = ready
   loginError: "",
+  totpEnabled: false,
   passwordForm: null, // null, "required" (default password still in use) or "voluntary"
   defaultPasswordTyped: "",
   route: { scope: "project", section: "overview", param: null },

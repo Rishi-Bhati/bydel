@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import worker from "../../src/index";
 import { normalizePublicOrigin, type Env } from "../../src/env";
+import { canonicalizePathname, nonCanonicalPathResponse } from "../../src/http";
 import { getInstance, getProjectByHost } from "../../src/data";
 import { setDefaultSmtpTransportFactory } from "../../src/adapters/smtp/transport";
 import { createAssetsFetcher } from "./assets";
@@ -422,6 +423,14 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
   let boundPort = port;
   const server = http.createServer(async (req, res) => {
     try {
+      const rawUrl = req.url || "/";
+      const qIdx = rawUrl.indexOf("?");
+      const rawPathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+      const canon = canonicalizePathname(rawPathname);
+      if (!canon.ok || !canon.isCanonical) {
+        await writeWebResponse(res, nonCanonicalPathResponse(rawPathname, canon));
+        return;
+      }
       const body = await readIncomingBody(req);
       const fallbackHost = `${host === "0.0.0.0" ? "127.0.0.1" : host}:${boundPort}`;
       const webReq = await toWebRequest(req, body, trustProxy, fallbackHost, env);

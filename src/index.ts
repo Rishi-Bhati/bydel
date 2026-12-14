@@ -1,6 +1,14 @@
 import type { Env } from "./env";
 import { checkHealth } from "./data";
-import { fail, html, json, withAdminSecurityHeaders, withEmailPreviewHeaders } from "./http";
+import {
+  canonicalizePathname,
+  fail,
+  html,
+  json,
+  nonCanonicalPathResponse,
+  withAdminSecurityHeaders,
+  withEmailPreviewHeaders,
+} from "./http";
 import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
@@ -15,7 +23,11 @@ const APP_VERSION = "0.0.0";
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const canon = canonicalizePathname(url.pathname);
+    if (!canon.ok || !canon.isCanonical) {
+      return nonCanonicalPathResponse(url.pathname, canon);
+    }
+    const path = canon.canonical.replace(/\/+$/, "") || "/";
 
     // CLI authorization approve page (22.2, strict CSP: no inline scripts/styles).
     if (path === "/admin/cli-auth") {
@@ -27,7 +39,7 @@ export default {
       const assetReq =
         path === "/admin"
           ? new Request(new URL("/admin/", url), request)
-          : request;
+          : new Request(new URL(canon.canonical, url), request);
       const res = await env.ASSETS.fetch(assetReq);
       if (path === "/admin/preview-frame" || path === "/admin/preview-frame.html") {
         return withEmailPreviewHeaders(res);
@@ -36,14 +48,7 @@ export default {
     }
 
     // First-run setup page and /setup/* static assets (H11, design/14-self-hosting.md 14.3, 17.6).
-    let decodedPathname = url.pathname;
-    try {
-      decodedPathname = decodeURIComponent(url.pathname);
-    } catch {
-      // Keep raw pathname if percent-encoding is malformed.
-    }
-    const setupCanonPath = decodedPathname.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
-    if (setupCanonPath === "/setup" || setupCanonPath.startsWith("/setup/")) {
+    if (path === "/setup" || path.startsWith("/setup/")) {
       return handleSetupPage(request, env, url);
     }
 

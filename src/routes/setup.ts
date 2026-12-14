@@ -38,10 +38,13 @@ import {
 import { seedProjectCategories } from "../email-config";
 import {
   ADMIN_CSP,
+  canonicalizePathname,
   esc,
   fail,
   html,
+  isHttpUrl,
   json,
+  nonCanonicalPathResponse,
   readJson,
   str,
   withAdminSecurityHeaders,
@@ -92,13 +95,11 @@ function renderSetupStatusPage(title: string, heading: string, body: string, sta
 
 /** Serves GET /setup and /setup/* with 1-hour token validation, post-setup 410 lock, and admin security headers (design 14.3, 17.6). */
 export async function handleSetupPage(request: Request, env: Env, url: URL): Promise<Response> {
-  let decodedPathname = url.pathname;
-  try {
-    decodedPathname = decodeURIComponent(url.pathname);
-  } catch {
-    // Keep raw pathname if percent-encoding is malformed.
+  const canon = canonicalizePathname(url.pathname);
+  if (!canon.ok || !canon.isCanonical) {
+    return nonCanonicalPathResponse(url.pathname, canon);
   }
-  const canonPath = decodedPathname.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  const canonPath = canon.canonical.replace(/\/+$/, "") || "/";
   const isSetupDoc = canonPath === "/setup" || canonPath === "/setup/index.html";
 
   const inst = await getInstance(env);
@@ -346,7 +347,11 @@ export async function handleSetupApi(
     if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
       return fail("invalid_reply_to", 400);
     }
-    const siteUrl = str(body.site_url, 250) || effectivePublicOrigin(env, inst?.public_url);
+    const rawSiteUrl = str(body.site_url, 250);
+    if (rawSiteUrl && !isHttpUrl(rawSiteUrl)) {
+      return fail("invalid_site_url", 400);
+    }
+    const siteUrl = rawSiteUrl || effectivePublicOrigin(env, inst?.public_url);
     const connectionId = str(body.connection_id, 64) || null;
 
     const existing = await getProject(env, projectId);

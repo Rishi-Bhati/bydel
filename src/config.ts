@@ -2,6 +2,7 @@
  * Pure project configuration validator (design/06-schema.md).
  * Validates `projects.config` JSON, fills defaults, and returns path-addressed errors.
  */
+import { isHttpUrl } from "./http";
 import { isValidIanaTimeZone, type SendWindowConfig } from "./send-window";
 
 export type { SendWindowConfig };
@@ -161,15 +162,6 @@ export function isValidProjectSlug(slug: string): boolean {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function isHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
 }
 
 function isValidOrigin(raw: string): boolean {

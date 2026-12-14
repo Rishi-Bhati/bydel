@@ -121,6 +121,7 @@ function renderLogin() {
           const second = !state.loginNeedsCode || !code ? {} : /^\d{6}$/.test(code.replace(/\s/g, "")) ? { totp_code: code.replace(/\s/g, "") } : { recovery_code: code };
           const res = await api("/login", { method: "POST", body: { password: pwInput.value, ...second } });
           state.authed = true;
+          state.totpEnabled = Boolean(res.totp_enabled);
           state.loginError = "";
           state.loginNeedsCode = false;
           if (res.must_change_password) {
@@ -176,7 +177,12 @@ const PASSWORD_ERRORS = {
   password_too_short: "Use at least 12 characters.",
   password_too_long: "Use at most 200 characters.",
   password_not_new: "Choose a password that is not the default or your current one.",
+  totp_required: "Enter a 6-digit authenticator code or a recovery code.",
+  invalid_totp: "That code did not work. Codes change every 30 seconds.",
+  invalid_recovery_code: "That recovery code did not work.",
+  account_locked: "Too many attempts. Try again later.",
   too_many_attempts: "Too many attempts. Try again in 15 minutes.",
+  session_required: "Sign in with a browser session to change the admin password.",
 };
 
 function renderPasswordChange() {
@@ -186,6 +192,9 @@ function renderPasswordChange() {
   const currentInput = el("input", { id: "pw-current", type: "password", autocomplete: "current-password", required: true });
   const newInput = el("input", { id: "pw-new", type: "password", autocomplete: "new-password", minlength: "12", required: true, "aria-describedby": "pw-new-hint" });
   const repeatInput = el("input", { id: "pw-repeat", type: "password", autocomplete: "new-password", minlength: "12", required: true });
+  const codeInput = el("input", { id: "pw-code", type: "text", inputmode: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false, placeholder: "123456 or recovery code" });
+  const codeField = fieldWrap("pw-code", "Authenticator or recovery code", codeInput, "Required because two-factor sign-in is on.");
+  codeField.hidden = !state.totpEnabled;
   const errEl = el("div", { class: "field-error", role: "alert" }, "");
   const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, required ? "Set password" : "Change password");
   const cancelBtn = required ? null : el("button", { type: "button", class: "btn", onClick: () => { state.passwordForm = null; render(); } }, "Cancel");
@@ -197,22 +206,54 @@ function renderPasswordChange() {
       onSubmit: async (e) => {
         e.preventDefault();
         errEl.textContent = "";
+        currentInput.removeAttribute("aria-invalid");
+        codeInput.removeAttribute("aria-invalid");
         if (newInput.value.length < 12) { errEl.textContent = PASSWORD_ERRORS.password_too_short; newInput.focus(); return; }
         if (newInput.value !== repeatInput.value) { errEl.textContent = "The two new passwords do not match."; repeatInput.focus(); return; }
+        const codeRaw = codeInput.value.trim();
+        if (!codeField.hidden && !codeRaw) {
+          errEl.textContent = PASSWORD_ERRORS.totp_required;
+          codeInput.setAttribute("aria-invalid", "true");
+          codeInput.focus();
+          return;
+        }
+        const second = !codeRaw ? {} : /^\d{6}$/.test(codeRaw.replace(/\s/g, "")) ? { totp_code: codeRaw.replace(/\s/g, "") } : { recovery_code: codeRaw };
         submitBtn.disabled = true;
         try {
-          await api("/password", {
+          const res = await api("/password", {
             method: "POST",
-            body: { current_password: knowsCurrent ? state.defaultPasswordTyped : currentInput.value, new_password: newInput.value },
+            body: {
+              current_password: knowsCurrent ? state.defaultPasswordTyped : currentInput.value,
+              new_password: newInput.value,
+              ...second,
+            },
           });
           const wasRequired = required;
           state.passwordForm = null;
           state.defaultPasswordTyped = "";
+          if (typeof res?.totp_enabled === "boolean") state.totpEnabled = res.totp_enabled;
           toast("Password saved. Other sessions are signed out.", "success");
           if (wasRequired) await bootstrapAfterLogin();
           else render();
         } catch (err) {
           if (err.status === 401 && err.code === "unauthorized") return;
+          if (err.code === "totp_required") {
+            state.totpEnabled = true;
+            codeField.hidden = false;
+            errEl.textContent = PASSWORD_ERRORS.totp_required;
+            codeInput.setAttribute("aria-invalid", "true");
+            codeInput.focus();
+            return;
+          }
+          if (err.code === "invalid_totp" || err.code === "invalid_recovery_code") {
+            codeInput.setAttribute("aria-invalid", "true");
+            codeInput.select();
+            codeInput.focus();
+          } else if (err.code === "invalid_password") {
+            currentInput.setAttribute("aria-invalid", "true");
+            currentInput.select();
+            currentInput.focus();
+          }
           errEl.textContent = PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
         } finally {
           submitBtn.disabled = false;
@@ -222,6 +263,7 @@ function renderPasswordChange() {
     knowsCurrent ? null : fieldWrap("pw-current", "Current password", currentInput),
     fieldWrap("pw-new", "New password", newInput, "12 characters or more."),
     fieldWrap("pw-repeat", "New password again", repeatInput),
+    codeField,
     errEl,
     el("div", { class: "btn-row" }, cancelBtn, submitBtn),
   );
@@ -359,7 +401,7 @@ function buildRail() {
       }, icon("key"), "Password"),
       el("button", {
         type: "button", class: "btn btn-ghost btn-sm",
-        onClick: async () => { try { await api("/logout", { method: "POST", body: {} }); } catch {} setMenu(false); closeDrawer({ restoreFocus: false }); state.authed = false; state.loginError = ""; state.passwordForm = null; state.defaultPasswordTyped = ""; render(); },
+        onClick: async () => { try { await api("/logout", { method: "POST", body: {} }); } catch {} setMenu(false); closeDrawer({ restoreFocus: false }); state.authed = false; state.totpEnabled = false; state.loginError = ""; state.passwordForm = null; state.defaultPasswordTyped = ""; render(); },
       }, icon("logout"), "Log out"),
       ),
     ),
@@ -538,6 +580,7 @@ document.addEventListener("keydown", (e) => {
   try {
     const sess = await api("/session");
     state.authed = Boolean(sess.admin);
+    state.totpEnabled = Boolean(sess.totp_enabled);
     if (state.authed && sess.must_change_password) { state.passwordForm = "required"; render(); }
     else if (state.authed) await bootstrapAfterLogin();
     else render();

@@ -108,7 +108,7 @@ export async function sendSigninAlertEmail(
   });
 }
 
-function requireBrowserSession(principal: AdminPrincipal): Response | null {
+export function requireBrowserSession(principal: AdminPrincipal): Response | null {
   if (principal.kind !== "session") {
     return fail("session_required", 403);
   }
@@ -160,7 +160,7 @@ async function verifyCurrentPassword(
   return null;
 }
 
-async function verifyAndConsumeSecondFactor(
+export async function verifyAndConsumeSecondFactor(
   env: Env,
   request: Request,
   totpSecretEnc: string,

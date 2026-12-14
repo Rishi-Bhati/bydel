@@ -584,6 +584,7 @@ export const signinScreen = {
     if (local.reloadOnReturn) { local.reloadOnReturn = false; queueMicrotask(() => loadSignin(true)); }
     if (!d) { canvas.appendChild(skeletonRows(4)); return; }
     if (d.error) { canvas.appendChild(errorRow("Sign-in settings did not load.", d.error, () => loadSignin())); return; }
+    state.totpEnabled = Boolean(d.sec?.totp_enabled);
     canvas.appendChild(passwordRow(d.sec));
     canvas.appendChild(twoFactorRow(d.sec));
     canvas.appendChild(alertsRow(d.sec));

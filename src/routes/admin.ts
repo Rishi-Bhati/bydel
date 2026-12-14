@@ -104,7 +104,13 @@ import {
 } from "../admin-scopes";
 import { decryptString } from "../delivery/secrets";
 import { hashRecoveryCode, normalizeRecoveryCode, verifyTotpCode } from "../totp";
-import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
+import {
+  handleAdminSecurityRoutes,
+  requireBrowserSession,
+  sendSecurityAlertEmail,
+  sendSigninAlertEmail,
+  verifyAndConsumeSecondFactor,
+} from "./admin-security";
 import { handleCampaignDraftAdmin } from "./admin-campaign-drafts";
 import { handleCliAuthApi } from "./cli-auth";
 import { handleSetupApi } from "./setup";
@@ -211,7 +217,12 @@ async function dispatchAdmin(
   if (rest === "/session" && method === "GET") {
     const state = await adminPasswordState(env);
     const admin = await isAdmin(request, env, state);
-    return json({ ok: true, admin, ...(admin ? { must_change_password: state.isDefault } : {}) });
+    const sec = admin ? await readAdminSecuritySettings(env) : null;
+    return json({
+      ok: true,
+      admin,
+      ...(admin ? { must_change_password: state.isDefault, totp_enabled: Boolean(sec?.totpEnabled) } : {}),
+    });
   }
   if (rest === "/password" && method === "POST") return changePassword(request, env);
 
@@ -593,6 +604,7 @@ async function login(request: Request, env: Env): Promise<Response> {
       ok: true,
       admin: true,
       must_change_password: state.isDefault,
+      totp_enabled: sec.totpEnabled,
       session_expires_at: issued.expiresAt,
     },
     sessionCookie(issued.token, issued.maxAgeSec),
@@ -608,6 +620,8 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
     projectAccess: "instance",
   });
   if (denied) return denied;
+  const sessionDenied = requireBrowserSession(authRes.principal);
+  if (sessionDenied) return sessionDenied;
   const lock = await checkLoginLockout(env, request);
   if (lock.locked) {
     return json(
@@ -640,11 +654,40 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
   }
   const problem = newPasswordProblem(next, current);
   if (problem) return fail(problem, 400);
+
+  const sec = await readAdminSecuritySettings(env);
+  if (sec.totpEnabled && sec.totpSecretEnc) {
+    const code = str(body?.totp_code ?? body?.code, 32);
+    const recovery = str(body?.recovery_code, 32);
+    const sfDenied = await verifyAndConsumeSecondFactor(
+      env,
+      request,
+      sec.totpSecretEnc,
+      sec.totpLastStep,
+      code,
+      recovery,
+    );
+    if (sfDenied) return sfDenied;
+  }
+
   await clearLoginFailures(env, request);
   const generation = await setAdminPassword(env, state, next);
+  if (sec.alertEmail && !state.isDefault) {
+    await sendSecurityAlertEmail(env, request, sec.alertEmail, {
+      subject: "Admin password changed",
+      summary: "Your admin password was changed",
+      detail: "All other sessions and API tokens were revoked.",
+    });
+  }
   const issued = await issueAdminSession(env, request, generation);
   return jsonWithCookie(
-    { ok: true, admin: true, must_change_password: false, session_expires_at: issued.expiresAt },
+    {
+      ok: true,
+      admin: true,
+      must_change_password: false,
+      totp_enabled: sec.totpEnabled,
+      session_expires_at: issued.expiresAt,
+    },
     sessionCookie(issued.token, issued.maxAgeSec),
   );
 }
