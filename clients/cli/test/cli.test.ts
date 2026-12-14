@@ -108,6 +108,22 @@ describe("22.3 bydel CLI", () => {
           rows: [{ id: "alpha", name: "Alpha", status: "active", counts: { subscribed: 12 } }],
         });
       }
+      if (url.pathname === "/api/admin/projects/alpha" && req.method === "GET") {
+        return send(200, {
+          ok: true,
+          project: {
+            id: "alpha",
+            name: "Alpha",
+            status: "active",
+            effective_confirmation_summary: {
+              website: "Website signups: confirmation email, default",
+              hosted_page: "Hosted page signups: confirmation email, default",
+              app: "App signups: confirmation email, default",
+              api: "API signups: confirmation email, default",
+            },
+          },
+        });
+      }
       if (url.pathname === "/api/admin/connections" && req.method === "GET") {
         return send(200, {
           ok: true,
@@ -354,5 +370,44 @@ describe("22.3 bydel CLI", () => {
       "Forced HTML",
     ]);
     assert.equal(lastDraftRequest.html, "## What's new\n\nShip notes.\n");
+  });
+
+  it("formats nested objects in projects get human output and --json (B6)", async () => {
+    const env = {
+      ...process.env,
+      BYDEL_CREDENTIALS_PATH: join(tempDir, "nonexistent.json"),
+      BYDEL_URL: baseUrl,
+      BYDEL_TOKEN: issuedToken,
+    };
+
+    const humanOut: string[] = [];
+    const humanExit = await runCli(["projects", "get", "alpha"], {
+      stdout: (s) => humanOut.push(s),
+      stderr: () => {},
+      env,
+    });
+    assert.equal(humanExit, 0);
+    const rendered = humanOut.join("\n");
+    assert.ok(!rendered.includes("[object Object]"), `Unexpected [object Object] in:\n${rendered}`);
+    assert.ok(rendered.includes("website: Website signups: confirmation email, default"));
+    assert.ok(rendered.includes("api: API signups: confirmation email, default"));
+
+    const jsonOut: string[] = [];
+    const jsonExit = await runCli(["projects", "get", "alpha", "--json"], {
+      stdout: (s) => jsonOut.push(s),
+      stderr: () => {},
+      env,
+    });
+    assert.equal(jsonExit, 0);
+    const parsed = JSON.parse(jsonOut.join("\n")) as {
+      ok: boolean;
+      project: { id: string; effective_confirmation_summary: Record<string, string> };
+    };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.project.id, "alpha");
+    assert.equal(
+      parsed.project.effective_confirmation_summary.website,
+      "Website signups: confirmation email, default",
+    );
   });
 });
