@@ -12,6 +12,7 @@ import { setDefaultSmtpTransportFactory } from "../../src/adapters/smtp/transpor
 import { createAssetsFetcher } from "./assets";
 import { applyMigrations, type MigrationResult, type NodeD1Database, openSqliteDatabase } from "./d1";
 import { buildNodeEnv } from "./env";
+import { installNodeOutboundHooks } from "./outbound";
 import { createNodeSmtpTransport } from "./smtp-transport";
 
 const DEFAULT_CRON_INTERVAL_MS = 60_000;
@@ -162,6 +163,17 @@ export function resolveNodeForwardedProto(
   return rightMost === "https" || rightMost === "http" ? rightMost : undefined;
 }
 
+let warnedMissingPublicOrigin = false;
+
+function warnMissingPublicOrigin(): void {
+  if (warnedMissingPublicOrigin) return;
+  warnedMissingPublicOrigin = true;
+  console.warn(
+    "bydel: SITE_ORIGIN (or instance public_url) is not configured; generated links will use the local origin. " +
+      "Set SITE_ORIGIN to your public URL.",
+  );
+}
+
 function parseConfiguredOrigin(raw: string | undefined): URL | null {
   const normalized = normalizePublicOrigin(raw);
   if (!normalized) return null;
@@ -202,8 +214,7 @@ async function resolveTrustedRequestOrigin(
   const forwardedProto =
     trustProxy && (protoHeader === "https" || protoHeader === "http") ? protoHeader : undefined;
 
-  if (configured) {
-    const configuredHostname = hostHeaderHostname(configured.hostname);
+  if (configured) {    const configuredHostname = hostHeaderHostname(configured.hostname);
     if (rawHost) {
       const incomingHostname = hostHeaderHostname(rawHost);
       if (incomingHostname === configuredHostname) {
@@ -232,6 +243,12 @@ async function resolveTrustedRequestOrigin(
   }
 
   const proto = forwardedProto ?? "http";
+  if (env.ENVIRONMENT === "production") {
+    // Never build security-sensitive links from an arbitrary Host header when no public
+    // origin is configured. Fall back to the loopback origin and warn once.
+    warnMissingPublicOrigin();
+    return { proto, host: fallbackHost };
+  }
   if (!rawHost) {
     return { proto, host: fallbackHost };
   }
@@ -345,8 +362,14 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
   const trustProxy =
     opts.trustProxy ?? (srcEnv.TRUST_PROXY === "true" || srcEnv.TRUST_PROXY === "1");
 
-  // Plug in Node's net/tls SMTP transport behind src/adapters/smtp/transport.ts.
-  setDefaultSmtpTransportFactory(createNodeSmtpTransport);
+  // Plug in Node's net/tls SMTP transport behind src/adapters/smtp/transport.ts,
+  // plus the Node-only outbound SSRF/resolution guards (design 17.6).
+  const outboundPolicy = installNodeOutboundHooks(srcEnv);
+  setDefaultSmtpTransportFactory((connectOpts) =>
+    createNodeSmtpTransport(connectOpts, {
+      allowPrivateHosts: outboundPolicy.allowPrivateHosts,
+    }),
+  );
 
   const db = openSqliteDatabase(dbPath);
   let migrations: MigrationResult;

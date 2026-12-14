@@ -233,7 +233,7 @@ export async function handlePublic(
   // --- Legacy API v0 (/api/newsletter/*) ----------------------------------
   if (path === "/api/newsletter/subscribe") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
-    return subscribeLegacy(request, env, url, db, resolved);
+    return subscribeLegacy(request, env, url, db, resolved, ctx);
   }
 
   if (path === "/api/newsletter/events") {
@@ -1687,8 +1687,9 @@ async function subscribeLegacy(
   url: URL,
   db: ProjectScope,
   resolved: ResolvedProject,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
-  return subscribeV1(request, env, url, db, resolved, {}, "too_many_requests");
+  return subscribeV1(request, env, url, db, resolved, {}, "too_many_requests", ctx);
 }
 
 async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): Promise<Response> {

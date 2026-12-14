@@ -136,12 +136,41 @@ export function checkOutboundUrl(raw: string, opts: { allowHttp?: boolean; allow
   if (!opts.allowPrivate && isPrivateAddress(url.hostname)) {
     return "The URL points to a private, loopback or metadata address.";
   }
+  const hostErr = checkOutboundHost(url.hostname, { allowPrivate: opts.allowPrivate });
+  if (hostErr) return hostErr;
   return null;
 }
 
-/** The fetch to use for a connection: the injected one (tests) or the global one. */
+/**
+ * Narrow runtime hook used by the Node/Docker runtime to add DNS-resolution and
+ * single-label hostname rules. The Worker runtime leaves the hook unset so its
+ * behaviour is unchanged.
+ */
+export type OutboundHostPolicy = { allowPrivate?: boolean };
+type OutboundHostGuard = (hostname: string, policy: OutboundHostPolicy) => string | null;
+
+let outboundHostGuard: OutboundHostGuard | null = null;
+
+export function setOutboundHostGuard(guard: OutboundHostGuard | null): void {
+  outboundHostGuard = guard;
+}
+
+export function checkOutboundHost(hostname: string, policy: OutboundHostPolicy = {}): string | null {
+  return outboundHostGuard ? outboundHostGuard(hostname, policy) : null;
+}
+
+type OutboundFetchHook = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+let outboundFetchHook: OutboundFetchHook | null = null;
+
+/** Narrow runtime hook for the Node/Docker runtime's DNS-pinning fetch. Unset on Workers. */
+export function setOutboundFetchHook(hook: OutboundFetchHook | null): void {
+  outboundFetchHook = hook;
+}
+
+/** The fetch to use for a connection: the injected one (tests), the runtime hook, or the global one. */
 export function fetchFor(conn: { fetch?: typeof fetch }): typeof fetch {
-  return conn.fetch ?? ((input, init) => fetch(input, init));
+  return conn.fetch ?? outboundFetchHook ?? ((input, init) => fetch(input, init));
 }
 
 /** Classify an HTTP status for SendResult.retryable. */

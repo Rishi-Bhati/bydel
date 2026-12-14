@@ -11,6 +11,10 @@
 //   MANAGE_SECRET      Required: signs subscriber manage/unsubscribe links
 //   SECRETS_KEY        Recommended: 32-byte key encrypting delivery secrets at rest
 //   SITE_ORIGIN        Public origin used in links inside emails and pages
+//   BYDEL_ALLOW_PRIVATE_HOSTS  Optional comma-separated hostnames allowed to resolve to
+//                      private/loopback addresses (e.g. a LAN SMTP relay or a Docker
+//                      service such as "unsent"); off by default. The Worker runtime never
+//                      needs it; Cloudflare service bindings (UNSENT_URL) stay trusted.
 //   UNSENT_URL         Optional: trusted internal Unsent URL (e.g. http://unsent:8787)
 //                      attached as the `UNSENT` binding (mirrors Cloudflare Service Bindings).
 

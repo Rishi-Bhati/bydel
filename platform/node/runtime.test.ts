@@ -183,12 +183,16 @@ describe("Node SMTP transport (node:net)", () => {
     const { port } = server.address() as AddressInfo;
 
     try {
-      const transport = await createNodeSmtpTransport({
-        host: "127.0.0.1",
-        port,
-        tlsMode: "starttls",
-        timeoutMs: 2000,
-      });
+      const transport = await createNodeSmtpTransport(
+        {
+          host: "127.0.0.1",
+          port,
+          tlsMode: "starttls",
+          timeoutMs: 2000,
+        },
+        // Loopback is refused by default in the Node runtime; tests opt in explicitly.
+        { allowPrivateHosts: new Set(["127.0.0.1"]) },
+      );
       try {
         expect(await transport.readLine()).toBe("220 smtp.example.com ESMTP ready");
         await transport.write("EHLO bydel.example.com\r\n");
@@ -834,6 +838,65 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
       expect(customPortRes.body).toContain("https://custom.example.com");
       expect(customPortRes.body).not.toContain(":9999");
     } finally {
+      await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F6 (Node): production without SITE_ORIGIN falls back to the loopback origin instead of trusting Host", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-f6-"));
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    let running: RunningNodeServer;
+    try {
+      running = await startNodeServer({
+        host: "127.0.0.1",
+        port: 0,
+        dbPath: path.join(tmpDir, "bydel.sqlite"),
+        migrationsDir: MIGRATIONS_DIR,
+        publicDir: PUBLIC_DIR,
+        cronIntervalMs: 0,
+        processEnv: {
+          ENVIRONMENT: "production",
+          SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+          MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+          SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+          MAIL_MODE: "outbox",
+        },
+      });
+    } catch (err) {
+      console.warn = originalWarn;
+      throw err;
+    }
+    try {
+      const res = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: running.port,
+            path: "/embed/v1.js",
+            method: "GET",
+            headers: { host: "evil.attacker.example" },
+          },
+          (response) => {
+            let data = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk) => (data += chunk));
+            response.on("end", () => resolve({ status: response.statusCode ?? 0, body: data }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(res.status).toBe(200);
+      expect(res.body).toContain(running.origin);
+      expect(res.body).not.toContain("evil.attacker.example");
+      expect(warnings.some((line) => line.includes("SITE_ORIGIN"))).toBe(true);
+    } finally {
+      console.warn = originalWarn;
       await running.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
