@@ -6,6 +6,9 @@ import {
   listPendingCampaignsPrioritized,
   listProjectsWithExpiredPending,
   pruneAdminSessions,
+  pruneAdminTokens,
+  pruneCliAuthCodes,
+  pruneCliDeviceCodes,
   pruneLoginAttempts,
   runDashboardRetention,
   scope,
@@ -170,8 +173,11 @@ export async function runCron(
   // 7. Dashboard retention: delete old messages/events in batches, keep rollups (21.9, H17)
   const retention = await runDashboardRetention(env, { nowIso });
 
-  // 8. Prune stale admin sessions and login lockout buckets (S4)
+  // 8. Prune stale admin sessions, tokens, CLI auth/device codes, and login lockout buckets (S4, 22.1/22.2)
   await pruneAdminSessions(env, nowSec - 7 * 86_400);
+  await pruneAdminTokens(env, nowSec - 30 * 86_400);
+  await pruneCliAuthCodes(env, nowSec - 3600);
+  await pruneCliDeviceCodes(env, nowSec - 3600);
   await pruneLoginAttempts(env, nowSec - 86_400);
 
   return {

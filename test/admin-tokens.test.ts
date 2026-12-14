@@ -1,0 +1,400 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { SELF, env } from "cloudflare:test";
+import { ADMIN_HEADER } from "../src/http";
+import { sha256Hex } from "../src/auth";
+import { seedClashProjects, type ClashFixture } from "./helpers";
+
+const PASSWORD = "correct-horse-battery-staple-42";
+
+function extractCookie(res: Response): string {
+  return (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+}
+
+async function bootstrapAdminCookie(): Promise<string> {
+  const login = await SELF.fetch("https://example.com/api/admin/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.10" },
+    body: JSON.stringify({ password: "bydel" }),
+  });
+  expect(login.status).toBe(200);
+  const firstCookie = extractCookie(login);
+  const changed = await SELF.fetch("https://example.com/api/admin/password", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      cookie: firstCookie,
+      [ADMIN_HEADER]: "1",
+      "cf-connecting-ip": "198.51.100.10",
+    },
+    body: JSON.stringify({ current_password: "bydel", new_password: PASSWORD }),
+  });
+  expect(changed.status).toBe(200);
+  return extractCookie(changed);
+}
+
+async function createToken(
+  cookie: string,
+  body: { label: string; scope?: string; project_id?: string | null; expires_in?: number | null },
+): Promise<{ token: string; record: { id: string; prefix: string; label: string; scope: string; project_id: string | null; expires_at: number | null } }> {
+  const res = await SELF.fetch("https://example.com/api/admin/tokens", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+    body: JSON.stringify(body),
+  });
+  expect(res.status).toBe(201);
+  return (await res.json()) as {
+    token: string;
+    record: { id: string; prefix: string; label: string; scope: string; project_id: string | null; expires_at: number | null };
+  };
+}
+
+function bearerFetch(
+  token: string,
+  path: string,
+  opts: { method?: string; body?: unknown } = {},
+): Promise<Response> {
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  let body: string | undefined;
+  if (opts.body !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(opts.body);
+  }
+  // Deliberately NO X-Bydel-Admin CSRF header and NO cookie!
+  return SELF.fetch(`https://example.com${path}`, {
+    method: opts.method ?? "GET",
+    headers,
+    body,
+  });
+}
+
+describe("22.1 Scoped Admin API tokens", () => {
+  let cookie: string;
+  let fx: ClashFixture;
+
+  beforeEach(async () => {
+    fx = await seedClashProjects();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM settings WHERE substr(key, 1, 6) = 'admin_'"),
+      env.DB.prepare("DELETE FROM admin_sessions"),
+      env.DB.prepare("DELETE FROM admin_tokens"),
+      env.DB.prepare("DELETE FROM admin_login_attempts"),
+      env.DB.prepare("DELETE FROM rate_limits"),
+    ]);
+    cookie = await bootstrapAdminCookie();
+  });
+
+  it("stores only SHA-256 digest, authenticates via Bearer without CSRF header, updates last_used_at, and revokes cleanly", async () => {
+    const created = await createToken(cookie, {
+      label: "CI draft bot",
+      scope: "draft",
+      expires_in: 3600,
+    });
+    expect(created.token.startsWith("bydel_at_")).toBe(true);
+    expect(created.record.prefix).toBe(created.token.slice(0, 16));
+    expect(created.record.scope).toBe("draft");
+
+    // Verify DB stores SHA-256 digest only, never plaintext
+    const row = await env.DB.prepare("SELECT token_hash, prefix, last_used_at FROM admin_tokens WHERE id = ?")
+      .bind(created.record.id)
+      .first<{ token_hash: string; prefix: string; last_used_at: number | null }>();
+    expect(row).toBeTruthy();
+    expect(row!.token_hash).toBe(await sha256Hex(created.token));
+    expect(row!.token_hash).not.toBe(created.token);
+    expect(row!.last_used_at).toBeNull();
+
+    // List tokens never exposes hash or plaintext
+    const listRes = await SELF.fetch("https://example.com/api/admin/tokens", {
+      headers: { cookie },
+    });
+    expect(listRes.status).toBe(200);
+    const listText = await listRes.text();
+    expect(listText).not.toContain(created.token);
+    expect(listText).not.toContain(row!.token_hash);
+
+    // Bearer auth works on GET /whoami and POST write without X-Bydel-Admin CSRF header
+    const whoRes = await bearerFetch(created.token, "/api/admin/whoami");
+    expect(whoRes.status).toBe(200);
+    const who = (await whoRes.json()) as {
+      ok: boolean;
+      auth: string;
+      scope: string;
+      project_id: string | null;
+      label: string;
+      prefix: string;
+      instance: { schema_version: number };
+    };
+    expect(who.auth).toBe("token");
+    expect(who.scope).toBe("draft");
+    expect(who.project_id).toBeNull();
+    expect(who.label).toBe("CI draft bot");
+    expect(who.instance.schema_version).toBe(16);
+
+    const draftRes = await bearerFetch(created.token, `/api/admin/projects/${fx.projectA}/campaigns`, {
+      method: "POST",
+      body: { subject: "Draft via Bearer", body_md: "Hello", category_id: fx.sharedCategoryId },
+    });
+    expect(draftRes.status).toBe(201);
+
+    // last_used_at was updated
+    const afterUse = await env.DB.prepare("SELECT last_used_at FROM admin_tokens WHERE id = ?")
+      .bind(created.record.id)
+      .first<{ last_used_at: number | null }>();
+    expect(afterUse?.last_used_at).toBeGreaterThan(0);
+
+    // Revoke token -> subsequent calls rejected with 401 token_revoked
+    const revokeRes = await SELF.fetch(`https://example.com/api/admin/tokens/${created.record.id}`, {
+      method: "DELETE",
+      headers: { cookie, [ADMIN_HEADER]: "1" },
+    });
+    expect(revokeRes.status).toBe(200);
+
+    const deniedAfterRevoke = await bearerFetch(created.token, "/api/admin/whoami");
+    expect(deniedAfterRevoke.status).toBe(401);
+    expect(await deniedAfterRevoke.json()).toEqual({ ok: false, error: "token_revoked" });
+  });
+
+  it("rejects expired tokens, malformed tokens, and supports self-revoke via POST /logout", async () => {
+    const created = await createToken(cookie, { label: "Short-lived", scope: "read", expires_in: 60 });
+    // Force expires_at into the past
+    await env.DB.prepare("UPDATE admin_tokens SET expires_at = ? WHERE id = ?")
+      .bind(Math.floor(Date.now() / 1000) - 10, created.record.id)
+      .run();
+
+    const expiredRes = await bearerFetch(created.token, "/api/admin/whoami");
+    expect(expiredRes.status).toBe(401);
+    expect(await expiredRes.json()).toEqual({ ok: false, error: "token_expired" });
+
+    const badRes = await bearerFetch("bydel_at_invalid_short", "/api/admin/whoami");
+    expect(badRes.status).toBe(401);
+    expect(await badRes.json()).toEqual({ ok: false, error: "invalid_token" });
+
+    // Self-revoke via POST /api/admin/logout even for a read-scoped token
+    const readTok = await createToken(cookie, { label: "Read self-logout", scope: "read" });
+    const logoutRes = await bearerFetch(readTok.token, "/api/admin/logout", { method: "POST" });
+    expect(logoutRes.status).toBe(200);
+    const afterLogout = await bearerFetch(readTok.token, "/api/admin/whoami");
+    expect(afterLogout.status).toBe(401);
+    expect(await afterLogout.json()).toEqual({ ok: false, error: "token_revoked" });
+  });
+
+  it("revokes all active tokens on password change and on logout-all", async () => {
+    const t1 = await createToken(cookie, { label: "Before logout-all", scope: "admin" });
+    expect((await bearerFetch(t1.token, "/api/admin/whoami")).status).toBe(200);
+
+    const logoutAll = await SELF.fetch("https://example.com/api/admin/logout-all", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+      body: JSON.stringify({ keep_current: true }),
+    });
+    expect(logoutAll.status).toBe(200);
+    const logoutAllBody = (await logoutAll.json()) as { ok: boolean; revoked_tokens: number };
+    expect(logoutAllBody.revoked_tokens).toBeGreaterThanOrEqual(1);
+    cookie = extractCookie(logoutAll);
+
+    expect((await bearerFetch(t1.token, "/api/admin/whoami")).status).toBe(401);
+
+    // Mint another token, then change admin password -> token is revoked
+    const t2 = await createToken(cookie, { label: "Before password change", scope: "admin" });
+    expect((await bearerFetch(t2.token, "/api/admin/whoami")).status).toBe(200);
+
+    const pwRes = await SELF.fetch("https://example.com/api/admin/password", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+      body: JSON.stringify({ current_password: PASSWORD, new_password: "another-strong-password-99" }),
+    });
+    expect(pwRes.status).toBe(200);
+    expect((await bearerFetch(t2.token, "/api/admin/whoami")).status).toBe(401);
+  });
+
+  it("enforces read / draft / admin scopes across every admin route (table-driven)", async () => {
+    const readTok = (await createToken(cookie, { label: "Read", scope: "read" })).token;
+    const draftTok = (await createToken(cookie, { label: "Draft", scope: "draft" })).token;
+    const adminTok = (await createToken(cookie, { label: "Admin", scope: "admin" })).token;
+    const projATok = (await createToken(cookie, { label: "ProjA Admin", scope: "admin", project_id: fx.projectA })).token;
+
+    const pA = fx.projectA;
+    const pB = fx.projectB;
+    const cId = fx.sharedCampaignId;
+    const subId = fx.sharedSubscriberId;
+
+    interface RouteCase {
+      name: string;
+      method: string;
+      path: string;
+      body?: unknown;
+      /** Minimum scope required to NOT receive 403 insufficient_scope. */
+      minScope: "read" | "draft" | "admin";
+      /** Whether a token restricted to projectA is allowed (true) or must get 403 project_forbidden (false). */
+      allowProjA: boolean;
+    }
+
+    const cases: RouteCase[] = [
+      // Instance & global reads
+      { name: "GET /whoami", method: "GET", path: "/api/admin/whoami", minScope: "read", allowProjA: true },
+      { name: "GET /instance", method: "GET", path: "/api/admin/instance", minScope: "read", allowProjA: true },
+      { name: "PATCH /instance", method: "PATCH", path: "/api/admin/instance", body: { name: "Bydel" }, minScope: "admin", allowProjA: false },
+      { name: "GET /adapters", method: "GET", path: "/api/admin/adapters", minScope: "read", allowProjA: true },
+      { name: "GET /projects", method: "GET", path: "/api/admin/projects", minScope: "read", allowProjA: true },
+      { name: "POST /projects", method: "POST", path: "/api/admin/projects", body: { id: "temp-p", name: "Temp" }, minScope: "draft", allowProjA: false },
+      { name: "GET /projects/overview", method: "GET", path: "/api/admin/projects/overview", minScope: "read", allowProjA: false },
+      { name: "GET /connections", method: "GET", path: "/api/admin/connections", minScope: "read", allowProjA: false },
+      { name: "POST /connections", method: "POST", path: "/api/admin/connections", body: { id: "c1", adapter: "outbox", label: "O" }, minScope: "admin", allowProjA: false },
+      { name: "GET /suppressions", method: "GET", path: "/api/admin/suppressions", minScope: "read", allowProjA: false },
+      { name: "POST /suppressions", method: "POST", path: "/api/admin/suppressions", body: { email: "s@example.com", reason: "manual" }, minScope: "admin", allowProjA: false },
+      { name: "DELETE /suppressions/:email", method: "DELETE", path: "/api/admin/suppressions/s%40example.com", minScope: "admin", allowProjA: false },
+      { name: "GET /history", method: "GET", path: "/api/admin/history", minScope: "read", allowProjA: false },
+      { name: "POST /history/1/revert", method: "POST", path: "/api/admin/history/1/revert", minScope: "admin", allowProjA: false },
+      { name: "GET /config/export (all)", method: "GET", path: "/api/admin/config/export", minScope: "read", allowProjA: false },
+      { name: "GET /config/export?project=alpha", method: "GET", path: `/api/admin/config/export?project=${pA}`, minScope: "read", allowProjA: true },
+      { name: "GET /config/export?project=beta", method: "GET", path: `/api/admin/config/export?project=${pB}`, minScope: "read", allowProjA: false },
+      { name: "POST /config/import dry_run:true", method: "POST", path: "/api/admin/config/import", body: { version: 1, dry_run: true }, minScope: "draft", allowProjA: false },
+      { name: "POST /config/import dry_run:false", method: "POST", path: "/api/admin/config/import", body: { version: 1, dry_run: false }, minScope: "admin", allowProjA: false },
+      { name: "GET /settings", method: "GET", path: "/api/admin/settings", minScope: "read", allowProjA: false },
+      { name: "PUT /settings", method: "PUT", path: "/api/admin/settings", body: {}, minScope: "admin", allowProjA: false },
+      { name: "GET /tokens", method: "GET", path: "/api/admin/tokens", minScope: "admin", allowProjA: false },
+      { name: "GET /sessions", method: "GET", path: "/api/admin/sessions", minScope: "admin", allowProjA: false },
+      { name: "GET /security/admin", method: "GET", path: "/api/admin/security/admin", minScope: "admin", allowProjA: false },
+      { name: "GET /security/totp", method: "GET", path: "/api/admin/security/totp", minScope: "admin", allowProjA: false },
+      { name: "GET /security/disposable-domains", method: "GET", path: "/api/admin/security/disposable-domains", minScope: "read", allowProjA: false },
+      { name: "POST /security/disposable-domains", method: "POST", path: "/api/admin/security/disposable-domains", body: { domains: ["junk.example.com"] }, minScope: "admin", allowProjA: false },
+      // Email dashboard
+      { name: "GET /email/overview", method: "GET", path: "/api/admin/email/overview", minScope: "read", allowProjA: true },
+      { name: "GET /email/problems?project=beta", method: "GET", path: `/api/admin/email/problems?project=${pB}`, minScope: "read", allowProjA: false },
+      { name: "POST /email/messages/x/resend", method: "POST", path: "/api/admin/email/messages/missing-id/resend", body: {}, minScope: "admin", allowProjA: true },
+      // Project A routes
+      { name: "GET /projects/A", method: "GET", path: `/api/admin/projects/${pA}`, minScope: "read", allowProjA: true },
+      { name: "PATCH /projects/A (name)", method: "PATCH", path: `/api/admin/projects/${pA}`, body: { name: "Alpha Renamed" }, minScope: "draft", allowProjA: true },
+      { name: "PATCH /projects/A (archive)", method: "PATCH", path: `/api/admin/projects/${pA}`, body: { status: "archived" }, minScope: "admin", allowProjA: true },
+      { name: "PATCH /projects/A (disable confirmation)", method: "PATCH", path: `/api/admin/projects/${pA}`, body: { config: { confirmation: { default: "off" } } }, minScope: "admin", allowProjA: true },
+      { name: "DELETE /projects/A", method: "DELETE", path: `/api/admin/projects/${pA}`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/overview", method: "GET", path: `/api/admin/projects/${pA}/overview`, minScope: "read", allowProjA: true },
+      { name: "GET /projects/A/subscribers", method: "GET", path: `/api/admin/projects/${pA}/subscribers`, minScope: "read", allowProjA: true },
+      { name: "DELETE /projects/A/subscribers/:id", method: "DELETE", path: `/api/admin/projects/${pA}/subscribers/${subId}`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/senders", method: "GET", path: `/api/admin/projects/${pA}/senders`, minScope: "read", allowProjA: true },
+      { name: "PATCH /projects/A/senders/:id", method: "PATCH", path: `/api/admin/projects/${pA}/senders/${fx.sharedSenderId}`, body: { label: "Updated" }, minScope: "draft", allowProjA: true },
+      { name: "DELETE /projects/A/senders/:id", method: "DELETE", path: `/api/admin/projects/${pA}/senders/nonexistent`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/categories", method: "GET", path: `/api/admin/projects/${pA}/categories`, minScope: "read", allowProjA: true },
+      { name: "PATCH /projects/A/categories/:id", method: "PATCH", path: `/api/admin/projects/${pA}/categories/${fx.sharedCategoryId}`, body: { label: "Updates 2" }, minScope: "draft", allowProjA: true },
+      { name: "DELETE /projects/A/categories/:id", method: "DELETE", path: `/api/admin/projects/${pA}/categories/nonexistent`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/layouts", method: "GET", path: `/api/admin/projects/${pA}/layouts`, minScope: "read", allowProjA: true },
+      { name: "POST /projects/A/layouts/:id/preview", method: "POST", path: `/api/admin/projects/${pA}/layouts/default/preview`, body: {}, minScope: "draft", allowProjA: true },
+      { name: "DELETE /projects/A/layouts/:id", method: "DELETE", path: `/api/admin/projects/${pA}/layouts/nonexistent`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/templates", method: "GET", path: `/api/admin/projects/${pA}/templates`, minScope: "read", allowProjA: true },
+      { name: "POST /projects/A/templates/:id/preview", method: "POST", path: `/api/admin/projects/${pA}/templates/${fx.sharedCategoryId}/preview`, body: {}, minScope: "draft", allowProjA: true },
+      { name: "GET /projects/A/pages", method: "GET", path: `/api/admin/projects/${pA}/pages`, minScope: "read", allowProjA: true },
+      { name: "GET /projects/A/campaigns", method: "GET", path: `/api/admin/projects/${pA}/campaigns`, minScope: "read", allowProjA: true },
+      { name: "PATCH /projects/A/campaigns/:id", method: "PATCH", path: `/api/admin/projects/${pA}/campaigns/${cId}`, body: { subject: "Edited" }, minScope: "draft", allowProjA: true },
+      { name: "POST /projects/A/campaigns/:id/preview", method: "POST", path: `/api/admin/projects/${pA}/campaigns/${cId}/preview`, body: {}, minScope: "draft", allowProjA: true },
+      { name: "POST /projects/A/campaigns/:id/test", method: "POST", path: `/api/admin/projects/${pA}/campaigns/${cId}/test`, body: { to: "test@example.com" }, minScope: "draft", allowProjA: true },
+      { name: "POST /projects/A/campaigns/:id/queue", method: "POST", path: `/api/admin/projects/${pA}/campaigns/${cId}/queue`, minScope: "admin", allowProjA: true },
+      { name: "POST /projects/A/campaigns/:id/cancel", method: "POST", path: `/api/admin/projects/${pA}/campaigns/${cId}/cancel`, minScope: "admin", allowProjA: true },
+      { name: "DELETE /projects/A/campaigns/:id", method: "DELETE", path: `/api/admin/projects/${pA}/campaigns/${cId}`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/sequences", method: "GET", path: `/api/admin/projects/${pA}/sequences`, minScope: "read", allowProjA: true },
+      { name: "POST /projects/A/sequences (draft)", method: "POST", path: `/api/admin/projects/${pA}/sequences`, body: { name: "Welcome", trigger: "signup", status: "draft", steps: [] }, minScope: "draft", allowProjA: true },
+      { name: "POST /projects/A/sequences (active)", method: "POST", path: `/api/admin/projects/${pA}/sequences`, body: { name: "ActiveSeq", trigger: "signup", status: "active", steps: [] }, minScope: "admin", allowProjA: true },
+      { name: "POST /projects/A/sequences/:id/activate", method: "POST", path: `/api/admin/projects/${pA}/sequences/nonexistent/activate`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/outbox", method: "GET", path: `/api/admin/projects/${pA}/outbox`, minScope: "read", allowProjA: true },
+      { name: "DELETE /projects/A/outbox", method: "DELETE", path: `/api/admin/projects/${pA}/outbox`, minScope: "admin", allowProjA: true },
+      { name: "GET /projects/A/security/monitoring", method: "GET", path: `/api/admin/projects/${pA}/security/monitoring`, minScope: "read", allowProjA: true },
+      { name: "PUT /projects/A/security/attack-mode", method: "PUT", path: `/api/admin/projects/${pA}/security/attack-mode`, body: { manual: false }, minScope: "admin", allowProjA: true },
+      // Project B routes: must be forbidden for projATok
+      { name: "GET /projects/B", method: "GET", path: `/api/admin/projects/${pB}`, minScope: "read", allowProjA: false },
+      { name: "PATCH /projects/B", method: "PATCH", path: `/api/admin/projects/${pB}`, body: { name: "Hacked" }, minScope: "draft", allowProjA: false },
+      { name: "GET /projects/B/campaigns", method: "GET", path: `/api/admin/projects/${pB}/campaigns`, minScope: "read", allowProjA: false },
+    ];
+
+    const rank = { read: 1, draft: 2, admin: 3 } as const;
+
+    for (const tc of cases) {
+      // Test read, draft, admin tokens
+      for (const [scopeName, tok] of [
+        ["read", readTok],
+        ["draft", draftTok],
+        ["admin", adminTok],
+      ] as const) {
+        const res = await bearerFetch(tok, tc.path, { method: tc.method, body: tc.body });
+        if (rank[scopeName] < rank[tc.minScope]) {
+          expect(res.status, `${tc.name} with ${scopeName}`).toBe(403);
+          const json = (await res.json()) as { error: string };
+          expect(json.error, `${tc.name} with ${scopeName}`).toBe("insufficient_scope");
+        } else {
+          if (res.status === 403) {
+            const json = (await res.json()) as { error: string };
+            expect(json.error, `${tc.name} with ${scopeName} should not fail scope`).not.toBe("insufficient_scope");
+          }
+        }
+      }
+
+      // Test projectA-restricted admin token
+      const projRes = await bearerFetch(projATok, tc.path, { method: tc.method, body: tc.body });
+      if (!tc.allowProjA) {
+        expect(projRes.status, `${tc.name} with projATok`).toBe(403);
+        const json = (await projRes.json()) as { error: string };
+        expect(json.error, `${tc.name} with projATok`).toBe("project_forbidden");
+      } else {
+        if (projRes.status === 403) {
+          const json = (await projRes.json()) as { error: string };
+          expect(json.error, `${tc.name} with projATok should not fail project`).not.toBe("project_forbidden");
+        }
+      }
+    }
+  });
+
+  it("clash: project-A restricted token cannot read, list, or mutate project-B even with identical emails and IDs", async () => {
+    const tokA = (
+      await createToken(cookie, { label: "Alpha only", scope: "admin", project_id: fx.projectA })
+    ).token;
+
+    // GET /projects returns ONLY alpha, never beta-proj
+    const listRes = await bearerFetch(tokA, "/api/admin/projects");
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { rows: { id: string }[] };
+    expect(listBody.rows.map((r) => r.id)).toEqual([fx.projectA]);
+
+    // Reading project B's subscriber, campaign, sender, category, or overview -> 403 project_forbidden
+    for (const path of [
+      `/api/admin/projects/${fx.projectB}`,
+      `/api/admin/projects/${fx.projectB}/overview`,
+      `/api/admin/projects/${fx.projectB}/subscribers`,
+      `/api/admin/projects/${fx.projectB}/campaigns/${fx.sharedCampaignId}`,
+      `/api/admin/projects/${fx.projectB}/senders/${fx.sharedSenderId}`,
+      `/api/admin/projects/${fx.projectB}/categories/${fx.sharedCategoryId}`,
+      `/api/admin/projects/${fx.projectB}/email/overview`,
+      `/api/admin/email/overview?project=${fx.projectB}`,
+      `/api/admin/config/export?project=${fx.projectB}`,
+    ]) {
+      const r = await bearerFetch(tokA, path);
+      expect(r.status, path).toBe(403);
+      expect(((await r.json()) as { error: string }).error).toBe("project_forbidden");
+    }
+
+    // Mutating project B's shared campaign or subscriber -> 403 project_forbidden
+    const patchB = await bearerFetch(tokA, `/api/admin/projects/${fx.projectB}/campaigns/${fx.sharedCampaignId}`, {
+      method: "PATCH",
+      body: { subject: "Tampered B" },
+    });
+    expect(patchB.status).toBe(403);
+
+    const delSubB = await bearerFetch(
+      tokA,
+      `/api/admin/projects/${fx.projectB}/subscribers/${fx.sharedSubscriberId}`,
+      { method: "DELETE" },
+    );
+    expect(delSubB.status).toBe(403);
+
+    // Verify project A operations work and project B's identical IDs remain untouched
+    const patchA = await bearerFetch(tokA, `/api/admin/projects/${fx.projectA}/campaigns/${fx.sharedCampaignId}`, {
+      method: "PATCH",
+      body: { subject: "Updated A Only" },
+    });
+    expect(patchA.status).toBe(200);
+
+    const checkB = await SELF.fetch(
+      `https://example.com/api/admin/projects/${fx.projectB}/campaigns/${fx.sharedCampaignId}`,
+      { headers: { cookie } },
+    );
+    expect(checkB.status).toBe(200);
+    const campB = (await checkB.json()) as { campaign: { subject: string } };
+    expect(campB.campaign.subject).toBe("Beta Project Issue 1");
+  });
+});

@@ -1,0 +1,424 @@
+/**
+ * Centralized scope and project-restriction policy for every Admin API route (design/22-cli-and-agents.md 22.1).
+ */
+import type { AdminTokenScope } from "./data";
+import { fail, type Json } from "./http";
+
+const SCOPE_RANK: Record<AdminTokenScope, number> = {
+  read: 1,
+  draft: 2,
+  admin: 3,
+};
+
+export function isValidAdminScope(value: unknown): value is AdminTokenScope {
+  return value === "read" || value === "draft" || value === "admin";
+}
+
+export function scopeSatisfies(actual: AdminTokenScope, required: AdminTokenScope): boolean {
+  return SCOPE_RANK[actual] >= SCOPE_RANK[required];
+}
+
+export interface AdminPrincipal {
+  kind: "session" | "token";
+  scope: AdminTokenScope;
+  projectId: string | null;
+  tokenId?: string;
+  label?: string;
+  prefix?: string;
+  expiresAt?: number | null;
+}
+
+export type BodyGuardKind = "config_import" | "project_patch" | "sequence_create";
+
+export interface AdminRoutePolicy {
+  requiredScope: AdminTokenScope;
+  /**
+   * - "any": allowed for any valid token regardless of project_id (handlers still scope data if needed)
+   * - "instance": requires an unscoped token (projectId === null)
+   * - string: requires token.projectId === null || token.projectId === projectAccess
+   */
+  projectAccess: "any" | "instance" | string;
+  bodyGuard?: BodyGuardKind;
+}
+
+function classifyProjectSubpath(method: string, subPath: string): {
+  requiredScope: AdminTokenScope;
+  bodyGuard?: BodyGuardKind;
+} {
+  const m = method.toUpperCase();
+
+  // Email dashboard (project view)
+  if (subPath.startsWith("/email")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    return { requiredScope: "admin" };
+  }
+
+  // Sequences
+  if (subPath === "/sequences" || subPath.startsWith("/sequences/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (subPath === "/sequences" && m === "POST") {
+      return { requiredScope: "draft", bodyGuard: "sequence_create" };
+    }
+    if (/^\/sequences\/presets\/[^/]+\/copy$/.test(subPath) && m === "POST") {
+      return { requiredScope: "draft", bodyGuard: "sequence_create" };
+    }
+    if (/^\/sequences\/[^/]+$/.test(subPath) && m === "PATCH") {
+      return { requiredScope: "draft" };
+    }
+    if (/^\/sequences\/[^/]+\/test-run$/.test(subPath) && m === "POST") {
+      return { requiredScope: "draft" };
+    }
+    // activate, pause, resume, delete, enrollments create/delete
+    return { requiredScope: "admin" };
+  }
+
+  // Project root: GET / PATCH / DELETE
+  if (subPath === "" || subPath === "/") {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (m === "PATCH") return { requiredScope: "draft", bodyGuard: "project_patch" };
+    return { requiredScope: "admin" };
+  }
+
+  // Project hosts
+  if (subPath === "/hosts" || subPath.startsWith("/hosts/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (m === "POST" || m === "DELETE") return { requiredScope: "draft" };
+    return { requiredScope: "admin" };
+  }
+
+  // Overview / stats / diagnostics / monitoring / suppressions (read-only on project mount)
+  if (
+    subPath === "/overview" ||
+    subPath === "/stats" ||
+    subPath === "/suppressions" ||
+    subPath === "/blocked-origins" ||
+    subPath === "/public-requests" ||
+    subPath === "/security/monitoring"
+  ) {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
+  // Subscribers: read only for read/draft; mutations require admin (22.1: cannot delete subscribers)
+  if (subPath === "/subscribers" || subPath === "/subscribers.csv" || subPath.startsWith("/subscribers/")) {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
+  // Senders
+  if (subPath === "/senders" || subPath.startsWith("/senders/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (subPath === "/senders" && m === "POST") return { requiredScope: "draft" };
+    if (/^\/senders\/[^/]+$/.test(subPath) && m === "PATCH") return { requiredScope: "draft" };
+    if (/^\/senders\/[^/]+\/check$/.test(subPath) && m === "POST") return { requiredScope: "draft" };
+    return { requiredScope: "admin" };
+  }
+
+  // Categories
+  if (subPath === "/categories" || subPath.startsWith("/categories/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (subPath === "/categories" && m === "POST") return { requiredScope: "draft" };
+    if (/^\/categories\/[^/]+$/.test(subPath) && m === "PATCH") return { requiredScope: "draft" };
+    // DELETE and /resume require admin
+    return { requiredScope: "admin" };
+  }
+
+  // Layouts
+  if (subPath === "/layouts" || subPath.startsWith("/layouts/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (subPath === "/layouts" && m === "POST") return { requiredScope: "draft" };
+    if (/^\/layouts\/[^/]+$/.test(subPath) && m === "PATCH") return { requiredScope: "draft" };
+    if (/^\/layouts\/[^/]+\/preview$/.test(subPath) && m === "POST") return { requiredScope: "draft" };
+    return { requiredScope: "admin" };
+  }
+
+  // Templates
+  if (subPath === "/templates" || subPath.startsWith("/templates/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (/^\/templates\/[^/]+$/.test(subPath) && m === "PUT") return { requiredScope: "draft" };
+    if (/^\/templates\/[^/]+\/(preview|test)$/.test(subPath) && m === "POST") return { requiredScope: "draft" };
+    return { requiredScope: "admin" };
+  }
+
+  // Page texts
+  if (subPath === "/pages" || subPath.startsWith("/pages/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (m === "PUT" || m === "DELETE") return { requiredScope: "draft" };
+    return { requiredScope: "admin" };
+  }
+
+  // Campaigns: draft/edit/preview/test allowed for draft; queue/batch/cancel/delete require admin
+  if (subPath === "/campaigns" || subPath.startsWith("/campaigns/")) {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read" };
+    if (subPath === "/campaigns" && m === "POST") return { requiredScope: "draft" };
+    if (/^\/campaigns\/[^/]+$/.test(subPath) && m === "PATCH") return { requiredScope: "draft" };
+    if (/^\/campaigns\/[^/]+\/(preview|test)$/.test(subPath) && m === "POST") return { requiredScope: "draft" };
+    return { requiredScope: "admin" };
+  }
+
+  // Reconfirm campaigns: GET read, POST admin
+  if (subPath === "/reconfirm" || subPath.startsWith("/reconfirm/")) {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
+  // Outbox: GET read, DELETE admin
+  if (subPath === "/outbox" || subPath.startsWith("/outbox/")) {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
+  // History: GET read, POST revert admin
+  if (subPath === "/history" || subPath.startsWith("/history/")) {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
+  // Project attack mode
+  if (subPath === "/security/attack-mode") {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
+  return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+}
+
+export function classifyAdminRoute(
+  method: string,
+  rest: string,
+  url: URL,
+  defaultProjectId: string,
+): AdminRoutePolicy {
+  const m = method.toUpperCase();
+
+  // Whoami: any valid token or session
+  if (rest === "/whoami" && (m === "GET" || m === "HEAD")) {
+    return { requiredScope: "read", projectAccess: "any" };
+  }
+
+  // Security-sensitive admin management routes: always admin + instance-wide
+  if (
+    rest === "/tokens" ||
+    rest.startsWith("/tokens/") ||
+    rest === "/sessions" ||
+    rest.startsWith("/sessions/") ||
+    rest === "/logout-all" ||
+    rest === "/security/admin" ||
+    rest === "/security/totp" ||
+    rest.startsWith("/security/totp/")
+  ) {
+    return { requiredScope: "admin", projectAccess: "instance" };
+  }
+
+  // Setup routes
+  if (rest === "/setup/status" && (m === "GET" || m === "HEAD")) {
+    return { requiredScope: "read", projectAccess: "instance" };
+  }
+  if (rest === "/setup" || rest.startsWith("/setup/")) {
+    return { requiredScope: "admin", projectAccess: "instance" };
+  }
+
+  // Instance & adapters
+  if (rest === "/instance") {
+    return m === "GET" || m === "HEAD"
+      ? { requiredScope: "read", projectAccess: "any" }
+      : { requiredScope: "admin", projectAccess: "instance" };
+  }
+  if (rest === "/adapters" && (m === "GET" || m === "HEAD")) {
+    return { requiredScope: "read", projectAccess: "any" };
+  }
+
+  // Email dashboard (instance mount; ?project= narrows or is forced to token.projectId)
+  if (rest.startsWith("/email")) {
+    const qProject = url.searchParams.get("project")?.trim() || "";
+    return {
+      requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin",
+      projectAccess: qProject || "any",
+    };
+  }
+
+  // All-projects overview
+  if (rest === "/projects/overview" || rest === "/overview/all") {
+    return { requiredScope: "read", projectAccess: "instance" };
+  }
+
+  // Projects collection
+  if (rest === "/projects") {
+    if (m === "GET" || m === "HEAD") return { requiredScope: "read", projectAccess: "any" };
+    if (m === "POST") return { requiredScope: "draft", projectAccess: "instance" };
+    return { requiredScope: "admin", projectAccess: "instance" };
+  }
+
+  // Project-scoped routes: /projects/:projectId[/...]
+  const projectMatch = /^\/projects\/([a-z0-9][a-z0-9-]{0,31})(\/.*)?$/.exec(rest);
+  if (projectMatch) {
+    const targetProjectId = projectMatch[1]!;
+    const subPath = projectMatch[2] ?? "";
+    const sub = classifyProjectSubpath(m, subPath);
+    return {
+      requiredScope: sub.requiredScope,
+      projectAccess: targetProjectId,
+      bodyGuard: sub.bodyGuard,
+    };
+  }
+
+  // Global suppressions, history, settings, connections, disposable domains
+  if (
+    rest === "/suppressions" ||
+    rest === "/suppressions.csv" ||
+    rest.startsWith("/suppressions/") ||
+    rest === "/history" ||
+    rest.startsWith("/history/") ||
+    rest === "/settings" ||
+    rest === "/connections" ||
+    rest.startsWith("/connections/") ||
+    rest === "/security/disposable-domains" ||
+    rest.startsWith("/security/disposable-domains/")
+  ) {
+    return {
+      requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin",
+      projectAccess: "instance",
+    };
+  }
+
+  // Config export / import
+  if (rest === "/config/export") {
+    const qProject = url.searchParams.get("project")?.trim() || "";
+    return {
+      requiredScope: "read",
+      projectAccess: qProject || "instance",
+    };
+  }
+  if (rest === "/config/import") {
+    return {
+      requiredScope: "draft",
+      projectAccess: "instance",
+      bodyGuard: "config_import",
+    };
+  }
+
+  // Legacy unprefixed default-project routes
+  if (
+    rest === "/overview" ||
+    rest === "/subscribers" ||
+    rest === "/subscribers.csv" ||
+    rest.startsWith("/subscribers/") ||
+    rest === "/campaigns" ||
+    rest.startsWith("/campaigns/") ||
+    rest === "/outbox" ||
+    rest.startsWith("/outbox/")
+  ) {
+    const sub = classifyProjectSubpath(m, rest);
+    return {
+      requiredScope: sub.requiredScope,
+      projectAccess: defaultProjectId,
+      bodyGuard: sub.bodyGuard,
+    };
+  }
+
+  // Legacy project-parameterized security & send API key routes
+  if (
+    rest === "/security/turnstile" ||
+    rest === "/security/attack-mode" ||
+    rest === "/api-keys" ||
+    rest.startsWith("/api-keys/")
+  ) {
+    const targetProject = url.searchParams.get("project")?.trim() || defaultProjectId;
+    return {
+      requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin",
+      projectAccess: targetProject,
+    };
+  }
+
+  // Unknown route: fail closed on mutations, allow GET to reach 404
+  return {
+    requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin",
+    projectAccess: "instance",
+  };
+}
+
+/** Check principal scope and project restriction against route policy. Returns a 403 Response if denied, or null if allowed. */
+export function enforceAdminRoutePolicy(
+  principal: AdminPrincipal,
+  policy: AdminRoutePolicy,
+): Response | null {
+  if (principal.projectId !== null) {
+    if (policy.projectAccess === "instance") {
+      return fail("project_forbidden", 403, {
+        allowed_project: principal.projectId,
+      });
+    }
+    if (policy.projectAccess !== "any" && policy.projectAccess !== principal.projectId) {
+      return fail("project_forbidden", 403, {
+        allowed_project: principal.projectId,
+        requested_project: policy.projectAccess,
+      });
+    }
+  }
+
+  if (!scopeSatisfies(principal.scope, policy.requiredScope)) {
+    return fail("insufficient_scope", 403, {
+      required_scope: policy.requiredScope,
+      token_scope: principal.scope,
+    });
+  }
+
+  return null;
+}
+
+/**
+ * Inspect whether a `PATCH /projects/:id` body attempts to archive the project or disable confirmation.
+ * Draft-scoped tokens cannot archive projects or turn off confirmation (design 22.1).
+ */
+export function projectPatchRequiresAdmin(body: Json): boolean {
+  if (body.status === "archived") return true;
+  const cfg = body.config;
+  if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
+    const conf = (cfg as Json).confirmation;
+    if (conf && typeof conf === "object" && !Array.isArray(conf)) {
+      const c = conf as Json;
+      if (c.default === "off" || c.attack_fallback === false) return true;
+      if (c.by_source && typeof c.by_source === "object" && !Array.isArray(c.by_source)) {
+        for (const v of Object.values(c.by_source as Json)) {
+          if (v === "off") return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Enforce payload-dependent guardrails for draft-scoped tokens.
+ * Returns a 403 Response if the body escalates beyond `draft`, or null if allowed.
+ */
+export function enforceBodyGuard(
+  principal: AdminPrincipal,
+  guard: BodyGuardKind | undefined,
+  body: Json | null,
+): Response | null {
+  if (!guard || scopeSatisfies(principal.scope, "admin")) return null;
+  if (!body) return null;
+
+  if (guard === "config_import") {
+    if (body.dry_run !== true) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "config/import without dry_run: true requires admin scope",
+      });
+    }
+  } else if (guard === "project_patch") {
+    if (projectPatchRequiresAdmin(body)) {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "archiving a project or disabling confirmation requires admin scope",
+      });
+    }
+  } else if (guard === "sequence_create") {
+    if (typeof body.status === "string" && body.status.trim().toLowerCase() === "active") {
+      return fail("insufficient_scope", 403, {
+        required_scope: "admin",
+        token_scope: principal.scope,
+        detail: "creating an active sequence requires admin scope",
+      });
+    }
+  }
+
+  return null;
+}

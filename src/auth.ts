@@ -16,6 +16,18 @@ import {
   writeAdminPassword,
   writeAdminSessionGeneration,
 } from "./data/admin-auth";
+import {
+  getAdminTokenByHash,
+  insertAdminToken,
+  revokeAllAdminTokens,
+  touchAdminToken,
+  type AdminTokenRow,
+  type AdminTokenScope,
+} from "./data/admin-tokens";
+import type { AdminPrincipal } from "./admin-scopes";
+
+export const ADMIN_TOKEN_PREFIX = "bydel_at_";
+export const MAX_ADMIN_TOKEN_TTL_SEC = 365 * 86_400; // 1 year
 
 const COOKIE = "bydel_admin";
 const ITERATIONS = 100_000; // Cloudflare Workers Web Crypto PBKDF2 ceiling.
@@ -128,12 +140,13 @@ export async function checkAdminPassword(state: AdminPasswordState, password: st
   return timingSafeEqual(enc.encode(given), enc.encode(expected));
 }
 
-/** Store a new admin password. Returns the new generation, which ends every older session. */
+/** Store a new admin password. Returns the new generation, which ends every older session and CLI token. */
 export async function setAdminPassword(env: Env, state: AdminPasswordState, password: string): Promise<number> {
   const nowSec = Math.floor(Date.now() / 1000);
   const generation = Math.max(nowSec, state.generation + 1);
   await writeAdminPassword(env, await hashPassword(password), generation);
   await revokeAllAdminSessions(env, nowSec);
+  await revokeAllAdminTokens(env, nowSec);
   return generation;
 }
 
@@ -326,44 +339,162 @@ export async function isAdmin(
   return verifySession(env, sessionToken(request), current.generation, opts);
 }
 
+export function extractBearerToken(request: Request): string | null {
+  const auth = request.headers.get("authorization");
+  if (!auth) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+  return match ? match[1]! : null;
+}
+
+/** Mint a new scoped admin API token (`bydel_at_<32-byte-b64url>`). Plaintext is returned once and never stored. */
+export async function mintAdminToken(
+  env: Env,
+  opts: {
+    label: string;
+    scope: AdminTokenScope;
+    projectId?: string | null;
+    expiresInSec?: number | null;
+    nowSec?: number;
+  },
+): Promise<{ token: string; record: Omit<AdminTokenRow, "token_hash"> }> {
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const randomBytes = crypto.getRandomValues(new Uint8Array(32));
+  const rawToken = `${ADMIN_TOKEN_PREFIX}${b64url(randomBytes)}`;
+  const tokenHash = await sha256Hex(rawToken);
+  const prefix = rawToken.slice(0, 16);
+  const id = crypto.randomUUID();
+  const expiresAt =
+    typeof opts.expiresInSec === "number" && opts.expiresInSec > 0
+      ? nowSec + Math.min(Math.floor(opts.expiresInSec), MAX_ADMIN_TOKEN_TTL_SEC)
+      : null;
+
+  await insertAdminToken(env, {
+    id,
+    token_hash: tokenHash,
+    prefix,
+    label: opts.label,
+    scope: opts.scope,
+    project_id: opts.projectId ?? null,
+    created_at: nowSec,
+    expires_at: expiresAt,
+  });
+
+  return {
+    token: rawToken,
+    record: {
+      id,
+      prefix,
+      label: opts.label,
+      scope: opts.scope,
+      project_id: opts.projectId ?? null,
+      created_at: nowSec,
+      expires_at: expiresAt,
+      last_used_at: null,
+      revoked_at: null,
+    },
+  };
+}
+
+export type AdminAuthResult =
+  | { ok: true; principal: AdminPrincipal }
+  | { ok: false; response: Response };
+
 /**
- * Mutations must carry the custom header as well as the cookie. While the default password is in use, only
- * routes that pass `allowDefaultPassword` work; everything else answers `password_change_required`.
+ * Authenticate an admin request via either `Authorization: Bearer <token>` (no CSRF header needed)
+ * or the `bydel_admin` session cookie (CSRF header required on non-GET/HEAD writes).
+ */
+export async function authenticateAdmin(
+  request: Request,
+  env: Env,
+  opts: { allowDefaultPassword?: boolean; state?: AdminPasswordState; nowSec?: number } = {},
+): Promise<AdminAuthResult> {
+  const state = opts.state ?? (await adminPasswordState(env));
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+
+  const bearer = extractBearerToken(request);
+  if (bearer !== null) {
+    if (!bearer.startsWith(ADMIN_TOKEN_PREFIX) || bearer.length < ADMIN_TOKEN_PREFIX.length + 20) {
+      return { ok: false, response: fail("invalid_token", 401) };
+    }
+    const tokenHash = await sha256Hex(bearer);
+    const row = await getAdminTokenByHash(env, tokenHash);
+    if (!row) return { ok: false, response: fail("invalid_token", 401) };
+    if (row.revoked_at !== null) return { ok: false, response: fail("token_revoked", 401) };
+    if (row.expires_at !== null && row.expires_at <= nowSec) {
+      return { ok: false, response: fail("token_expired", 401) };
+    }
+    if (state.isDefault && !opts.allowDefaultPassword) {
+      return { ok: false, response: fail("password_change_required", 403) };
+    }
+    if (row.last_used_at === null || nowSec > row.last_used_at) {
+      await touchAdminToken(env, row.id, nowSec);
+    }
+    return {
+      ok: true,
+      principal: {
+        kind: "token",
+        scope: row.scope,
+        projectId: row.project_id,
+        tokenId: row.id,
+        label: row.label,
+        prefix: row.prefix,
+        expiresAt: row.expires_at,
+      },
+    };
+  }
+
+  const check = await verifySessionDetailed(env, sessionToken(request), state.generation, {
+    nowSec,
+  });
+  if (!check.valid) {
+    if (check.reason === "expired_idle" || check.reason === "expired_absolute") {
+      return { ok: false, response: fail(check.reason, 401) };
+    }
+    return { ok: false, response: fail("unauthorized", 401) };
+  }
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && request.headers.get(ADMIN_HEADER) !== "1") {
+    return { ok: false, response: fail("missing_admin_header", 403) };
+  }
+  if (state.isDefault && !opts.allowDefaultPassword) {
+    return { ok: false, response: fail("password_change_required", 403) };
+  }
+  return {
+    ok: true,
+    principal: {
+      kind: "session",
+      scope: "admin",
+      projectId: null,
+    },
+  };
+}
+
+/**
+ * Mutations must carry the custom header as well as the cookie (or a valid Bearer token).
+ * While the default password is in use, only routes that pass `allowDefaultPassword` work;
+ * everything else answers `password_change_required`.
  */
 export async function requireAdmin(
   request: Request,
   env: Env,
   opts: { allowDefaultPassword?: boolean; state?: AdminPasswordState; nowSec?: number } = {},
 ): Promise<Response | null> {
-  const state = opts.state ?? (await adminPasswordState(env));
-  const check = await verifySessionDetailed(env, sessionToken(request), state.generation, {
-    nowSec: opts.nowSec,
-  });
-  if (!check.valid) {
-    if (check.reason === "expired_idle" || check.reason === "expired_absolute") {
-      return fail(check.reason, 401);
-    }
-    return fail("unauthorized", 401);
-  }
-  const method = request.method.toUpperCase();
-  if (method !== "GET" && method !== "HEAD" && request.headers.get(ADMIN_HEADER) !== "1") {
-    return fail("missing_admin_header", 403);
-  }
-  if (state.isDefault && !opts.allowDefaultPassword) return fail("password_change_required", 403);
-  return null;
+  const res = await authenticateAdmin(request, env, opts);
+  return res.ok ? null : res.response;
 }
 
-/** End all admin sessions everywhere by bumping session generation and revoking all session rows. */
+/** End all admin sessions and CLI tokens everywhere by bumping session generation and revoking all rows. */
 export async function revokeAllSessions(
   env: Env,
   state: AdminPasswordState,
-  opts: { nowSec?: number } = {},
-): Promise<{ generation: number; revokedCount: number }> {
+  opts: { nowSec?: number; revokeTokens?: boolean } = {},
+): Promise<{ generation: number; revokedCount: number; revokedTokens: number }> {
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
   const generation = Math.max(nowSec, state.generation + 1);
   await writeAdminSessionGeneration(env, generation);
   const revokedCount = await revokeAllAdminSessions(env, nowSec);
-  return { generation, revokedCount };
+  const revokedTokens = opts.revokeTokens === false ? 0 : await revokeAllAdminTokens(env, nowSec);
+  return { generation, revokedCount, revokedTokens };
 }
 
 /** Check if the caller's IP (or the global login bucket) is currently locked out. */

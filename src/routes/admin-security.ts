@@ -4,12 +4,16 @@ import {
   ADMIN_SETTING_KEYS,
   DEFAULT_PROJECT_ID,
   deleteAdminSettings,
+  getAdminTokenById,
   getInstance,
+  getProject,
   listActiveAdminSessions,
+  listAdminTokens,
   normalizeEmail,
   readAdminSecuritySettings,
   recordConfigHistory,
   revokeAdminSession,
+  revokeAdminToken,
   writeAdminSettings,
 } from "../data";
 import {
@@ -22,14 +26,17 @@ import {
   LOCKOUT_BASE_SEC,
   LOCKOUT_MAX_ATTEMPTS,
   LOCKOUT_WINDOW_SEC,
+  MAX_ADMIN_TOKEN_TTL_SEC,
   MAX_SESSION_SEC,
   MIN_SESSION_ABSOLUTE_SEC,
   MIN_SESSION_IDLE_SEC,
+  mintAdminToken,
   revokeAllSessions,
   sanitizeUserAgent,
   sessionCookie,
   sessionToken,
 } from "../auth";
+import { isValidAdminScope } from "../admin-scopes";
 import { decryptString, encryptString } from "../delivery/secrets";
 import { esc, fail, json, ok, readJson, str } from "../http";
 import { sendMessage } from "../mail";
@@ -101,16 +108,28 @@ export async function handleAdminSecurityRoutes(
   if ((rest === "/sessions/revoke-all" || rest === "/logout-all") && method === "POST") {
     const body = (await readJson(request)) ?? {};
     const keepCurrent = body.keep_current === true;
+    const revokeTokens = body.revoke_tokens !== false;
     const state = await adminPasswordState(env);
-    const { generation, revokedCount } = await revokeAllSessions(env, state);
+    const { generation, revokedCount, revokedTokens } = await revokeAllSessions(env, state, {
+      revokeTokens,
+    });
     if (keepCurrent) {
       const issued = await issueAdminSession(env, request, generation);
       return jsonWithCookie(
-        { ok: true, revoked: revokedCount, kept_current: true, session_expires_at: issued.expiresAt },
+        {
+          ok: true,
+          revoked: revokedCount,
+          revoked_tokens: revokedTokens,
+          kept_current: true,
+          session_expires_at: issued.expiresAt,
+        },
         sessionCookie(issued.token, issued.maxAgeSec),
       );
     }
-    return jsonWithCookie({ ok: true, revoked: revokedCount, kept_current: false }, clearCookie());
+    return jsonWithCookie(
+      { ok: true, revoked: revokedCount, revoked_tokens: revokedTokens, kept_current: false },
+      clearCookie(),
+    );
   }
 
   const sessMatch = /^\/sessions\/([a-f0-9-]{36})$/.exec(rest);
@@ -302,6 +321,120 @@ export async function handleAdminSecurityRoutes(
       ADMIN_SETTING_KEYS.totpRecoveryHashes,
     ]);
     return json({ ok: true, enabled: false });
+  }
+
+  // --- scoped admin API tokens (design/22-cli-and-agents.md 22.1) -------
+  if (rest === "/tokens") {
+    if (method === "GET") {
+      const url = new URL(request.url);
+      const includeRevoked = url.searchParams.get("include_revoked") === "1";
+      const rows = await listAdminTokens(env, { includeRevoked });
+      return json({
+        ok: true,
+        tokens: rows.map((r) => ({
+          id: r.id,
+          prefix: r.prefix,
+          label: r.label,
+          scope: r.scope,
+          project_id: r.project_id,
+          created_at: r.created_at,
+          expires_at: r.expires_at,
+          last_used_at: r.last_used_at,
+          revoked_at: r.revoked_at,
+        })),
+      });
+    }
+    if (method === "POST") {
+      const body = await readJson(request);
+      if (!body) return fail("invalid_body", 400);
+      const label = str(body.label, 120);
+      if (!label) return fail("label_required", 400);
+
+      const scopeRaw = body.scope === undefined ? "draft" : str(body.scope, 20).toLowerCase();
+      if (!isValidAdminScope(scopeRaw)) {
+        return fail("invalid_scope", 400, { allowed: ["read", "draft", "admin"] });
+      }
+
+      let projectId: string | null = null;
+      if (body.project_id !== undefined && body.project_id !== null && str(body.project_id, 64) !== "") {
+        projectId = str(body.project_id, 64);
+        const proj = await getProject(env, projectId);
+        if (!proj) return fail("unknown_project", 404);
+      }
+
+      let expiresInSec: number | null = null;
+      if (body.expires_in !== undefined && body.expires_in !== null) {
+        const v = Number(body.expires_in);
+        if (!Number.isInteger(v) || v < 60 || v > MAX_ADMIN_TOKEN_TTL_SEC) {
+          return fail("invalid_expires_in", 400, { min: 60, max: MAX_ADMIN_TOKEN_TTL_SEC });
+        }
+        expiresInSec = v;
+      }
+
+      const minted = await mintAdminToken(env, {
+        label,
+        scope: scopeRaw,
+        projectId,
+        expiresInSec,
+      });
+
+      await recordConfigHistory(env, {
+        projectId,
+        entity: "admin_token",
+        entityId: minted.record.id,
+        before: null,
+        after: {
+          id: minted.record.id,
+          prefix: minted.record.prefix,
+          label: minted.record.label,
+          scope: minted.record.scope,
+          project_id: minted.record.project_id,
+          expires_at: minted.record.expires_at,
+        },
+      });
+
+      return json({ ok: true, token: minted.token, record: minted.record }, 201);
+    }
+  }
+
+  const tokenMatch = /^\/tokens\/([a-f0-9-]{36})(\/revoke)?$/.exec(rest);
+  if (tokenMatch) {
+    const tokenId = tokenMatch[1]!;
+    const action = tokenMatch[2] ?? "";
+    if (action === "" && method === "GET") {
+      const row = await getAdminTokenById(env, tokenId);
+      if (!row) return fail("not_found", 404);
+      return json({
+        ok: true,
+        record: {
+          id: row.id,
+          prefix: row.prefix,
+          label: row.label,
+          scope: row.scope,
+          project_id: row.project_id,
+          created_at: row.created_at,
+          expires_at: row.expires_at,
+          last_used_at: row.last_used_at,
+          revoked_at: row.revoked_at,
+        },
+      });
+    }
+    if ((action === "" && method === "DELETE") || (action === "/revoke" && method === "POST")) {
+      const before = await getAdminTokenById(env, tokenId);
+      if (!before) return fail("not_found", 404);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const revoked = await revokeAdminToken(env, tokenId, nowSec);
+      if (revoked) {
+        await recordConfigHistory(env, {
+          projectId: before.project_id,
+          entity: "admin_token",
+          entityId: tokenId,
+          before: { id: before.id, prefix: before.prefix, label: before.label, scope: before.scope, revoked_at: null },
+          after: { id: before.id, prefix: before.prefix, label: before.label, scope: before.scope, revoked_at: nowSec },
+        });
+      }
+      return ok({ id: tokenId, revoked: true });
+    }
   }
 
   return null;

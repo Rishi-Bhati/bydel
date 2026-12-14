@@ -18,10 +18,11 @@ import {
 } from "../data";
 import {
   adminPasswordState,
-  requireAdmin,
+  authenticateAdmin,
   sha256Hex,
   timingSafeEqual,
 } from "../auth";
+import { enforceAdminRoutePolicy } from "../admin-scopes";
 import { DEFAULT_PROJECT_CONFIG, isValidProjectSlug, parseProjectConfig } from "../config";
 import { listAdapters } from "../adapters/registry";
 import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
@@ -147,7 +148,12 @@ export async function handleSetupApi(
   // Status allows the default password so the /setup UI can show the password step first.
   if (rest === "/setup/status" && method === "GET") {
     const state = await adminPasswordState(env);
-    const denied = await requireAdmin(request, env, { allowDefaultPassword: true, state });
+    const authRes = await authenticateAdmin(request, env, { allowDefaultPassword: true, state });
+    if (!authRes.ok) return authRes.response;
+    const denied = enforceAdminRoutePolicy(authRes.principal, {
+      requiredScope: "read",
+      projectAccess: "instance",
+    });
     if (denied) return denied;
     const [inst, connections, projects] = await Promise.all([
       getInstance(env),
@@ -173,8 +179,13 @@ export async function handleSetupApi(
     });
   }
 
-  // All remaining setup routes require a changed password + CSRF header.
-  const denied = await requireAdmin(request, env);
+  // All remaining setup routes require a changed password + admin scope + CSRF header (for cookie).
+  const authRes = await authenticateAdmin(request, env);
+  if (!authRes.ok) return authRes.response;
+  const denied = enforceAdminRoutePolicy(authRes.principal, {
+    requiredScope: "admin",
+    projectAccess: "instance",
+  });
   if (denied) return denied;
 
   const inst = await getInstance(env);
