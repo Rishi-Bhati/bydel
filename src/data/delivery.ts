@@ -1427,3 +1427,34 @@ export async function resetCampaignRecipientForResend(
   ).bind(now(), projectId, campaignId).run();
   return true;
 }
+
+/**
+ * Atomically record a single-use webhook replay token (e.g. Mailgun signature.token).
+ * Returns true if the token is fresh and was recorded, false if it was already seen.
+ */
+export async function consumeWebhookReplayToken(
+  env: Env,
+  connectionId: string,
+  token: string,
+  ttlSeconds = 1000,
+  nowIso = now(),
+): Promise<boolean> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${connectionId}|${token}`),
+  );
+  let tokenHash = "";
+  for (const b of new Uint8Array(digest)) tokenHash += b.toString(16).padStart(2, "0");
+  const expiresAt = new Date(Date.parse(nowIso) + ttlSeconds * 1000).toISOString();
+
+  // Opportunistic cleanup of expired tokens
+  await env.DB.prepare("DELETE FROM webhook_replay_tokens WHERE expires_at < ?").bind(nowIso).run();
+
+  const res = await env.DB.prepare(
+    `INSERT OR IGNORE INTO webhook_replay_tokens (token_hash, expires_at, created_at)
+     VALUES (?, ?, ?)`,
+  )
+    .bind(tokenHash, expiresAt, nowIso)
+    .run();
+  return ((res.meta.changes as number) ?? 0) > 0;
+}

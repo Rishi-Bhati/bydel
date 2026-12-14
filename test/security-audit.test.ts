@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { createClashContext, jsonPatch, jsonPost } from "./clash-helpers";
-import { addSuppression, getProject, updateProject } from "../src/data";
+import { addSuppression, getProject, isSuppressed, updateProject } from "../src/data";
 import { parseProjectConfig } from "../src/config";
+import { createValidatedConnection, handleConnectionWebhook } from "../src/delivery";
 
 describe("Security audit regressions", () => {
   it("Finding 1: blocks two-step Rule 11.4.7 bypass on unsubscribed addresses and browser source spoofing", async () => {
@@ -214,5 +215,61 @@ describe("Security audit regressions", () => {
     expect(rSuppressed.status).toBe(400);
     const suppRow = await db.subscriberByEmail("reconfirm-suppressed@example.com");
     expect(suppRow?.consent_method).toBe("single_opt_in");
+  });
+
+  it("Finding 4: rejects replayed Mailgun webhook (timestamp, token) with forged event-data", async () => {
+    await createClashContext({ withAdmin: false });
+    const signingKey = "mg-webhook-signing-key-test-1234";
+    const created = await createValidatedConnection(env, {
+      id: "mg-replay-test",
+      adapter: "mailgun",
+      label: "Mailgun Replay Test",
+      settings: { domain: "mg.example.com", region: "us" },
+      secrets: { api_key: "key-1234567890abcdef", webhook_signing_key: signingKey },
+    });
+    expect(created.ok).toBe(true);
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const token = "unique-mg-token-001";
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(signingKey),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(ts + token));
+    const signature = [...new Uint8Array(sigBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+    // First legitimate webhook (delivered) succeeds
+    const req1 = new Request("https://example.com/api/webhooks/mg-replay-test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        signature: { timestamp: ts, token, signature },
+        "event-data": { id: "ev-legit-1", event: "delivered", recipient: "ok@example.com", timestamp: Number(ts) },
+      }),
+    });
+    const res1 = await handleConnectionWebhook(env, "mg-replay-test", req1);
+    expect(res1.ok).toBe(true);
+
+    // Replay with the same (timestamp, token, signature) and forged complained event-data -> 401
+    const req2 = new Request("https://example.com/api/webhooks/mg-replay-test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        signature: { timestamp: ts, token, signature },
+        "event-data": {
+          id: "ev-forged-2",
+          event: "complained",
+          recipient: "victim-mg@example.com",
+          timestamp: Number(ts),
+        },
+      }),
+    });
+    const res2 = await handleConnectionWebhook(env, "mg-replay-test", req2);
+    expect(res2.ok).toBe(false);
+    expect(res2.status).toBe(401);
+    expect(await isSuppressed(env, "victim-mg@example.com")).toBe(false);
   });
 });
