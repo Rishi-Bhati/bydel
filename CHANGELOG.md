@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- The first-run setup page and the CLI authorize page rendered without styling; they now use the admin sign-in design.
 - The Docker image build failed on a missing embed bundle; `docker build` and Compose work again (image about 63 MB compressed).
 - The admin pages now carry the full security headers, and email previews render in a sandboxed frame.
 - The default layout's plain-text version had a literal `\n` instead of line breaks.
