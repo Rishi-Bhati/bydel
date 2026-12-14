@@ -35,8 +35,15 @@ export default {
       return withAdminSecurityHeaders(res);
     }
 
-    // First-run setup page (H11, design/14-self-hosting.md 14.3, 17.6).
-    if (path === "/setup") {
+    // First-run setup page and /setup/* static assets (H11, design/14-self-hosting.md 14.3, 17.6).
+    let decodedPathname = url.pathname;
+    try {
+      decodedPathname = decodeURIComponent(url.pathname);
+    } catch {
+      // Keep raw pathname if percent-encoding is malformed.
+    }
+    const setupCanonPath = decodedPathname.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+    if (setupCanonPath === "/setup" || setupCanonPath.startsWith("/setup/")) {
       return handleSetupPage(request, env, url);
     }
 

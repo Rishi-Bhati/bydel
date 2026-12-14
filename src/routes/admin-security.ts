@@ -19,7 +19,9 @@ import {
 import {
   adminPasswordState,
   checkAdminPassword,
+  checkLoginLockout,
   clearCookie,
+  clearLoginFailures,
   decodeVerifiedPayload,
   issueAdminSession,
   jsonWithCookie,
@@ -31,6 +33,7 @@ import {
   MIN_SESSION_ABSOLUTE_SEC,
   MIN_SESSION_IDLE_SEC,
   mintAdminToken,
+  recordLoginFailure,
   revokeAllSessions,
   sanitizeUserAgent,
   sessionCookie,
@@ -40,6 +43,7 @@ import { isValidAdminScope } from "../admin-scopes";
 import { decryptString, encryptString } from "../delivery/secrets";
 import { esc, fail, json, ok, readJson, str } from "../http";
 import { sendMessage } from "../mail";
+import { checkRateLimit } from "../ratelimit";
 import {
   buildTotpUri,
   generateRecoveryCodes,
@@ -268,6 +272,22 @@ export async function handleAdminSecurityRoutes(
   }
 
   if (rest === "/security/totp/enable" && method === "POST") {
+    const lock = await checkLoginLockout(env, request);
+    if (lock.locked) {
+      return json(
+        { ok: false, error: "account_locked", retry_after: lock.retryAfter },
+        429,
+        { "retry-after": String(lock.retryAfter) },
+      );
+    }
+    const rl = await checkRateLimit(env, request, "admin_totp_enable", 10, 900);
+    if (!rl.allowed) {
+      return json(
+        { ok: false, error: "too_many_attempts", retry_after: rl.retryAfter },
+        429,
+        { "retry-after": String(rl.retryAfter) },
+      );
+    }
     const body = await readJson(request);
     const code = str(body?.code, 32);
     if (!code) return fail("code_required", 400);
@@ -277,8 +297,19 @@ export async function handleAdminSecurityRoutes(
 
     const secret = await decryptString(env, sec.totpPendingEnc);
     const check = await verifyTotpCode(secret, code);
-    if (!check.valid || check.step === undefined) return fail("invalid_totp", 400);
+    if (!check.valid || check.step === undefined) {
+      const rec = await recordLoginFailure(env, request);
+      if (rec.locked) {
+        return json(
+          { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+          429,
+          { "retry-after": String(rec.retryAfter) },
+        );
+      }
+      return fail("invalid_totp", 400);
+    }
 
+    await clearLoginFailures(env, request);
     const recoveryCodes = generateRecoveryCodes();
     const hashes = await Promise.all(recoveryCodes.map((c) => hashRecoveryCode(c)));
     await writeAdminSettings(env, [
@@ -292,11 +323,37 @@ export async function handleAdminSecurityRoutes(
   }
 
   if (rest === "/security/totp/disable" && method === "POST") {
+    const lock = await checkLoginLockout(env, request);
+    if (lock.locked) {
+      return json(
+        { ok: false, error: "account_locked", retry_after: lock.retryAfter },
+        429,
+        { "retry-after": String(lock.retryAfter) },
+      );
+    }
+    const rl = await checkRateLimit(env, request, "admin_totp_disable", 10, 900);
+    if (!rl.allowed) {
+      return json(
+        { ok: false, error: "too_many_attempts", retry_after: rl.retryAfter },
+        429,
+        { "retry-after": String(rl.retryAfter) },
+      );
+    }
     const body = await readJson(request);
     const password = typeof body?.password === "string" ? body.password : "";
     if (!password) return fail("password_required", 400);
     const state = await adminPasswordState(env);
-    if (!(await checkAdminPassword(state, password))) return fail("invalid_password", 401);
+    if (!(await checkAdminPassword(state, password))) {
+      const rec = await recordLoginFailure(env, request);
+      if (rec.locked) {
+        return json(
+          { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+          429,
+          { "retry-after": String(rec.retryAfter) },
+        );
+      }
+      return fail("invalid_password", 401);
+    }
 
     const sec = await readAdminSecuritySettings(env);
     if (sec.totpEnabled && sec.totpSecretEnc) {
@@ -306,13 +363,34 @@ export async function handleAdminSecurityRoutes(
       if (code) {
         const secret = await decryptString(env, sec.totpSecretEnc);
         const check = await verifyTotpCode(secret, code, { lastAcceptedStep: sec.totpLastStep });
-        if (!check.valid) return fail("invalid_totp", 401);
+        if (!check.valid) {
+          const rec = await recordLoginFailure(env, request);
+          if (rec.locked) {
+            return json(
+              { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+              429,
+              { "retry-after": String(rec.retryAfter) },
+            );
+          }
+          return fail("invalid_totp", 401);
+        }
       } else {
         const idx = await matchRecoveryCode(recovery, sec.totpRecoveryHashes);
-        if (idx < 0) return fail("invalid_recovery_code", 401);
+        if (idx < 0) {
+          const rec = await recordLoginFailure(env, request);
+          if (rec.locked) {
+            return json(
+              { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+              429,
+              { "retry-after": String(rec.retryAfter) },
+            );
+          }
+          return fail("invalid_recovery_code", 401);
+        }
       }
     }
 
+    await clearLoginFailures(env, request);
     await deleteAdminSettings(env, [
       ADMIN_SETTING_KEYS.totpEnabled,
       ADMIN_SETTING_KEYS.totpSecretEnc,

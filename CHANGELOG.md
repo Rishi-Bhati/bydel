@@ -42,6 +42,10 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- `PATCH /api/admin/projects/:id` now enforces an explicit `draft`-scope allow-list on both the raw request body and the normalized/validated project fields, blocking `draft` tokens from changing project `status` (including whitespace-padded `" archived "`) or security-sensitive config keys (`cors_origins`, `public_signup`, `daily_share`, `confirmation`, `turnstile`, `rate_limits`, `attack_mode`, `security`, and any unknown future keys).
+- All `/setup/*` static assets (including `/setup/index.html` and `/setup/setup.js`) now pass through the Worker setup gate on both Cloudflare Workers and the Node runtime, enforcing admin security headers and `?token=` validation before setup and returning `410 Gone` after setup completes.
+- `POST /api/admin/security/totp/disable`, `POST /api/admin/security/totp/enable`, and `POST /api/admin/password` now enforce both per-endpoint rate limits (10 attempts / 15 min) and the shared sign-in lockout (`429 account_locked` after 5 consecutive failures).
+- The Node runtime now ignores `X-Forwarded-Proto` unless `TRUST_PROXY=true`, takes the right-most proxy-appended value when trusted, and strips arbitrary client-supplied ports from the `Host` header (preserving only the configured `SITE_ORIGIN` / `public_url` port or the server's listening port).
 - Cookie-authenticated `POST /api/admin/logout` now requires the `X-Bydel-Admin: 1` CSRF header, and the email dashboard message drawer now renders HTML previews through the sandboxed `emailPreviewFrame` helper instead of `srcdoc`.
 - Node runtime static asset serving now resolves files with `realpathSync` and refuses any symlink pointing outside the `public/` assets root.
 - All admin CSV export endpoints (`/api/admin/email/messages.csv`, `/api/admin/subscribers.csv`, `/api/admin/suppressions.csv`, and `/api/admin/projects/:id/subscribers.csv`) now send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
