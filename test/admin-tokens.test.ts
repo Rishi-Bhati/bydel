@@ -575,4 +575,98 @@ describe("22.1 Scoped Admin API tokens", () => {
     });
     expect(attackA.status).toBe(200);
   });
+
+  it("blocks draft tokens from editing active or paused sequences while allowing draft sequence edits", async () => {
+    const draftTok = (await createToken(cookie, { label: "Draft Seq", scope: "draft" })).token;
+    const adminTok = (await createToken(cookie, { label: "Admin Seq", scope: "admin" })).token;
+
+    // Draft token can create a draft sequence
+    const createRes = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/sequences`, {
+      method: "POST",
+      body: {
+        id: "welcome-flow",
+        name: "Welcome Flow",
+        trigger: "confirmed",
+        status: "draft",
+        steps: [
+          {
+            delay_minutes: 0,
+            category_id: fx.sharedCategoryId,
+            subject: "Welcome",
+            body_md: "Hello there",
+          },
+        ],
+      },
+    });
+    expect(createRes.status).toBe(201);
+
+    // Draft token can PATCH while status is draft
+    const patchDraft = await bearerFetch(draftTok, `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`, {
+      method: "PATCH",
+      body: { name: "Welcome Flow v2" },
+    });
+    expect(patchDraft.status).toBe(200);
+
+    // Draft token cannot activate
+    const activateByDraft = await bearerFetch(
+      draftTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow/activate`,
+      { method: "POST" },
+    );
+    expect(activateByDraft.status).toBe(403);
+    expect(((await activateByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Admin activates sequence
+    const activateByAdmin = await bearerFetch(
+      adminTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow/activate`,
+      { method: "POST" },
+    );
+    expect(activateByAdmin.status).toBe(200);
+
+    // Draft token CANNOT PATCH an active sequence
+    const patchActiveByDraft = await bearerFetch(
+      draftTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`,
+      {
+        method: "PATCH",
+        body: {
+          steps: [
+            {
+              delay_minutes: 0,
+              category_id: fx.sharedCategoryId,
+              subject: "Hijacked",
+              body_md: "Attacker body",
+            },
+          ],
+        },
+      },
+    );
+    expect(patchActiveByDraft.status).toBe(403);
+    expect(((await patchActiveByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Admin pauses sequence -> draft token still CANNOT PATCH a paused sequence
+    const pauseByAdmin = await bearerFetch(
+      adminTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow/pause`,
+      { method: "POST" },
+    );
+    expect(pauseByAdmin.status).toBe(200);
+
+    const patchPausedByDraft = await bearerFetch(
+      draftTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`,
+      { method: "PATCH", body: { name: "Tampered while paused" } },
+    );
+    expect(patchPausedByDraft.status).toBe(403);
+    expect(((await patchPausedByDraft.json()) as { error: string }).error).toBe("insufficient_scope");
+
+    // Admin CAN PATCH a non-draft sequence
+    const patchByAdmin = await bearerFetch(
+      adminTok,
+      `/api/admin/projects/${fx.projectA}/sequences/welcome-flow`,
+      { method: "PATCH", body: { name: "Admin Updated" } },
+    );
+    expect(patchByAdmin.status).toBe(200);
+  });
 });

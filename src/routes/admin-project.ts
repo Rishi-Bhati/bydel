@@ -143,7 +143,7 @@ export async function handleProjectAdmin(
 
   // --- sequences (Q1/Q3) -------------------------------------------------
   if (subPath === "/sequences" || subPath.startsWith("/sequences/")) {
-    const handled = await handleSequencesAdmin(request, env, url, project, subPath);
+    const handled = await handleSequencesAdmin(request, env, url, project, subPath, principal);
     if (handled) return handled;
     return fail("not_found", 404);
   }

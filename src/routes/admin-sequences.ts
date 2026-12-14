@@ -2,6 +2,7 @@
  * Project-scoped Admin API handlers for sequences (`/api/admin/projects/:projectId/sequences/*`).
  * Isolation rule 5.2: all project data goes through `sequenceScope(env, project.id)` and `src/sequences/`.
  */
+import { scopeSatisfies, type AdminPrincipal } from "../admin-scopes";
 import type { Env } from "../env";
 import { now } from "../env";
 import {
@@ -35,6 +36,7 @@ export async function handleSequencesAdmin(
   url: URL,
   project: ProjectRow,
   subPath: string,
+  principal: AdminPrincipal = { kind: "session", scope: "admin", projectId: null },
 ): Promise<Response | null> {
   if (subPath !== "/sequences" && !subPath.startsWith("/sequences/")) return null;
 
@@ -152,6 +154,15 @@ export async function handleSequencesAdmin(
     }
 
     if (method === "PATCH") {
+      const existing = await seqDb.getSequence(seqId);
+      if (!existing) return fail("not_found", 404);
+      if (existing.status !== "draft" && !scopeSatisfies(principal.scope, "admin")) {
+        return fail("insufficient_scope", 403, {
+          required_scope: "admin",
+          token_scope: principal.scope,
+          detail: "editing a non-draft sequence requires admin scope",
+        });
+      }
       const body = await readJson(request);
       if (!body) return fail("invalid_body");
       const res = await updateValidatedSequence(env, project.id, seqId, {
