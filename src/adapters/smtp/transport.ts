@@ -196,3 +196,17 @@ export const createWorkersSmtpTransport: SmtpTransportFactory = async (opts) => 
 
   return new WorkersSocketTransport(socket, opts.timeoutMs);
 };
+
+let defaultTransportFactory: SmtpTransportFactory = createWorkersSmtpTransport;
+
+/**
+ * Override the default SMTP transport factory.
+ * Used by non-Workers runtimes (such as `platform/node/`) to plug in a `node:net`/`node:tls` transport
+ * without bundling Node built-ins into the Cloudflare Worker.
+ */
+export function setDefaultSmtpTransportFactory(factory: SmtpTransportFactory): void {
+  defaultTransportFactory = factory;
+}
+
+/** Delegates to the active default SMTP transport factory (Workers sockets unless overridden). */
+export const defaultSmtpTransport: SmtpTransportFactory = (opts) => defaultTransportFactory(opts);
