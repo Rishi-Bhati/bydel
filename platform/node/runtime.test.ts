@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -522,6 +522,46 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
       expect(clientBRes.status).toBe(200);
     } finally {
       await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses symlinks in publicDir that resolve outside the assets root", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-assets-symlink-"));
+    try {
+      const publicDir = path.join(tmpDir, "public");
+      const outsideDir = path.join(tmpDir, "outside");
+      mkdirSync(publicDir);
+      mkdirSync(outsideDir);
+      writeFileSync(path.join(publicDir, "hello.txt"), "safe content", "utf8");
+      writeFileSync(path.join(outsideDir, "secret.txt"), "top secret", "utf8");
+      writeFileSync(path.join(outsideDir, "index.html"), "<h1>secret index</h1>", "utf8");
+
+      // Symlink pointing outside the assets root (both direct file and directory)
+      symlinkSync(path.join(outsideDir, "secret.txt"), path.join(publicDir, "leak.txt"));
+      symlinkSync(outsideDir, path.join(publicDir, "leak-dir"));
+      // Symlink staying inside the assets root should still work
+      symlinkSync(path.join(publicDir, "hello.txt"), path.join(publicDir, "alias.txt"));
+
+      const assets = createAssetsFetcher(publicDir);
+
+      const safeRes = await assets.fetch("http://127.0.0.1/hello.txt");
+      expect(safeRes.status).toBe(200);
+      expect(await safeRes.text()).toBe("safe content");
+
+      const insideAlias = await assets.fetch("http://127.0.0.1/alias.txt");
+      expect(insideAlias.status).toBe(200);
+      expect(await insideAlias.text()).toBe("safe content");
+
+      const leakFile = await assets.fetch("http://127.0.0.1/leak.txt");
+      expect(leakFile.status).toBe(404);
+
+      const leakDir = await assets.fetch("http://127.0.0.1/leak-dir");
+      expect(leakDir.status).toBe(404);
+
+      const leakDirIndex = await assets.fetch("http://127.0.0.1/leak-dir/index.html");
+      expect(leakDirIndex.status).toBe(404);
+    } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });

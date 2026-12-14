@@ -14,6 +14,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- Node runtime static asset serving now resolves files with `realpathSync` and refuses any symlink pointing outside the `public/` assets root.
 - All admin CSV export endpoints (`/api/admin/email/messages.csv`, `/api/admin/subscribers.csv`, `/api/admin/suppressions.csv`, and `/api/admin/projects/:id/subscribers.csv`) now send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
 - TypeScript, Rust, and Kotlin client SDKs now only open or return `challenge_url` values using `https://` (or `http://` on loopback), blocking `javascript:`, `file:`, and custom URI schemes.
 - `bydel` CLI now refuses plaintext `http://` URLs for non-loopback hosts unless `--insecure` is passed, and disables automatic redirect following (`redirect: "manual"`) so Bearer tokens are never forwarded to redirect targets.
