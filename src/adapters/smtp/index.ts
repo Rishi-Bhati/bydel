@@ -140,7 +140,20 @@ function isValidHostname(host: string): boolean {
   // Reject host:port while still allowing valid IPv6 literals (e.g. [2001:db8::1] or 2001:db8::1).
   if (host.includes(":")) {
     const bare = host.replace(/^\[|\]$/g, "");
-    return /^[0-9a-fA-F:]+$/.test(bare) && bare.includes(":");
+    try {
+      const u = new URL(`http://[${bare}]/`);
+      return u.hostname.startsWith("[") && u.hostname.endsWith("]");
+    } catch {
+      return false;
+    }
+  }
+  // Reject non-canonical IPv4 aliases (decimal, octal, hex, short forms like 2130706433, 0177.0.0.1, 0x7f000001, 127.1)
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return false;
+  if (/^(?:0[0-7]+|\d+|0x[0-9a-f]+)(?:\.(?:0[0-7]+|\d+|0x[0-9a-f]+)){1,3}$/i.test(host)) {
+    // Allow strictly canonical dotted-quad IPv4 (no leading zeros)
+    const parts = host.split(".");
+    if (parts.length !== 4) return false;
+    return parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
   }
   return true;
 }

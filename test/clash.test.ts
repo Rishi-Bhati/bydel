@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
-import { scope, type ProjectScope } from "../src/data";
+import { addSuppression, scope, type ProjectScope } from "../src/data";
 import { linkToken, newConfirmToken, nonceHash } from "../src/tokens";
 import { resetTurnstileTransport, setTurnstileTransport, TURNSTILE_TEST_KEYS } from "../src/turnstile";
 import {
@@ -3894,5 +3894,61 @@ describe("H11 clash suite: /setup project and test-email isolation", () => {
       true,
     );
     expect(outB.some((m) => m.subject.includes("Setup test email"))).toBe(false);
+  });
+
+  it("Audit #7: isolates email dashboard latency, connection health/webhooks, and suppression provenance across projects", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const nowIso = new Date().toISOString();
+
+    // 1. Send an immediate message from project A via shared default connection -> records latency for project A
+    const sendA = await ctx.adminFetch(
+      "/api/admin/setup/test-email",
+      jsonPost({ to: ctx.fixture.sharedEmail, project_id: ctx.fixture.projectA }),
+    );
+    expect(sendA.status).toBe(200);
+
+    // Insert a delivery_events row for project A on the default outbox connection
+    await env.DB.prepare(
+      `INSERT INTO delivery_events (connection_id, project_id, event_id, type, created_at)
+       VALUES ('outbox-default', ?, 'ev-audit7-a', 'delivered', ?)`,
+    )
+      .bind(ctx.fixture.projectA, nowIso)
+      .run();
+
+    // Project A sees latency samples and last_webhook_at; Project B sees neither
+    const ovA = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/email/overview?period=24h`)).json() as {
+      latency: Array<{ samples: number }>;
+    };
+    const ovB = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/email/overview?period=24h`)).json() as {
+      latency: Array<{ samples: number }>;
+    };
+    expect(ovA.latency.length).toBeGreaterThan(0);
+    expect(ovB.latency).toEqual([]);
+
+    const connA = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/email/connections`)).json() as {
+      rows: Array<{ id: string; last_webhook_at: string | null }>;
+    };
+    const connB = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/email/connections`)).json() as {
+      rows: Array<{ id: string; last_webhook_at: string | null }>;
+    };
+    const defA = connA.rows.find((c) => c.id === "outbox-default");
+    const defB = connB.rows.find((c) => c.id === "outbox-default");
+    expect(defA?.last_webhook_at).toBe(nowIso);
+    expect(defB?.last_webhook_at).toBeNull();
+
+    // 2. Global suppression attributed to project B for sharedEmail must NOT leak projectB's id to project A
+    await addSuppression(env, ctx.fixture.sharedEmail, "bounce", ctx.fixture.projectB);
+    const supA = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectA}/suppressions`)).json() as {
+      rows: Array<{ email: string; project_id: string | null }>;
+    };
+    const sharedRowA = supA.rows.find((r) => r.email === ctx.fixture.sharedEmail);
+    expect(sharedRowA).toBeTruthy();
+    expect(sharedRowA?.project_id).toBeNull();
+
+    const supB = await (await ctx.adminFetch(`/api/admin/projects/${ctx.fixture.projectB}/suppressions`)).json() as {
+      rows: Array<{ email: string; project_id: string | null }>;
+    };
+    const sharedRowB = supB.rows.find((r) => r.email === ctx.fixture.sharedEmail);
+    expect(sharedRowB?.project_id).toBe(ctx.fixture.projectB);
   });
 });

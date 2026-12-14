@@ -1237,7 +1237,7 @@ async function previewTemplateRoute(
   const renderedLayout = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
     preheader: renderedTpl.preheader,
-    contentHtml: renderMarkdown(renderedTpl.bodyMd),
+    contentHtml: renderedTpl.bodyHtml,
     contentText: renderText(renderedTpl.bodyMd),
     unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
     manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
@@ -1305,7 +1305,7 @@ async function testTemplateRoute(
   const rendered = renderLayout(resolved.layout.value, {
     subject: renderedTpl.subject,
     preheader: renderedTpl.preheader,
-    contentHtml: renderMarkdown(renderedTpl.bodyMd),
+    contentHtml: renderedTpl.bodyHtml,
     contentText: renderText(renderedTpl.bodyMd),
     unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
     manageUrl: `${origin}/p/${project.id}/manage?t=preview`,

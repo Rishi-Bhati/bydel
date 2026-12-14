@@ -19,6 +19,7 @@ import {
 } from "../adapters/types";
 import {
   applyBounceOrComplaintForProject,
+  consumeWebhookReplayToken,
   getConnection,
   getMessageByRemoteId,
   listConnections,
@@ -174,6 +175,9 @@ export async function handleConnectionWebhook(
   }
 
   const runtimeConn = await loadRuntimeConnection(env, connRow, { fetch: opts.fetch });
+  // Clone Mailgun webhook request so we can enforce single-use replay protection on signature.token
+  // after HMAC verification succeeds (Mailgun's HMAC covers timestamp+token, not event-data).
+  const mailgunClone = connRow.adapter === "mailgun" ? request.clone() : null;
 
   let events: DeliveryEvent[];
   try {
@@ -183,6 +187,20 @@ export async function handleConnectionWebhook(
       return { ok: false, status: 401, error: "invalid_signature" };
     }
     return { ok: false, status: 400, error: err instanceof Error ? err.message : "invalid_webhook" };
+  }
+
+  if (mailgunClone) {
+    let mgToken = "";
+    try {
+      const parsed = (await mailgunClone.json()) as { signature?: { token?: string; timestamp?: string } };
+      mgToken = `${parsed?.signature?.timestamp ?? ""}|${parsed?.signature?.token ?? ""}`;
+    } catch {
+      return { ok: false, status: 401, error: "invalid_signature" };
+    }
+    const fresh = await consumeWebhookReplayToken(env, connRow.id, mgToken, 1000, now());
+    if (!fresh) {
+      return { ok: false, status: 401, error: "invalid_signature" };
+    }
   }
 
   let processed = 0;

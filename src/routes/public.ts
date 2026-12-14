@@ -12,6 +12,7 @@ import {
 import {
   buildChannelFromVersion,
   DEFAULT_PROJECT_ID,
+  getInstance,
   getInstanceDefaults,
   isSuppressed,
   LIMITS,
@@ -43,8 +44,10 @@ import {
   type PageContext,
 } from "../pages";
 import {
+  allow,
   checkConfirmationThrottle,
   checkPublicRateLimit,
+  checkRateLimit,
   checkSubscribeRateLimit,
   clientIp,
   DEFAULT_RATE_LIMIT_TIERS,
@@ -60,7 +63,7 @@ import {
 } from "../turnstile";
 import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
-import { renderMarkdown, renderText } from "../markdown";
+import { renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
 import { handleProjectSend } from "../send-api";
 import {
@@ -100,11 +103,20 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
+function runMailTask(env: Env, ctx: ExecutionContext | undefined, task: () => Promise<unknown>): Promise<void> {
+  if (ctx && env.ENVIRONMENT === "production") {
+    ctx.waitUntil(task().catch(() => {}));
+    return Promise.resolve();
+  }
+  return task().then(() => undefined);
+}
+
 export async function handlePublic(
   request: Request,
   env: Env,
   url: URL,
   resolved: ResolvedProject,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const path = resolved.subpath;
   const method = request.method.toUpperCase();
@@ -136,7 +148,7 @@ export async function handlePublic(
   // --- Versioned Public API v1 (/v1/*) ------------------------------------
   if (path.startsWith("/v1/")) {
     const endpoint = v1EndpointName(path);
-    const cors = await evaluateCors(request, url, resolved, db, endpoint);
+    const cors = await evaluateCors(request, env, url, resolved, db, endpoint);
     if (!cors.allowed) return cors.response;
 
     if (method === "OPTIONS") {
@@ -157,7 +169,7 @@ export async function handlePublic(
 
     if (path === "/v1/subscribe") {
       if (method !== "POST") return withHeaders(methodNotAllowed(["POST"]), cors.headers);
-      return subscribeV1(request, env, url, db, resolved, cors.headers);
+      return subscribeV1(request, env, url, db, resolved, cors.headers, "rate_limited", ctx);
     }
 
     if (path === "/v1/events") {
@@ -270,6 +282,7 @@ function isOriginAllowed(origin: string, requestUrl: URL, config: ProjectConfig)
 
 async function evaluateCors(
   request: Request,
+  env: Env,
   url: URL,
   resolved: ResolvedProject,
   db: ProjectScope,
@@ -291,9 +304,12 @@ async function evaluateCors(
     };
   }
 
-  const at = now();
-  await db.recordBlockedOrigin(origin.trim().slice(0, 256), at);
-  await db.recordPublicRequest({ endpoint, result: "origin_not_allowed", at });
+  // Rate-limit blocked-origin DB writes per IP so a CORS flood cannot amplify D1 writes.
+  if (await allow(env, request, `${db.projectId}:cors_block_log`, 10, 600)) {
+    const at = now();
+    await db.recordBlockedOrigin(origin.trim().slice(0, 256), at);
+    await db.recordPublicRequest({ endpoint, result: "origin_not_allowed", at });
+  }
   return {
     allowed: false,
     response: fail("origin_not_allowed", 403),
@@ -604,9 +620,23 @@ async function issueConfirmation(env: Env, projectId: string, subscriberId: stri
   };
 }
 
-function trustedEmailOrigin(env: Env, url: URL, resolved: ResolvedProject): string {
+async function trustedEmailOrigin(env: Env, url: URL, resolved: ResolvedProject): Promise<string> {
   if (resolved.via === "host") return url.origin || siteOrigin(env);
-  return env.SITE_ORIGIN ? siteOrigin(env) : (url.origin || siteOrigin(env));
+  if (env.SITE_ORIGIN?.trim()) return siteOrigin(env);
+  const inst = await getInstance(env);
+  const pub = inst?.public_url?.trim().replace(/\/+$/, "");
+  if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
+    return pub;
+  }
+  const hosts = await scope(env, resolved.project.id).listHosts();
+  const primary = hosts[0];
+  if (primary) {
+    return `https://${primary}`;
+  }
+  if (env.ENVIRONMENT === "production") {
+    return siteOrigin(env);
+  }
+  return url.origin || siteOrigin(env);
 }
 
 async function deliverConfirmation(
@@ -617,7 +647,7 @@ async function deliverConfirmation(
   token: string,
   subscriberId?: string,
 ): Promise<boolean> {
-  const origin = trustedEmailOrigin(env, url, resolved);
+  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const confirmUrl = `${origin}${resolved.basePath}/subscribe/confirm?t=${encodeURIComponent(token)}`;
@@ -642,7 +672,7 @@ async function deliverConfirmation(
       },
     });
     const laid = renderLayout(emailCfg.layout.value, {
-      contentHtml: renderMarkdown(tpl.bodyMd),
+      contentHtml: tpl.bodyHtml,
       contentText: renderText(tpl.bodyMd),
       subject: tpl.subject,
       preheader: tpl.preheader,
@@ -701,7 +731,7 @@ async function deliverWelcomeIfEnabled(
   const welcomeCat = await db.getCategory("welcome");
   if (!welcomeCat || welcomeCat.enabled !== 1) return;
 
-  const origin = trustedEmailOrigin(env, url, resolved);
+  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const unsubUrl = `${origin}${resolved.basePath}/subscribe/unsubscribe?t=${await linkToken(
@@ -733,7 +763,7 @@ async function deliverWelcomeIfEnabled(
       category: { id: "welcome", label: welcomeCat.label, description: welcomeCat.description },
     });
     const laid = renderLayout(emailCfg.layout.value, {
-      contentHtml: renderMarkdown(tpl.bodyMd),
+      contentHtml: tpl.bodyHtml,
       contentText: renderText(tpl.bodyMd),
       subject: tpl.subject,
       preheader: tpl.preheader,
@@ -782,7 +812,7 @@ async function deliverAlreadySubscribed(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
 ): Promise<void> {
-  const origin = trustedEmailOrigin(env, url, resolved);
+  const origin = await trustedEmailOrigin(env, url, resolved);
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
   const manageUrl = `${origin}${resolved.basePath}/subscribe/manage?t=${await linkToken(
@@ -885,6 +915,7 @@ async function subscribeV1(
   resolved: ResolvedProject,
   corsHeaders: Record<string, string>,
   rateLimitErrorCode: "rate_limited" | "too_many_requests" = "rate_limited",
+  execCtx?: ExecutionContext,
 ): Promise<Response> {
   const parsed = await parsePublicBody(request);
   const noJsForm = parsed ? isNoJsFormRequest(request, parsed.isForm) : false;
@@ -959,6 +990,26 @@ async function subscribeV1(
     str(parsed?.body?.turnstile_token, 2048) || str(parsed?.body?.["cf-turnstile-response"], 2048);
   let turnstileVerified = false;
   if (turnstileToken) {
+    // Cap outbound Turnstile siteverify calls per IP before hitting Cloudflare's API.
+    const rlCfg = resolved.config.rate_limits;
+    const verifyLimit =
+      rlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject;
+    const verifyWindow = rlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
+    const verifyRl = await checkRateLimit(
+      env,
+      request,
+      `${db.projectId}:turnstile_verify`,
+      verifyLimit,
+      verifyWindow,
+    );
+    if (!verifyRl.allowed) {
+      return failSubscribe(
+        rateLimitErrorCode,
+        429,
+        { retry_after: verifyRl.retryAfter },
+        { "retry-after": String(verifyRl.retryAfter) },
+      );
+    }
     const projectHosts = await db.listHosts();
     const allowedHostnames = resolveAllowedTurnstileHostnames(resolved, url, projectHosts);
     const verification = await verifyTurnstileToken(
@@ -1020,7 +1071,15 @@ async function subscribeV1(
   }
 
   const rawSource = str(body.source, 20).toLowerCase();
-  const consentSource = inferConsentSource(rawSource, platform, installId);
+  const reqOrigin = request.headers.get("origin")?.trim() || "";
+  let consentSource = inferConsentSource(rawSource, platform, installId);
+  if (noJsForm || reqOrigin) {
+    // Browser requests (Origin header or HTML form submission) cannot downgrade
+    // confirmation or suspicious-signup checks by claiming source "app" or "api".
+    if (consentSource === "app" || consentSource === "api") {
+      consentSource = reqOrigin && reqOrigin === url.origin ? "hosted_page" : "website";
+    }
+  }
   const storedSource = rawSource || platform || consentSource;
   const observed = observedBuild(body.build_channel, version ?? "");
   const signupBuild: BuildChannel = consentSource === "website" ? "website" : observed;
@@ -1134,34 +1193,27 @@ async function subscribeV1(
     if (confirmRequired) {
       next = "check_email";
       if (existing.status === "pending") {
-        await refreshPending(env, url, db, resolved, existing, at);
+        await refreshPending(env, url, db, resolved, existing, at, execCtx);
       } else if (existing.status === "subscribed") {
-        await refreshSubscribed(env, url, db, resolved, existing, at);
+        await refreshSubscribed(env, url, db, resolved, existing, at, execCtx);
       } else if (existing.status === "unsubscribed" || existing.status === "complained") {
-        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion);
+        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion, execCtx);
       }
       // bounced: silent accept, no mail
     } else {
       // Single opt-in (11.5)
       if (existing.status === "pending") {
-        await db.promotePendingToSubscribed(existing.id, name, consentSource, at, consentTextVersion);
-        if (optedOutTopics !== null) {
-          await db.setSubscriberOptedOutTopics(existing.id, optedOutTopics, at);
-        }
-        if (platform) {
-          await db.touchPlatform(existing.id, platform, version, observed, at);
-        }
-        if (installId) {
-          await db.linkInstall(installId, existing.id, platform, version, observed, at);
-        }
-        await onSubscriberConfirmed(env, resolved.project.id, existing.id, at);
-        next = "done";
+        // Never auto-promote a pending row on single opt-in: preserves Rule 11.4.7
+        // (prevents two-step bypass after restartSubscription) and 11.5 ("turning confirmation
+        // off does not subscribe pending rows; they still need their click, or expire").
+        await refreshPending(env, url, db, resolved, existing, at, execCtx);
+        next = "check_email";
       } else if (existing.status === "subscribed") {
         // Section 11.5: confirmation off + already subscribed -> nothing changes, no email
         next = "done";
       } else if (existing.status === "unsubscribed" || existing.status === "complained") {
         // Rule 11.4.7: previously unsubscribed/complained MUST re-confirm via email
-        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion);
+        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion, execCtx);
         next = "check_email";
       } else {
         // bounced: silent accept, no mail
@@ -1192,7 +1244,9 @@ async function subscribeV1(
       });
       const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
       if (throttle.allowed) {
-        await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
+        await runMailTask(env, execCtx, () =>
+          deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId),
+        );
       }
     } else {
       next = "done";
@@ -1214,7 +1268,9 @@ async function subscribeV1(
         consentTextVersion,
         at,
       });
-      await deliverWelcomeIfEnabled(env, url, resolved, email, subscriberId, name);
+      await runMailTask(env, execCtx, () =>
+        deliverWelcomeIfEnabled(env, url, resolved, email, subscriberId, name),
+      );
     }
 
     if (optedOutTopics !== null) {
@@ -1243,13 +1299,16 @@ async function refreshPending(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
   at: string,
+  execCtx?: ExecutionContext,
 ): Promise<void> {
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return;
 
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
   await db.updatePendingConfirmation(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
-  await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
+  await runMailTask(env, execCtx, () =>
+    deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id),
+  );
 }
 
 async function refreshSubscribed(
@@ -1259,11 +1318,12 @@ async function refreshSubscribed(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
   at: string,
+  execCtx?: ExecutionContext,
 ): Promise<void> {
   await db.refreshSubscribedSubscriber(subscriber.id, null, at);
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (throttle.allowed) {
-    await deliverAlreadySubscribed(env, url, resolved, subscriber);
+    await runMailTask(env, execCtx, () => deliverAlreadySubscribed(env, url, resolved, subscriber));
   }
 }
 
@@ -1276,6 +1336,7 @@ async function restartSubscription(
   at: string,
   consentSource?: string,
   consentTextVersion?: string | null,
+  execCtx?: ExecutionContext,
 ): Promise<void> {
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return;
@@ -1285,7 +1346,9 @@ async function restartSubscription(
     consentSource,
     consentTextVersion,
   });
-  await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
+  await runMailTask(env, execCtx, () =>
+    deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1488,6 +1551,25 @@ async function recordEventLegacy(request: Request, env: Env, db: ProjectScope): 
 }
 
 async function statusLegacy(request: Request, env: Env, db: ProjectScope): Promise<Response> {
+  const rl = await checkPublicRateLimit(
+    env,
+    request,
+    db.projectId,
+    "status",
+    DEFAULT_RATE_LIMIT_TIERS.status.perIpProject,
+    DEFAULT_RATE_LIMIT_TIERS.windowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit,
+    DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.status.perProjectOverall,
+  );
+  if (!rl.allowed) {
+    return json(
+      { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
+      429,
+      { "retry-after": String(rl.retryAfter) },
+    );
+  }
+
   const parsed = await parsePublicBody(request);
   const body = parsed?.body ?? {};
   const installId = validInstallId(body.install_id);
@@ -1511,7 +1593,14 @@ async function statusLegacy(request: Request, env: Env, db: ProjectScope): Promi
   }
   await db.touchSubscriberLastSeen(subscriber.id, at);
 
-  return ok({ state: subscriber.status, channel: subscriber.channel });
+  // Never leak internal bounced/complained states (match statusV1 / SPEC §2.4).
+  const state =
+    subscriber.status === "pending"
+      ? "pending"
+      : subscriber.status === "subscribed"
+        ? "subscribed"
+        : "unsubscribed";
+  return ok({ state, channel: subscriber.channel });
 }
 
 // ---------------------------------------------------------------------------
@@ -1801,7 +1890,37 @@ async function reconfirmPost(
     );
   }
 
+  const sub = await db.subscriberById(lookup.subscriberId);
+  if (!sub || sub.status === "bounced" || sub.status === "complained" || (await isSuppressed(env, sub.email))) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Unable to confirm subscription",
+        heading: "Unable to confirm subscription",
+        body: "This address cannot be re-confirmed with this link. You can subscribe again if you wish.",
+        actionLabel: "Subscribe again",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      400,
+    );
+  }
+
   const outcome = await db.confirmReconfirmRecipient(lookup.campaignId, lookup.subscriberId, now());
+  if (outcome === "blocked" || outcome === "not_found") {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Unable to confirm subscription",
+        heading: "Unable to confirm subscription",
+        body: "This address cannot be re-confirmed with this link. You can subscribe again if you wish.",
+        actionLabel: "Subscribe again",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      400,
+    );
+  }
   const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
     env,
     lookup.subscriberId,

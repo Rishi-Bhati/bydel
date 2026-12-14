@@ -25,7 +25,7 @@ import {
   resolveEmailConfig,
 } from "./email-config";
 import { fail, json, readJson } from "./http";
-import { oneLine, renderMarkdown, renderText } from "./markdown";
+import { oneLine, renderText } from "./markdown";
 import { mailConfig } from "./settings";
 
 const KEY_PREFIX = "bydel_sk_";
@@ -565,7 +565,7 @@ export async function handleProjectSend(
   );
 
   const laid = renderLayout(emailCfg.layout.value, {
-    contentHtml: renderMarkdown(tpl.bodyMd),
+    contentHtml: tpl.bodyHtml,
     contentText: renderText(tpl.bodyMd),
     subject: tpl.subject,
     preheader: tpl.preheader,
