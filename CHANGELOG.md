@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- Email sequences: project-scoped automated series started by confirmation, channel change, topic opt-in, first platform seen or by hand, with per-step conditions, exits on unsubscribe or suppression, one sequence email per person per day by default, pause/resume/delete, outbox test runs and an admin API. Three presets to copy: welcome, beta onboarding and re-confirm.
 - Multi-project database (`0002_multi_project.sql`). An existing single-project database upgrades with no
   data loss into the `default` project.
 - Project routing by path (`/p/<slug>/...`) or custom host, project config validation, and `/health` with
