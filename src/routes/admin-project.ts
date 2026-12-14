@@ -43,7 +43,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { csvCell, fail, int, json, ok, readJson, str } from "../http";
+import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
 import { enforceQueuedCampaignScope, scopeSatisfies, type AdminPrincipal } from "../admin-scopes";
 import { renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
@@ -818,11 +818,11 @@ async function projectSubscriberCsv(project: ProjectRow, db: ProjectScope, url: 
   }
   return new Response(`${lines.join("\n")}\n`, {
     headers: {
+      ...CSV_SECURITY_HEADERS,
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="bydel-${project.id}-subscribers-${new Date()
         .toISOString()
         .slice(0, 10)}.csv"`,
-      "cache-control": "no-store",
     },
   });
 }

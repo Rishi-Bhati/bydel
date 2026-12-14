@@ -64,7 +64,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { csvCell, fail, int, json, ok, readJson, str } from "../http";
+import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
   authenticateAdmin,
@@ -734,11 +734,11 @@ async function subscriberCsv(db: ProjectScope, url: URL): Promise<Response> {
   }
   return new Response(`${lines.join("\n")}\n`, {
     headers: {
+      ...CSV_SECURITY_HEADERS,
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="bydel-subscribers-${new Date()
         .toISOString()
         .slice(0, 10)}.csv"`,
-      "cache-control": "no-store",
     },
   });
 }
@@ -1841,9 +1841,9 @@ async function suppressionsCsvRoute(env: Env, url: URL): Promise<Response> {
   }
   return new Response(`${lines.join("\n")}\n`, {
     headers: {
+      ...CSV_SECURITY_HEADERS,
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="bydel-suppressions-${new Date().toISOString().slice(0, 10)}.csv"`,
-      "cache-control": "no-store",
     },
   });
 }

@@ -24,6 +24,15 @@ const BASE_HEADERS: Record<string, string> = {
   "content-security-policy": API_CSP,
 };
 
+/** Security headers for CSV export downloads (never cached, never sniffed, never framed). */
+export const CSV_SECURITY_HEADERS: Record<string, string> = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "x-frame-options": "DENY",
+  "content-security-policy": API_CSP,
+};
+
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...BASE_HEADERS, ...headers } });
 }
