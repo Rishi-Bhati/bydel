@@ -1,10 +1,23 @@
 export type Json = Record<string, unknown>;
 
+/** Strict CSP for admin SPA and /setup (no inline scripts or styles; never framed). */
+export const ADMIN_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+/** Strict CSP for hosted public pages (/subscribe, /manage, /unsubscribe); allows Turnstile widget. */
+export const PUBLIC_PAGE_CSP =
+  "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data:; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+/** Minimal CSP for JSON API responses. */
+export const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+
 const BASE_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
+  "x-frame-options": "DENY",
+  "content-security-policy": API_CSP,
 };
 
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -28,13 +41,38 @@ export function html(body: string, status = 200, headers: Record<string, string>
       "x-content-type-options": "nosniff",
       "referrer-policy": "strict-origin-when-cross-origin",
       "x-frame-options": "DENY",
+      "content-security-policy": PUBLIC_PAGE_CSP,
       ...headers,
     },
   });
 }
 
+/** Attach strict admin security headers (CSP, nosniff, referrer-policy, frame denial) to an asset response. */
+export function withAdminSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("content-security-policy", ADMIN_CSP);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("x-frame-options", "DENY");
+  headers.set("x-robots-tag", "noindex, nofollow");
+  headers.set("cache-control", "no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export function redirect(location: string, status = 303): Response {
-  return new Response(null, { status, headers: { location, "cache-control": "no-store" } });
+  return new Response(null, {
+    status,
+    headers: {
+      location,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+    },
+  });
 }
 
 export async function readJson(request: Request): Promise<Json | null> {
