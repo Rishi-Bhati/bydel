@@ -208,7 +208,7 @@ export async function handleAdmin(
   const policyDenied = enforceAdminRoutePolicy(principal, policy);
   if (policyDenied) return policyDenied;
 
-  if (policy.bodyGuard && !scopeSatisfies(principal.scope, "admin")) {
+  if (policy.bodyGuard && (!scopeSatisfies(principal.scope, "admin") || principal.projectId !== null)) {
     const peekBody = await readJson(request.clone());
     const guardDenied = enforceBodyGuard(principal, policy.bodyGuard, peekBody);
     if (guardDenied) return guardDenied;
@@ -434,12 +434,12 @@ export async function handleAdmin(
 
   // --- security (S2: Turnstile; S3: attack mode + disposable-domain list) -
   if (rest === "/security/turnstile") {
-    if (method === "GET") return getTurnstileRoute(env, url, db.projectId);
-    if (method === "PUT") return setTurnstileRoute(request, env, url, db.projectId);
+    if (method === "GET") return getTurnstileRoute(env, url, db.projectId, principal);
+    if (method === "PUT") return setTurnstileRoute(request, env, url, db.projectId, principal);
   }
   if (rest === "/security/attack-mode") {
-    if (method === "GET") return getAttackModeRoute(env, url, db.projectId);
-    if (method === "PUT") return setAttackModeRoute(request, env, url, db.projectId);
+    if (method === "GET") return getAttackModeRoute(env, url, db.projectId, principal);
+    if (method === "PUT") return setAttackModeRoute(request, env, url, db.projectId, principal);
   }
   if (rest === "/security/disposable-domains") {
     if (method === "GET") return listDisposableDomainsRoute(env, url);
@@ -456,17 +456,17 @@ export async function handleAdmin(
 
   // --- project send API keys (H15, design/12-send-api.md) ---------------
   if (rest === "/api-keys") {
-    if (method === "GET") return listApiKeysRoute(env, url, db.projectId);
-    if (method === "POST") return createApiKeyRoute(request, env, url, db.projectId);
+    if (method === "GET") return listApiKeysRoute(env, url, db.projectId, principal);
+    if (method === "POST") return createApiKeyRoute(request, env, url, db.projectId, principal);
   }
   const apiKeyMatch = /^\/api-keys\/([a-f0-9-]{36})(\/revoke)?$/.exec(rest);
   if (apiKeyMatch) {
     const keyId = apiKeyMatch[1]!;
     const action = apiKeyMatch[2] ?? "";
-    if (action === "" && method === "GET") return getApiKeyRoute(env, url, db.projectId, keyId);
-    if (action === "" && method === "PATCH") return updateApiKeyRoute(request, env, url, db.projectId, keyId);
-    if (action === "" && method === "DELETE") return deleteApiKeyRoute(env, url, db.projectId, keyId);
-    if (action === "/revoke" && method === "POST") return revokeApiKeyRoute(request, env, url, db.projectId, keyId);
+    if (action === "" && method === "GET") return getApiKeyRoute(env, url, db.projectId, keyId, principal);
+    if (action === "" && method === "PATCH") return updateApiKeyRoute(request, env, url, db.projectId, keyId, principal);
+    if (action === "" && method === "DELETE") return deleteApiKeyRoute(env, url, db.projectId, keyId, principal);
+    if (action === "/revoke" && method === "POST") return revokeApiKeyRoute(request, env, url, db.projectId, keyId, principal);
   }
 
   return fail("not_found", 404);
@@ -1169,19 +1169,40 @@ async function updateConnectionRoute(request: Request, env: Env, id: string): Pr
 
 // --- security (S3: attack mode + disposable-domain list) -----------------
 
-async function resolveAdminTargetProject(env: Env, url: URL, fallbackProjectId: string, bodyProjectId?: unknown) {
+async function resolveAdminTargetProject(
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  principal: AdminPrincipal,
+  bodyProjectId?: unknown,
+): Promise<{ ok: true; project: NonNullable<Awaited<ReturnType<typeof getProject>>> } | { ok: false; response: Response }> {
   const raw =
     (typeof bodyProjectId === "string" && bodyProjectId.trim()) ||
     str(url.searchParams.get("project"), 64) ||
     fallbackProjectId;
+  if (principal.projectId !== null && raw !== principal.projectId) {
+    return {
+      ok: false,
+      response: fail("project_forbidden", 403, {
+        allowed_project: principal.projectId,
+        requested_project: raw,
+      }),
+    };
+  }
   const project = await getProject(env, raw);
-  return project;
+  if (!project) return { ok: false, response: fail("unknown_project", 404) };
+  return { ok: true, project };
 }
 
-async function getAttackModeRoute(env: Env, url: URL, fallbackProjectId: string): Promise<Response> {
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
-  if (!project) return fail("unknown_project", 404);
-  const status = await getProjectAttackModeStatus(env, project.id, parseProjectConfig(project.config));
+async function getAttackModeRoute(
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  principal: AdminPrincipal,
+): Promise<Response> {
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal);
+  if (!resolved.ok) return resolved.response;
+  const status = await getProjectAttackModeStatus(env, resolved.project.id, parseProjectConfig(resolved.project.config));
   return json({ ok: true, attack_mode: status });
 }
 
@@ -1190,15 +1211,16 @@ async function setAttackModeRoute(
   env: Env,
   url: URL,
   fallbackProjectId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   if (typeof body.manual !== "boolean") return fail("invalid_manual_flag", 400);
 
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
-  if (!project) return fail("unknown_project", 404);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal, body.project_id);
+  if (!resolved.ok) return resolved.response;
 
-  const status = await setManualAttackMode(env, project.id, body.manual, {
+  const status = await setManualAttackMode(env, resolved.project.id, body.manual, {
     resetAuto: body.reset_auto === true,
   });
   return json({ ok: true, attack_mode: status });
@@ -1237,10 +1259,15 @@ async function deleteDisposableDomainRoute(env: Env, rawDomain: string): Promise
 
 // --- project send API keys (H15) -----------------------------------------
 
-async function listApiKeysRoute(env: Env, url: URL, fallbackProjectId: string): Promise<Response> {
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
-  if (!project) return fail("unknown_project", 404);
-  const rows = await listProjectApiKeys(env, project.id);
+async function listApiKeysRoute(
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  principal: AdminPrincipal,
+): Promise<Response> {
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal);
+  if (!resolved.ok) return resolved.response;
+  const rows = await listProjectApiKeys(env, resolved.project.id);
   return json({ ok: true, rows });
 }
 
@@ -1249,10 +1276,11 @@ async function getApiKeyRoute(
   url: URL,
   fallbackProjectId: string,
   keyId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
-  if (!project) return fail("unknown_project", 404);
-  const apiKey = await getProjectApiKey(env, project.id, keyId);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal);
+  if (!resolved.ok) return resolved.response;
+  const apiKey = await getProjectApiKey(env, resolved.project.id, keyId);
   return apiKey ? json({ ok: true, api_key: apiKey }) : fail("not_found", 404);
 }
 
@@ -1261,13 +1289,14 @@ async function createApiKeyRoute(
   env: Env,
   url: URL,
   fallbackProjectId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
-  if (!project) return fail("unknown_project", 404);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal, body.project_id);
+  if (!resolved.ok) return resolved.response;
 
-  const res = await createProjectApiKey(env, project.id, {
+  const res = await createProjectApiKey(env, resolved.project.id, {
     label: body.label,
     categories: body.categories,
   });
@@ -1283,13 +1312,14 @@ async function updateApiKeyRoute(
   url: URL,
   fallbackProjectId: string,
   keyId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
-  if (!project) return fail("unknown_project", 404);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal, body.project_id);
+  if (!resolved.ok) return resolved.response;
 
-  const res = await updateProjectApiKey(env, project.id, keyId, {
+  const res = await updateProjectApiKey(env, resolved.project.id, keyId, {
     ...(body.label !== undefined ? { label: body.label } : {}),
     ...(body.categories !== undefined ? { categories: body.categories } : {}),
   });
@@ -1306,12 +1336,13 @@ async function revokeApiKeyRoute(
   url: URL,
   fallbackProjectId: string,
   keyId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
   const body = (await readJson(request)) ?? {};
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
-  if (!project) return fail("unknown_project", 404);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal, body.project_id);
+  if (!resolved.ok) return resolved.response;
 
-  const res = await revokeProjectApiKey(env, project.id, keyId);
+  const res = await revokeProjectApiKey(env, resolved.project.id, keyId);
   if (!res.ok) return fail("not_found", 404);
   return json({ ok: true, api_key: res.apiKey });
 }
@@ -1321,17 +1352,23 @@ async function deleteApiKeyRoute(
   url: URL,
   fallbackProjectId: string,
   keyId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
-  if (!project) return fail("unknown_project", 404);
-  const deleted = await deleteProjectApiKey(env, project.id, keyId);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal);
+  if (!resolved.ok) return resolved.response;
+  const deleted = await deleteProjectApiKey(env, resolved.project.id, keyId);
   return deleted ? ok({ id: keyId, deleted: true }) : fail("not_found", 404);
 }
 
-async function getTurnstileRoute(env: Env, url: URL, fallbackProjectId: string): Promise<Response> {
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId);
-  if (!project) return fail("unknown_project", 404);
-  const turnstile = await getMaskedTurnstileSettings(env, project);
+async function getTurnstileRoute(
+  env: Env,
+  url: URL,
+  fallbackProjectId: string,
+  principal: AdminPrincipal,
+): Promise<Response> {
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal);
+  if (!resolved.ok) return resolved.response;
+  const turnstile = await getMaskedTurnstileSettings(env, resolved.project);
   return json({ ok: true, turnstile });
 }
 
@@ -1340,13 +1377,14 @@ async function setTurnstileRoute(
   env: Env,
   url: URL,
   fallbackProjectId: string,
+  principal: AdminPrincipal,
 ): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
-  const project = await resolveAdminTargetProject(env, url, fallbackProjectId, body.project_id);
-  if (!project) return fail("unknown_project", 404);
+  const resolved = await resolveAdminTargetProject(env, url, fallbackProjectId, principal, body.project_id);
+  if (!resolved.ok) return resolved.response;
 
-  const res = await updateProjectTurnstileSettings(env, project, {
+  const res = await updateProjectTurnstileSettings(env, resolved.project, {
     mode: body.mode,
     site_key: body.site_key,
     secret_key: body.secret_key,

@@ -402,8 +402,23 @@ export function enforceBodyGuard(
   guard: BodyGuardKind | undefined,
   body: Json | null,
 ): Response | null {
-  if (!guard || scopeSatisfies(principal.scope, "admin")) return null;
-  if (!body) return null;
+  if (!guard || !body) return null;
+
+  // Project-restriction body guards apply to any project-restricted token, including admin-scoped tokens.
+  if (guard === "campaign_draft") {
+    if (principal.projectId !== null) {
+      const project = typeof body.project === "string" ? body.project.trim() : "";
+      if (project && project !== principal.projectId) {
+        return fail("project_forbidden", 403, {
+          allowed_project: principal.projectId,
+          requested_project: project,
+        });
+      }
+    }
+    return null;
+  }
+
+  if (scopeSatisfies(principal.scope, "admin")) return null;
 
   if (guard === "config_import") {
     if (body.dry_run !== true) {
@@ -428,16 +443,6 @@ export function enforceBodyGuard(
         token_scope: principal.scope,
         detail: "creating an active sequence requires admin scope",
       });
-    }
-  } else if (guard === "campaign_draft") {
-    if (principal.projectId !== null) {
-      const project = typeof body.project === "string" ? body.project.trim() : "";
-      if (project && project !== principal.projectId) {
-        return fail("project_forbidden", 403, {
-          allowed_project: principal.projectId,
-          requested_project: project,
-        });
-      }
     }
   }
 

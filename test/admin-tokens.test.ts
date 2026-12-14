@@ -496,4 +496,83 @@ describe("22.1 Scoped Admin API tokens", () => {
     });
     expect(cancelByAdmin.status).toBe(200);
   });
+
+  it("clash: project-restricted admin token cannot override target project via body.project_id on api-keys, turnstile, or attack-mode", async () => {
+    const tokA = (
+      await createToken(cookie, { label: "Alpha Admin", scope: "admin", project_id: fx.projectA })
+    ).token;
+
+    // Seed identical transactional category IDs on both projects
+    for (const pid of [fx.projectA, fx.projectB]) {
+      const catRes = await SELF.fetch(`https://example.com/api/admin/projects/${pid}/categories`, {
+        method: "POST",
+        headers: { cookie, "x-bydel-admin": "1", "content-type": "application/json" },
+        body: JSON.stringify({ id: "receipts", label: "Receipts", type: "transactional" }),
+      });
+      expect(catRes.status).toBe(201);
+    }
+
+    // Seed a real Send API key on project B so PATCH/revoke target a real key ID
+    const createBKeyRes = await SELF.fetch(`https://example.com/api/admin/api-keys?project=${fx.projectB}`, {
+      method: "POST",
+      headers: { cookie, "x-bydel-admin": "1", "content-type": "application/json" },
+      body: JSON.stringify({ label: "Beta key", categories: ["receipts"] }),
+    });
+    expect(createBKeyRes.status).toBe(201);
+    const betaKeyId = ((await createBKeyRes.json()) as { api_key: { id: string } }).api_key.id;
+
+    // Attempt to reach project B via body.project_id while passing ?project=alpha
+    const attempts: Array<{ name: string; method: string; path: string; body: Record<string, unknown> }> = [
+      {
+        name: "POST /api-keys body.project_id override",
+        method: "POST",
+        path: `/api/admin/api-keys?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, label: "Escalated", categories: ["receipts"] },
+      },
+      {
+        name: "PATCH /api-keys/:id body.project_id override",
+        method: "PATCH",
+        path: `/api/admin/api-keys/${betaKeyId}?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, label: "Hijacked" },
+      },
+      {
+        name: "POST /api-keys/:id/revoke body.project_id override",
+        method: "POST",
+        path: `/api/admin/api-keys/${betaKeyId}/revoke?project=${fx.projectA}`,
+        body: { project_id: fx.projectB },
+      },
+      {
+        name: "PUT /security/turnstile body.project_id override",
+        method: "PUT",
+        path: `/api/admin/security/turnstile?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, mode: "off" },
+      },
+      {
+        name: "PUT /security/attack-mode body.project_id override",
+        method: "PUT",
+        path: `/api/admin/security/attack-mode?project=${fx.projectA}`,
+        body: { project_id: fx.projectB, manual: true },
+      },
+    ];
+
+    for (const tc of attempts) {
+      const res = await bearerFetch(tokA, tc.path, { method: tc.method, body: tc.body });
+      expect(res.status, tc.name).toBe(403);
+      const data = (await res.json()) as { error: string };
+      expect(data.error, tc.name).toBe("project_forbidden");
+    }
+
+    // Verify project A operations with the same token still succeed
+    const createAKey = await bearerFetch(tokA, `/api/admin/api-keys?project=${fx.projectA}`, {
+      method: "POST",
+      body: { project_id: fx.projectA, label: "Alpha key", categories: ["receipts"] },
+    });
+    expect(createAKey.status).toBe(201);
+
+    const attackA = await bearerFetch(tokA, `/api/admin/security/attack-mode?project=${fx.projectA}`, {
+      method: "PUT",
+      body: { project_id: fx.projectA, manual: false },
+    });
+    expect(attackA.status).toBe(200);
+  });
 });

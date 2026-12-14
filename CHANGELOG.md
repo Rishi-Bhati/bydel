@@ -14,6 +14,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- Project-restricted admin tokens can no longer target another project by sending a different `project_id` in the request body on API key, Turnstile, or attack-mode endpoints.
 - Fixes for all 18 findings of the first security audit, among them: double opt-in could be bypassed by a two-step re-subscribe or a spoofed source; SES/SNS and Mailgun webhooks could be spoofed or replayed; SSRF gaps in outgoing URL checks and config import; link injection from subscriber names into emails; cross-project leaks in email dashboard figures and suppressions; CSV formula injection in exports; spoofable `X-Forwarded-For`; short or empty secrets are now refused.
 
 ### Added
