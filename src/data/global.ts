@@ -476,6 +476,17 @@ export async function recordRateLimitHit(env: Env, bucket: string, windowStart: 
   return row?.count ?? 1;
 }
 
+export async function getRateLimitHitCount(env: Env, bucket: string): Promise<number> {
+  const row = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
+    .bind(bucket)
+    .first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
+export async function clearRateLimitBucket(env: Env, bucket: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ?").bind(bucket).run();
+}
+
 export async function cleanupRateLimits(env: Env, olderThanWindowStart: number): Promise<void> {
   await env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?").bind(olderThanWindowStart).run();
 }

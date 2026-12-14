@@ -2,6 +2,7 @@
 // Docs: https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send
 
 import type { OutgoingMessage } from "../types";
+import { assertSingleRecipientAddress } from "../net";
 
 export interface Mailbox {
   email: string;
@@ -44,8 +45,9 @@ function customArgs(tags: OutgoingMessage["tags"]): Record<string, string> {
 }
 
 export function mapMessage(msg: OutgoingMessage): Record<string, unknown> {
+  const to = assertSingleRecipientAddress(msg.to);
   const personalization: Record<string, unknown> = {
-    to: [parseMailbox(msg.to)],
+    to: [parseMailbox(to)],
   };
   const args = customArgs(msg.tags);
   if (Object.keys(args).length > 0) personalization.custom_args = args;

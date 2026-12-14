@@ -1,6 +1,7 @@
 // Maps an OutgoingMessage to the SES v2 `SendEmail` request, and SES failures to SendResult.
 // API: https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html
 import type { OutgoingMessage, SendResult } from "../types";
+import { assertSingleRecipientAddress } from "../net";
 
 export interface SesSendBody {
   FromEmailAddress: string;
@@ -111,9 +112,10 @@ export function buildSendBody(msg: OutgoingMessage, opts: { configurationSet?: s
   const headers = mapHeaders(msg.headers);
   if (headers.length) simple.Headers = headers;
 
+  const to = assertSingleRecipientAddress(msg.to);
   const out: SesSendBody = {
     FromEmailAddress: formatAddress(msg.from),
-    Destination: { ToAddresses: [msg.to] },
+    Destination: { ToAddresses: [to] },
     Content: { Simple: simple },
   };
   if (msg.reply_to) out.ReplyToAddresses = [formatAddress(msg.reply_to)];

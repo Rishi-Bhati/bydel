@@ -18,6 +18,21 @@ export function scopeSatisfies(actual: AdminTokenScope, required: AdminTokenScop
   return SCOPE_RANK[actual] >= SCOPE_RANK[required];
 }
 
+/**
+ * Token principals without `admin` scope must not receive live bearer links
+ * (manage/confirm/unsubscribe `?t=...` tokens) from stored outbox bodies or headers.
+ * Interactive browser sessions and `admin`-scoped tokens keep full bodies.
+ */
+export function shouldRedactEmailTokens(principal: AdminPrincipal): boolean {
+  return principal.kind === "token" && !scopeSatisfies(principal.scope, "admin");
+}
+
+/** Redact token-bearing query parameters (`?t=`, `&t=`, `&amp;t=`, `token=`) in email bodies and headers. */
+export function redactEmailBodyTokens(input: string): string {
+  if (!input) return input;
+  return input.replace(/((?:[?&]|&amp;)(?:t|token)=)[^&\s"'<>]+/gi, "$1REDACTED");
+}
+
 export interface AdminPrincipal {
   kind: "session" | "token";
   scope: AdminTokenScope;
@@ -222,7 +237,7 @@ export function classifyAdminRoute(
   // Instance & adapters
   if (rest === "/instance") {
     return m === "GET" || m === "HEAD"
-      ? { requiredScope: "read", projectAccess: "any" }
+      ? { requiredScope: "read", projectAccess: "instance" }
       : { requiredScope: "admin", projectAccess: "instance" };
   }
   if (rest === "/adapters" && (m === "GET" || m === "HEAD")) {

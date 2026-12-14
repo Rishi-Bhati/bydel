@@ -41,6 +41,17 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Connections that use a Worker service binding now receive it at send time.
 
 ### Security
+- Round-3d security hardening (Muse Ember full audit):
+  - Tightened `normalizeEmail` to RFC 5322 dot-atom local parts and added single-recipient enforcement in `sendCampaignBatch`, `sendImmediateMessage`, and every mail adapter map so comma/malformed addresses can never trigger multi-recipient delivery (#1).
+  - Redacted bearer query tokens (`t=` / `token=`) in email HTML, text, and stored headers across project outbox detail, instance email dashboard detail, and people export for non-admin token principals while preserving full bodies for sessions and `admin` tokens (#2).
+  - Restricted `topic` -> `important` category retypes to `admin` principals (`403 insufficient_scope` for `draft` tokens even with `confirm_type_change: true`) (#3).
+  - Changed `GET /api/admin/instance` to `projectAccess: "instance"` so project-restricted tokens cannot read instance configuration or `alert_email` (#5).
+  - Required a valid project API key for `source: "app"` / `"api"` to use single opt-in when effective `website` confirmation is `"on"`; unauthenticated callers transparently receive `200 { ok: true, next: "check_email" }` (#6).
+  - Restricted confirmation resend (`POST /subscribe/confirm` with `resend=1`) to the current `confirm_hash`, rejecting superseded tokens (#7).
+  - Applied pre-validation IP rate limiting on `POST /v1/subscribe` before D1 request logging (#8) and checked `subscribe_per_project` before Turnstile `siteverify` so 429 rejections do not burn valid Turnstile tokens (#11).
+  - Enforced a 1 MB (`1_000_000` bytes) body cap returning `413 payload_too_large` across all webhook adapters (#10).
+  - Throttled repeated invalid API-key attempts on `POST /v1/send` (`429 rate_limited` + `Retry-After`) (#12).
+  - Pinned `challenge_url` to the configured Bydel `projectUrl` origin (HTTPS or loopback HTTP only when `projectUrl` is loopback, no userinfo) across TypeScript, Rust, Kotlin, Android helper, and the embed script (#13).
 
 - Admin security mutations (`/api/admin/security/totp/*`, writes to `/api/admin/security/admin`, session revoke, and `/api/admin/logout-all`) now require a browser session (`403 session_required` for API tokens, while `/api/admin/tokens*` remains token-accessible for `bydel` CLI), require `current_password` under the shared rate-limit/lockout gate on TOTP setup/enable and `/security/admin` writes, require a current TOTP or recovery code when disabling alerts or changing the alert address while 2FA is enabled, record `config_history` entries on TOTP enable/disable, and send security alert emails (without secrets) on TOTP enable/disable and alert/timeout changes.
 - Admin login with TOTP enabled no longer reveals password validity before the second factor: requests without a code return `401 totp_required` regardless of password correctness, and any wrong password/code combination returns a generic `401 invalid_credentials` while counting toward lockout.

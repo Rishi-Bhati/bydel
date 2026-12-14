@@ -303,6 +303,22 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
   }
 }
 
+function safeChallengeUrl(raw: string | null | undefined, projectUrl?: string): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return null;
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    if (projectUrl) {
+      const base = new URL(projectUrl);
+      if (u.origin !== base.origin) return null;
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 function isValidEmail(raw: string): boolean {
   const v = raw.trim();
   return v.length > 0 && v.length <= 254 && !/[\r\n]/.test(v) && EMAIL_RE.test(v);
@@ -425,10 +441,11 @@ function showMessage(
   text: string,
   challengeUrl?: string,
   focus = false,
+  projectUrl?: string,
 ): void {
   container.replaceChildren();
   container.appendChild(document.createTextNode(text));
-  const safeChallenge = safeHttpUrl(challengeUrl);
+  const safeChallenge = safeChallengeUrl(challengeUrl, projectUrl);
   if (safeChallenge) {
     container.appendChild(document.createTextNode(" "));
     const link = el("a", { href: safeChallenge, target: "_blank", rel: "noopener noreferrer" }, "Complete verification");
@@ -716,10 +733,10 @@ function mountDropInForm(host: Element): void {
             if (res.error === "invalid_email") {
               emailInput.setAttribute("aria-invalid", "true");
               emailInput.setAttribute("aria-describedby", eId);
-              showMessage(alertBox, errorText(res.error, res.retry_after), res.challenge_url);
+              showMessage(alertBox, errorText(res.error, res.retry_after), res.challenge_url, false, projectUrl);
               emailInput.focus();
             } else {
-              showMessage(alertBox, errorText(res.error, res.retry_after), res.challenge_url, true);
+              showMessage(alertBox, errorText(res.error, res.retry_after), res.challenge_url, true, projectUrl);
             }
           }
         } catch {
@@ -869,7 +886,7 @@ function bindOwnForm(form: HTMLFormElement): void {
         status.setAttribute("role", "alert");
         status.setAttribute("aria-live", "assertive");
         status.setAttribute("data-state", res.error || "error");
-        showMessage(status, errorText(res.error, res.retry_after), res.challenge_url, res.error !== "invalid_email");
+        showMessage(status, errorText(res.error, res.retry_after), res.challenge_url, res.error !== "invalid_email", subscribeUrl);
         if (res.error === "invalid_email" && emailInput) {
           emailInput.setAttribute("aria-invalid", "true");
           if (!emailInput.hasAttribute("aria-describedby")) {

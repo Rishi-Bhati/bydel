@@ -425,7 +425,7 @@ class Bydel(private val config: BydelConfig) {
         val errCode = res.body?.stringOrNull("error") ?: "http_${res.status}"
         if (res.status == 403 && errCode == "challenge_required") {
             val rawChallengeUrl = res.body?.stringOrNull("challenge_url")
-            val challengeUrl = rawChallengeUrl?.takeIf { isSafeChallengeUrl(it) }
+            val challengeUrl = rawChallengeUrl?.takeIf { isSafeChallengeUrl(it, projectUrl) }
             synchronized(stateLock) {
                 data.challengePending = true
                 persistLocked()
@@ -440,19 +440,52 @@ class Bydel(private val config: BydelConfig) {
     return SubscribeResult.Error(error = errCode, retryAfter = retryAfter)
     }
 
-    private fun isSafeChallengeUrl(raw: String): Boolean {
-        val uri = try {
-            java.net.URI(raw)
-        } catch (_: Exception) {
-            return false
+    private fun isSafeChallengeUrl(raw: String, projectUrl: String): Boolean =
+        Companion.isSafeChallengeUrl(raw, projectUrl)
+
+    companion object {
+        private fun parseOrigin(raw: String): Triple<String, String, Int>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.code < 0x20 || it == ' ' }) return null
+            val uri = try {
+                java.net.URI(trimmed)
+            } catch (_: Exception) {
+                return null
+            }
+            if (uri.rawUserInfo != null) return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "https" && scheme != "http") return null
+            val host = uri.host?.lowercase() ?: return null
+            val port = when {
+                uri.port != -1 -> uri.port
+                scheme == "https" -> 443
+                else -> 80
+            }
+            return Triple(scheme, host, port)
         }
-        val scheme = uri.scheme?.lowercase() ?: return false
-        val host = uri.host?.lowercase() ?: return false
-        if (scheme == "https") return true
-        if (scheme == "http") {
-            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+
+        private fun isLoopbackHost(host: String): Boolean =
+            host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+
+        /**
+         * Validates that [raw] is a safe challenge URL for [projectUrl]:
+         * no userinfo, same origin (scheme, host, effective port) as [projectUrl],
+         * and `https` (or `http` only when the configured [projectUrl] is loopback).
+         * When [projectUrl] is null (standalone helper without a configured origin),
+         * enforces scheme safety (`https` or loopback `http`, no userinfo).
+         */
+        @JvmStatic
+        fun isSafeChallengeUrl(raw: String, projectUrl: String? = null): Boolean {
+            val target = parseOrigin(raw) ?: return false
+            val (scheme, host, port) = target
+            val schemeAllowed = scheme == "https" || (scheme == "http" && isLoopbackHost(host))
+            if (!schemeAllowed) return false
+            if (projectUrl != null) {
+                val base = parseOrigin(projectUrl) ?: return false
+                if (scheme != base.first || host != base.second || port != base.third) return false
+            }
+            return true
         }
-        return false
     }
 
     private fun applySubscribeSuccessLocked(nextWire: String?, channel: String?) {

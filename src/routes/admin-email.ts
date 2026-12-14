@@ -25,6 +25,7 @@ import {
 import { getAdapter, listAdapters } from "../adapters/registry";
 import { loadRuntimeConnection, sendImmediateMessage } from "../delivery";
 import { getConnection } from "../data";
+import { redactEmailBodyTokens, shouldRedactEmailTokens, type AdminPrincipal } from "../admin-scopes";
 
 const PERIODS: Record<string, number> = {
   "24h": 86_400_000,
@@ -136,15 +137,28 @@ async function messagesCsvRoute(env: Env, url: URL, forcedProjectId?: string): P
   });
 }
 
-async function messageDetailRoute(env: Env, id: string, forcedProjectId?: string): Promise<Response> {
+async function messageDetailRoute(
+  env: Env,
+  id: string,
+  forcedProjectId?: string,
+  principal?: AdminPrincipal,
+): Promise<Response> {
   const detail = await getDashboardMessageDetail(env, id, forcedProjectId);
   if (!detail) return fail("not_found", 404);
+  const redact = principal ? shouldRedactEmailTokens(principal) : false;
+  const body =
+    detail.body && redact
+      ? {
+          html: redactEmailBodyTokens(detail.body.html),
+          text: redactEmailBodyTokens(detail.body.text),
+        }
+      : detail.body;
   return json({
     ok: true,
     message: detail.message,
     events: detail.events,
-    body: detail.body,
-    body_note: detail.body ? null : "Bydel does not keep email bodies for this connection. Render again from the template to preview.",
+    body,
+    body_note: body ? null : "Bydel does not keep email bodies for this connection. Render again from the template to preview.",
   });
 }
 
@@ -263,6 +277,7 @@ export async function handleEmailAdmin(
   subPath: string,
   method: string,
   forcedProjectId?: string,
+  principal?: AdminPrincipal,
 ): Promise<Response | null> {
   const detailMatch = /^\/email\/messages\/([^/]+)(\/resend)?$/.exec(subPath);
   if (detailMatch) {
@@ -270,7 +285,7 @@ export async function handleEmailAdmin(
     if (detailMatch[2] === "/resend") {
       return method === "POST" ? messageResendRoute(request, env, id, forcedProjectId) : fail("method_not_allowed", 405);
     }
-    return method === "GET" ? messageDetailRoute(env, id, forcedProjectId) : fail("method_not_allowed", 405);
+    return method === "GET" ? messageDetailRoute(env, id, forcedProjectId, principal) : fail("method_not_allowed", 405);
   }
   switch (subPath) {
     case "/email/overview":

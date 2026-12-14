@@ -49,8 +49,10 @@ import {
 import {
   allow,
   checkConfirmationThrottle,
+  checkGlobalPublicRateLimit,
   checkPublicRateLimit,
   checkRateLimit,
+  checkSubscribeProjectOverallRateLimit,
   checkSubscribeRateLimit,
   clientIp,
   DEFAULT_RATE_LIMIT_TIERS,
@@ -69,7 +71,7 @@ import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import { renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
-import { handleProjectSend } from "../send-api";
+import { authenticateSendApiKey, handleProjectSend } from "../send-api";
 import {
   linkToken,
   newConfirmToken,
@@ -1102,6 +1104,45 @@ async function subscribeV1(
     return json({ ok: false, error: code, message, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
 
+  // Pre-validation rate-limit guard (security audit #8): enforce instance-wide global:public
+  // and a per-IP pre-validation bucket before isSignupOpen, field validation, or any D1
+  // public_request_log writes so invalid-body floods cannot amplify D1 writes.
+  const preGlobalRl = await checkGlobalPublicRateLimit(env, request);
+  if (!preGlobalRl.allowed) {
+    if (noJsForm) return respondNoJs({ ok: false, error: rateLimitErrorCode, status: 429 });
+    const message = lookupSubscribeErrorMessage(rateLimitErrorCode) ?? "Too many requests. Please try again later.";
+    return json(
+      { ok: false, error: rateLimitErrorCode, message, retry_after: preGlobalRl.retryAfter },
+      429,
+      { ...corsHeaders, "retry-after": String(preGlobalRl.retryAfter) },
+    );
+  }
+  const hasRawTurnstileToken = Boolean(
+    parsed?.body &&
+      (str(parsed.body.turnstile_token, 2048) || str(parsed.body["cf-turnstile-response"], 2048)),
+  );
+  const preRlCfg = resolved.config.rate_limits;
+  const preWindow = preRlCfg?.window_seconds ?? DEFAULT_RATE_LIMIT_TIERS.windowSeconds;
+  const preIpLimit = hasRawTurnstileToken
+    ? (preRlCfg?.subscribe_with_token_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.withTokenPerIpProject)
+    : (preRlCfg?.subscribe_per_ip ?? DEFAULT_RATE_LIMIT_TIERS.subscribe.noTokenPerIpProject);
+  const preIpRl = await checkRateLimit(
+    env,
+    request,
+    `${db.projectId}:subscribe:pre`,
+    preIpLimit,
+    preWindow,
+  );
+  if (!preIpRl.allowed) {
+    if (noJsForm) return respondNoJs({ ok: false, error: rateLimitErrorCode, status: 429 });
+    const message = lookupSubscribeErrorMessage(rateLimitErrorCode) ?? "Too many requests. Please try again later.";
+    return json(
+      { ok: false, error: rateLimitErrorCode, message, retry_after: preIpRl.retryAfter },
+      429,
+      { ...corsHeaders, "retry-after": String(preIpRl.retryAfter) },
+    );
+  }
+
   // Cheap checks run BEFORE any outbound Turnstile verification so invalid, closed,
   // honeypot, too-fast, or rate-limited requests never call siteverify or consume tokens.
   if (!(await isSignupOpen(env, resolved))) {
@@ -1195,11 +1236,25 @@ async function subscribeV1(
     return failSubscribe("disposable_email", 400, {}, {}, platform, version);
   }
 
-  const baseConfirmRequired = resolveConfirmationForSource(
+  let baseConfirmRequired = resolveConfirmationForSource(
     resolved.config,
     instanceDefaults.confirmation,
     consentSource,
   );
+  // Security audit #6: an unauthenticated caller claiming source "app" or "api" cannot
+  // downgrade confirmation below the project's effective "website" mode (design 17.4).
+  // Trusted server/app callers that hold a valid project API key may still use single opt-in
+  // when configured for their source.
+  if (
+    !baseConfirmRequired &&
+    (consentSource === "app" || consentSource === "api") &&
+    resolveConfirmationForSource(resolved.config, instanceDefaults.confirmation, "website")
+  ) {
+    const apiKeyAuth = await authenticateSendApiKey(env, resolved.project.id, request);
+    if (!apiKeyAuth.ok) {
+      baseConfirmRequired = true;
+    }
+  }
 
   // Honeypot: fake success without DB write, Turnstile verify, or mail (17.3, S2)
   if (typeof body.hp === "string" && body.hp.trim().length > 0) {
@@ -1216,6 +1271,22 @@ async function subscribeV1(
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "timing_rejected" });
     if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
     return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+  }
+
+  // Security audit #11: enforce the verification-independent project-overall tier BEFORE
+  // verifyTurnstileToken so a rejected request never burns a legitimate user's single-use token.
+  const overallRl = await checkSubscribeProjectOverallRateLimit(env, db.projectId, {
+    config: resolved.config,
+  });
+  if (!overallRl.allowed) {
+    return failSubscribe(
+      rateLimitErrorCode,
+      429,
+      { retry_after: overallRl.retryAfter },
+      { "retry-after": String(overallRl.retryAfter) },
+      platform,
+      version,
+    );
   }
 
   const turnstileToken =
@@ -1259,6 +1330,8 @@ async function subscribeV1(
   const rl = await checkSubscribeRateLimit(env, request, db.projectId, {
     hasTurnstileToken: turnstileVerified,
     config: resolved.config,
+    skipGlobalIp: true,
+    skipProjectOverall: true,
   });
   if (!rl.allowed) {
     return failSubscribe(
@@ -1890,7 +1963,7 @@ async function confirmPost(
     const canResend = Boolean(
       lookup &&
         lookup.subscriber.status === "pending" &&
-        (lookup.hashMatches || token.startsWith("v1.")),
+        lookup.hashMatches,
     );
     if (!canResend || !lookup) {
       return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);

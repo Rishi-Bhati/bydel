@@ -231,7 +231,7 @@ describe("22.1 Scoped Admin API tokens", () => {
     const cases: RouteCase[] = [
       // Instance & global reads
       { name: "GET /whoami", method: "GET", path: "/api/admin/whoami", minScope: "read", allowProjA: true },
-      { name: "GET /instance", method: "GET", path: "/api/admin/instance", minScope: "read", allowProjA: true },
+      { name: "GET /instance", method: "GET", path: "/api/admin/instance", minScope: "read", allowProjA: false },
       { name: "PATCH /instance", method: "PATCH", path: "/api/admin/instance", body: { name: "Bydel" }, minScope: "admin", allowProjA: false },
       { name: "GET /adapters", method: "GET", path: "/api/admin/adapters", minScope: "read", allowProjA: true },
       { name: "GET /projects", method: "GET", path: "/api/admin/projects", minScope: "read", allowProjA: true },
