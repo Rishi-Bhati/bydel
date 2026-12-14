@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { saveCredentials, type AdminScope, type StoredCredentials } from "./credentials.js";
 
@@ -15,12 +15,31 @@ export function generatePkce(): { verifier: string; challenge: string; state: st
   return { verifier, challenge, state };
 }
 
-export function defaultOpenBrowser(url: string): void {
-  const platform = process.platform;
-  const cmd = platform === "darwin" ? "open" : platform === "win32" ? "cmd" : "xdg-open";
-  const args = platform === "win32" ? ["/c", "start", "", url] : [url];
+export function browserLaunchCommand(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[] } {
+  let parsed: URL;
   try {
-    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Refusing to open invalid browser URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Refusing to open non-http(s) browser URL: ${parsed.protocol}`);
+  }
+  const safeUrl = parsed.toString();
+  if (platform === "darwin") return { command: "open", args: [safeUrl] };
+  if (platform === "win32") return { command: "rundll32.exe", args: ["url.dll,FileProtocolHandler", safeUrl] };
+  return { command: "xdg-open", args: [safeUrl] };
+}
+
+export function defaultOpenBrowser(url: string): void {
+  const { command, args } = browserLaunchCommand(url);
+  try {
+    const child = execFile(command, args, { windowsHide: true }, () => {
+      // Fallback: URL is always printed to stderr.
+    });
     child.unref();
   } catch {
     // Fallback: URL is always printed to stdout/stderr.

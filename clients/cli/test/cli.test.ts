@@ -355,4 +355,25 @@ describe("22.3 bydel CLI", () => {
     ]);
     assert.equal(lastDraftRequest.html, "## What's new\n\nShip notes.\n");
   });
+
+  it("launches Windows browsers via rundll32 without cmd.exe and rejects non-http(s) URLs", async () => {
+    const { browserLaunchCommand } = await import("../src/login.js");
+    const authUrl = "https://mail.example.com/admin/cli-auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&state=abc&label=a%26calc";
+    const win = browserLaunchCommand(authUrl, "win32");
+    assert.equal(win.command, "rundll32.exe");
+    assert.deepEqual(win.args, ["url.dll,FileProtocolHandler", authUrl]);
+    assert.notEqual(win.command, "cmd");
+
+    const mac = browserLaunchCommand(authUrl, "darwin");
+    assert.equal(mac.command, "open");
+    assert.deepEqual(mac.args, [authUrl]);
+
+    const linux = browserLaunchCommand(authUrl, "linux");
+    assert.equal(linux.command, "xdg-open");
+    assert.deepEqual(linux.args, [authUrl]);
+
+    for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "not a url", "ms-msdt:/id"]) {
+      assert.throws(() => browserLaunchCommand(bad, "win32"), /Refusing to open/);
+    }
+  });
 });
