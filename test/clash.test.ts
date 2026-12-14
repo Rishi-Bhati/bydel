@@ -8,7 +8,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
-import { scope, type ProjectScope } from "../src/data";
+import { scope, sequenceScope, type ProjectScope } from "../src/data";
+import { runCron } from "../src/cron";
+import { createValidatedSequence, onSubscriberConfirmed } from "../src/sequences";
 import { linkToken, newConfirmToken, nonceHash } from "../src/tokens";
 import { resetTurnstileTransport, setTurnstileTransport, TURNSTILE_TEST_KEYS } from "../src/turnstile";
 import {
@@ -3894,5 +3896,111 @@ describe("H11 clash suite: /setup project and test-email isolation", () => {
       true,
     );
     expect(outB.some((m) => m.subject.includes("Setup test email"))).toBe(false);
+  });
+});
+
+describe("9.1 clash suite: scheduled campaigns and send windows", () => {
+  it("isolates scheduled_at operations and per-project send windows across two clashing projects with identical ids and emails", async () => {
+    const ctx = await createClashContext({ withAdmin: true, seedDefault: true });
+    const { projectA, projectB, sharedCampaignId, sharedSubscriberId, sharedEmail, sharedCategoryId } = ctx.fixture;
+
+    // Configure distinct send_windows on A and B via Admin API:
+    // At 2027-06-15T20:00:00Z (Tue 22:00 CEST in Berlin, 16:00 EDT in New York):
+    // - Alpha (Europe/Berlin, 09..17) is CLOSED (opens Wed 2027-06-16T07:00:00Z = 09:00 CEST)
+    // - Beta (America/New_York, 09..17) is OPEN!
+    const patchWinA = await ctx.adminFetch(
+      `/api/admin/projects/${projectA}`,
+      jsonPatch({
+        config: {
+          send_window: { enabled: true, days: [1, 2, 3, 4, 5], start_hour: 9, end_hour: 17, timezone: "Europe/Berlin" },
+        },
+      }),
+    );
+    expect(patchWinA.status).toBe(200);
+
+    const patchWinB = await ctx.adminFetch(
+      `/api/admin/projects/${projectB}`,
+      jsonPatch({
+        config: {
+          send_window: { enabled: true, days: [1, 2, 3, 4, 5], start_hour: 9, end_hour: 17, timezone: "America/New_York" },
+        },
+      }),
+    );
+    expect(patchWinB.status).toBe(200);
+
+    const schedFuture = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const schedLater = new Date(Date.now() + 4 * 3_600_000).toISOString();
+
+    // Queue sharedCampaignId in both A and B, plus reschedule/cancel in default (must not leak to A/B)
+    expect(
+      (await ctx.adminFetch(`/api/admin/projects/${projectA}/campaigns/${sharedCampaignId}/queue`, jsonPost({ scheduled_at: schedFuture }))).status,
+    ).toBe(200);
+    expect(
+      (await ctx.adminFetch(`/api/admin/projects/${projectB}/campaigns/${sharedCampaignId}/queue`, jsonPost({ scheduled_at: schedFuture }))).status,
+    ).toBe(200);
+    expect(
+      (await ctx.adminFetch(`/api/admin/campaigns/${sharedCampaignId}/queue`, jsonPost({ scheduled_at: schedFuture }))).status,
+    ).toBe(200);
+
+    // Reschedule A -> B and default keep schedFuture
+    const reschedA = await ctx.adminFetch(
+      `/api/admin/projects/${projectA}/campaigns/${sharedCampaignId}`,
+      jsonPatch({ scheduled_at: schedLater }),
+    );
+    expect(reschedA.status).toBe(200);
+    expect((await ctx.scopeA.getCampaign(sharedCampaignId))?.scheduled_at).toBe(schedLater);
+    expect((await ctx.scopeB.getCampaign(sharedCampaignId))?.scheduled_at).toBe(schedFuture);
+    expect((await ctx.scopeDefault.getCampaign(sharedCampaignId))?.scheduled_at).toBe(schedFuture);
+
+    // Cancel default -> A and B stay queued
+    expect((await ctx.adminFetch(`/api/admin/campaigns/${sharedCampaignId}/cancel`, jsonPost({}))).status).toBe(200);
+    expect((await ctx.scopeDefault.getCampaign(sharedCampaignId))?.status).toBe("cancelled");
+    expect((await ctx.scopeA.getCampaign(sharedCampaignId))?.status).toBe("queued");
+    expect((await ctx.scopeB.getCampaign(sharedCampaignId))?.status).toBe("queued");
+
+    // Seed identical active sequence ID + enrollment in A and B, due on Tue 2027-06-15T20:00:00Z
+    const testNowMs = Date.parse("2027-06-15T20:00:00.000Z");
+    const testNowIso = new Date(testNowMs).toISOString();
+    for (const pid of [projectA, projectB]) {
+      const seqRes = await createValidatedSequence(env, pid, {
+        id: "shared-seq",
+        name: `Seq ${pid}`,
+        trigger: "confirmed",
+        status: "active",
+        steps: [{ delay_minutes: 0, category_id: sharedCategoryId, subject: `Seq from ${pid}`, body_md: "Hello" }],
+      });
+      expect(seqRes.ok).toBe(true);
+      await onSubscriberConfirmed(env, pid, sharedSubscriberId, testNowIso);
+    }
+
+    // Set both campaigns' scheduled_at to testNowIso (2027-06-15T20:00Z) so both are due in cron,
+    // differing only by their send_windows (A closed, B open)!
+    await ctx.scopeA.updateCampaignFields(sharedCampaignId, ["scheduled_at = ?"], [testNowIso], testNowIso);
+    await ctx.scopeB.updateCampaignFields(sharedCampaignId, ["scheduled_at = ?"], [testNowIso], testNowIso);
+
+    const cronRes = await runCron(env, { nowMs: testNowMs });
+
+    // Alpha was deferred by its Berlin window; Beta delivered both campaign and sequence!
+    const outcomeA = cronRes.outcomes.find((o) => o.projectId === projectA && o.campaignId === sharedCampaignId);
+    const outcomeB = cronRes.outcomes.find((o) => o.projectId === projectB && o.campaignId === sharedCampaignId);
+    expect(outcomeA?.deferredByWindow).toBe(true);
+    expect(outcomeA?.nextWindowAt).toBe("2027-06-16T07:00:00.000Z");
+    expect(outcomeB?.sent).toBe(1);
+    expect(outcomeB?.status).toBe("sent");
+
+    expect((await ctx.scopeA.getCampaign(sharedCampaignId))?.status).toBe("queued");
+    expect((await ctx.scopeB.getCampaign(sharedCampaignId))?.status).toBe("sent");
+
+    const enrA = await sequenceScope(env, projectA).getEnrollment("shared-seq", sharedSubscriberId);
+    const enrB = await sequenceScope(env, projectB).getEnrollment("shared-seq", sharedSubscriberId);
+    expect(enrA?.status).toBe("active");
+    expect(enrA?.next_due_at).toBe("2027-06-16T07:00:00.000Z");
+    expect(enrB?.status).toBe("finished");
+
+    const outA = await ctx.scopeA.listOutbox(20);
+    const outB = await ctx.scopeB.listOutbox(20);
+    expect(outA).toHaveLength(0);
+    expect(outB).toHaveLength(2);
+    expect(outB.every((m) => m.to_address === sharedEmail)).toBe(true);
   });
 });
