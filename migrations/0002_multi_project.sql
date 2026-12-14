@@ -169,7 +169,7 @@ VALUES (
   'default',
   'Default',
   '{{content}}<p>{{footer_address}}</p><p><a href="{{manage_url}}">Manage</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a></p>',
-  '{{content}}\n\n{{footer_address}}\nManage: {{manage_url}}\nUnsubscribe: {{unsubscribe_url}}',
+  '{{content}}' || char(10) || char(10) || '{{footer_address}}' || char(10) || 'Manage: {{manage_url}}' || char(10) || 'Unsubscribe: {{unsubscribe_url}}',
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 );
 
