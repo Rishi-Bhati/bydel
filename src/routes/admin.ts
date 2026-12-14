@@ -1331,6 +1331,7 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
     if (conf !== "on" && conf !== "off") return fail("invalid_confirmation", 400);
     if (conf === "off" && beforeDefaults.confirmation !== "off") {
       warning = CONFIRMATION_OFF_WARNING_TEXT;
+      confirmationTurnedOff = true;
     }
     await setInstanceDefault(env, "confirmation", conf);
     updatedDefaults = true;

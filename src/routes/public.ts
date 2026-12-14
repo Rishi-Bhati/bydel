@@ -1020,7 +1020,15 @@ async function subscribeV1(
   }
 
   const rawSource = str(body.source, 20).toLowerCase();
-  const consentSource = inferConsentSource(rawSource, platform, installId);
+  const reqOrigin = request.headers.get("origin")?.trim() || "";
+  let consentSource = inferConsentSource(rawSource, platform, installId);
+  if (noJsForm || reqOrigin) {
+    // Browser requests (Origin header or HTML form submission) cannot downgrade
+    // confirmation or suspicious-signup checks by claiming source "app" or "api".
+    if (consentSource === "app" || consentSource === "api") {
+      consentSource = reqOrigin && reqOrigin === url.origin ? "hosted_page" : "website";
+    }
+  }
   const storedSource = rawSource || platform || consentSource;
   const observed = observedBuild(body.build_channel, version ?? "");
   const signupBuild: BuildChannel = consentSource === "website" ? "website" : observed;
@@ -1144,18 +1152,11 @@ async function subscribeV1(
     } else {
       // Single opt-in (11.5)
       if (existing.status === "pending") {
-        await db.promotePendingToSubscribed(existing.id, name, consentSource, at, consentTextVersion);
-        if (optedOutTopics !== null) {
-          await db.setSubscriberOptedOutTopics(existing.id, optedOutTopics, at);
-        }
-        if (platform) {
-          await db.touchPlatform(existing.id, platform, version, observed, at);
-        }
-        if (installId) {
-          await db.linkInstall(installId, existing.id, platform, version, observed, at);
-        }
-        await onSubscriberConfirmed(env, resolved.project.id, existing.id, at);
-        next = "done";
+        // Never auto-promote a pending row on single opt-in: preserves Rule 11.4.7
+        // (prevents two-step bypass after restartSubscription) and 11.5 ("turning confirmation
+        // off does not subscribe pending rows; they still need their click, or expire").
+        await refreshPending(env, url, db, resolved, existing, at);
+        next = "check_email";
       } else if (existing.status === "subscribed") {
         // Section 11.5: confirmation off + already subscribed -> nothing changes, no email
         next = "done";
@@ -1801,7 +1802,37 @@ async function reconfirmPost(
     );
   }
 
+  const sub = await db.subscriberById(lookup.subscriberId);
+  if (!sub || sub.status === "bounced" || sub.status === "complained" || (await isSuppressed(env, sub.email))) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Unable to confirm subscription",
+        heading: "Unable to confirm subscription",
+        body: "This address cannot be re-confirmed with this link. You can subscribe again if you wish.",
+        actionLabel: "Subscribe again",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      400,
+    );
+  }
+
   const outcome = await db.confirmReconfirmRecipient(lookup.campaignId, lookup.subscriberId, now());
+  if (outcome === "blocked" || outcome === "not_found") {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Unable to confirm subscription",
+        heading: "Unable to confirm subscription",
+        body: "This address cannot be re-confirmed with this link. You can subscribe again if you wish.",
+        actionLabel: "Subscribe again",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      400,
+    );
+  }
   const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
     env,
     lookup.subscriberId,
