@@ -4,6 +4,7 @@ import { fail, html, json, withAdminSecurityHeaders } from "./http";
 import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
+import { handleCliAuthPage } from "./routes/cli-auth";
 import { handlePublic } from "./routes/public";
 import { handleSetupPage } from "./routes/setup";
 import { handleWebhook } from "./routes/webhook";
@@ -20,6 +21,11 @@ export default {
     if (path === "/admin" || path === "/admin/") {
       const res = await env.ASSETS.fetch(new Request(new URL("/admin/", url), request));
       return withAdminSecurityHeaders(res);
+    }
+
+    // CLI authorization approve page (22.2, strict CSP: no inline scripts/styles).
+    if (path === "/admin/cli-auth") {
+      return handleCliAuthPage(request, env, url);
     }
 
     // First-run setup page (H11, design/14-self-hosting.md 14.3, 17.6).

@@ -92,6 +92,7 @@ import {
 import { decryptString } from "../delivery/secrets";
 import { matchRecoveryCode, verifyTotpCode } from "../totp";
 import { handleAdminSecurityRoutes, sendSigninAlertEmail } from "./admin-security";
+import { handleCliAuthApi } from "./cli-auth";
 import { handleSetupApi } from "./setup";
 import { allow } from "../ratelimit";
 import { renderEmail } from "../template";
@@ -181,6 +182,13 @@ export async function handleAdmin(
     return json({ ok: true, admin, ...(admin ? { must_change_password: state.isDefault } : {}) });
   }
   if (rest === "/password" && method === "POST") return changePassword(request, env);
+
+  // --- CLI auth flows (22.2: PKCE exchange & device-code flow) ----------
+  if (rest.startsWith("/cli-auth")) {
+    const cliHandled = await handleCliAuthApi(request, env, url, rest, method);
+    if (cliHandled) return cliHandled;
+    return fail("not_found", 404);
+  }
 
   // --- first-run setup API (H11; /setup/status allows default password) ---
   if (rest === "/setup" || rest.startsWith("/setup/")) {
