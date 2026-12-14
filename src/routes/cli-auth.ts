@@ -8,7 +8,7 @@
  * - POST /api/admin/cli-auth/device/deny     (authenticated cookie session -> denies user_code)
  * - POST /api/admin/cli-auth/device/poll     (public -> polls device_code; rate-limited; single-use)
  */
-import type { Env } from "../env";
+import { normalizePublicOrigin, type Env } from "../env";
 import {
   approveCliDeviceCode,
   consumeCliAuthCode,
@@ -40,6 +40,17 @@ import { checkRateLimit } from "../ratelimit";
 export const CLI_AUTH_CODE_TTL_SEC = 120; // 2 minutes
 export const CLI_DEVICE_CODE_TTL_SEC = 600; // 10 minutes
 export const CLI_DEVICE_POLL_INTERVAL_SEC = 5;
+export const CLI_DEVICE_MAX_PENDING_PER_IP = 3; // cap active pending codes per IP within TTL (F7)
+export const CLI_DEVICE_LABEL_MAX = 80;
+
+function sanitizeDeviceLabel(raw: unknown): string {
+  const cleaned = str(raw, CLI_DEVICE_LABEL_MAX)
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, CLI_DEVICE_LABEL_MAX);
+  return cleaned || "bydel CLI";
+}
 
 const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const enc = new TextEncoder();
@@ -295,7 +306,13 @@ export async function handleCliAuthApi(
 
   // --- Public device-code start -----------------------------------------
   if (rest === "/cli-auth/device/start" && method === "POST") {
-    const rl = await checkRateLimit(env, request, "cli_device_start", 15, 600);
+    const rl = await checkRateLimit(
+      env,
+      request,
+      "cli_device_start",
+      CLI_DEVICE_MAX_PENDING_PER_IP,
+      CLI_DEVICE_CODE_TTL_SEC,
+    );
     if (!rl.allowed) {
       return json(
         { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
@@ -304,13 +321,18 @@ export async function handleCliAuthApi(
       );
     }
     const body = (await readJson(request)) ?? {};
-    const label = str(body.label, 120) || "bydel CLI";
+    const label = sanitizeDeviceLabel(body.label);
     const scopeRaw = body.scope === undefined ? "draft" : str(body.scope, 20).toLowerCase();
-    const requestedScope: AdminTokenScope = isValidAdminScope(scopeRaw) ? scopeRaw : "draft";
-    const requestedProject =
-      body.project_id !== undefined && body.project_id !== null && str(body.project_id, 64) !== ""
-        ? str(body.project_id, 64)
-        : null;
+    if (!isValidAdminScope(scopeRaw)) {
+      return fail("invalid_scope", 400, { allowed: ["read", "draft", "admin"] });
+    }
+    const requestedScope: AdminTokenScope = scopeRaw;
+    let requestedProject: string | null = null;
+    if (body.project_id !== undefined && body.project_id !== null && str(body.project_id, 64) !== "") {
+      requestedProject = str(body.project_id, 64);
+      const proj = await getProject(env, requestedProject);
+      if (!proj) return fail("unknown_project", 404);
+    }
 
     let expiresInSec: number | null = null;
     if (body.expires_in !== undefined && body.expires_in !== null) {
@@ -338,12 +360,9 @@ export async function handleCliAuthApi(
     });
 
     const inst = await getInstance(env);
-    const origin =
-      inst?.public_url && inst.public_url !== "https://example.com"
-        ? inst.public_url.replace(/\/+$/, "")
-        : env.SITE_ORIGIN
-          ? env.SITE_ORIGIN.replace(/\/+$/, "")
-          : url.origin;
+    const pub = normalizePublicOrigin(inst?.public_url);
+    const envOrigin = normalizePublicOrigin(env.SITE_ORIGIN);
+    const origin = pub && pub !== "https://example.com" ? pub : (envOrigin ?? url.origin);
 
     return json({
       ok: true,

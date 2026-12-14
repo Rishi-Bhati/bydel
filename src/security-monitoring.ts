@@ -2,7 +2,7 @@
 // confirmations per hour, the confirmation rate against the window before, blocked requests by reason,
 // and plain-words anomalies. Counts only: no addresses, IPs or tokens are read or returned.
 
-import type { Env } from "./env";
+import { normalizePublicOrigin, type Env } from "./env";
 import {
   DEFAULT_PROJECT_ID,
   getInstance,
@@ -34,7 +34,7 @@ const BLOCKED_REASONS: Record<string, string> = {
 };
 
 export function blockedReason(result: string): string | null {
-  if (BLOCKED_REASONS[result]) return BLOCKED_REASONS[result]!;
+  if (Object.hasOwn(BLOCKED_REASONS, result)) return BLOCKED_REASONS[result]!;
   if (result.startsWith("invalid_")) return "invalid_input";
   return null;
 }
@@ -281,7 +281,7 @@ export async function sendDailySecurityDigest(
     };
   }
 
-  const baseUrl = instance?.public_url ? instance.public_url.replace(/\/+$/, "") : "";
+  const baseUrl = normalizePublicOrigin(instance?.public_url) ?? "";
   const subject = `[${instName}] Security summary (${day}): ${anomalyCount} ${anomalyCount === 1 ? "notice" : "notices"} across ${flagged.length} ${flagged.length === 1 ? "project" : "projects"}`;
 
   const textLines: string[] = [

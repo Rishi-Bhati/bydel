@@ -88,7 +88,7 @@ export function getZonedParts(ms: number, timeZone: string): ZonedParts {
     else if (p.type === "hour") hour = Number.parseInt(p.value, 10) % 24;
     else if (p.type === "minute") minute = Number.parseInt(p.value, 10);
     else if (p.type === "second") second = Number.parseInt(p.value, 10);
-    else if (p.type === "weekday") weekday = WEEKDAY_SHORT[p.value] ?? 0;
+    else if (p.type === "weekday") weekday = Object.hasOwn(WEEKDAY_SHORT, p.value) ? WEEKDAY_SHORT[p.value]! : 0;
   }
 
   return { year, month, day, hour, minute, second, weekday };

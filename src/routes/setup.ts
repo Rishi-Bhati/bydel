@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { now, siteOrigin } from "../env";
+import { effectivePublicOrigin, normalizePublicOrigin, now, siteOrigin } from "../env";
 import {
   ADMIN_SETTING_KEYS,
   DEFAULT_PROJECT_ID,
@@ -227,12 +227,9 @@ export async function handleSetupApi(
       [ADMIN_SETTING_KEYS.setupTokenHash, await hashSetupToken(token)],
       [ADMIN_SETTING_KEYS.setupTokenExpiresAt, String(expiresAt)],
     ]);
-    const origin =
-      inst?.public_url && inst.public_url !== "https://example.com"
-        ? inst.public_url.replace(/\/+$/, "")
-        : env.SITE_ORIGIN
-          ? env.SITE_ORIGIN.replace(/\/+$/, "")
-          : url.origin;
+    const pub = normalizePublicOrigin(inst?.public_url);
+    const envOrigin = normalizePublicOrigin(env.SITE_ORIGIN);
+    const origin = pub && pub !== "https://example.com" ? pub : (envOrigin ?? url.origin);
     return json({
       ok: true,
       token,
@@ -246,9 +243,10 @@ export async function handleSetupApi(
     const body = await readJson(request);
     if (!body) return fail("invalid_body", 400);
     const name = str(body.name, 120);
-    const publicUrl = str(body.public_url, 250).replace(/\/+$/, "");
+    const rawPublicUrl = str(body.public_url, 250);
+    const publicUrl = normalizePublicOrigin(rawPublicUrl);
     if (!name) return fail("name_required", 400);
-    if (!/^https?:\/\/[^\s/]+/i.test(publicUrl)) return fail("invalid_public_url", 400);
+    if (!publicUrl) return fail("invalid_public_url", 400);
 
     const updated = await updateInstance(env, { name, public_url: publicUrl });
     await recordConfigHistory(env, {
@@ -348,7 +346,7 @@ export async function handleSetupApi(
     if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
       return fail("invalid_reply_to", 400);
     }
-    const siteUrl = str(body.site_url, 250) || inst?.public_url || siteOrigin(env);
+    const siteUrl = str(body.site_url, 250) || effectivePublicOrigin(env, inst?.public_url);
     const connectionId = str(body.connection_id, 64) || null;
 
     const existing = await getProject(env, projectId);

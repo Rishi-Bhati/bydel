@@ -6,7 +6,7 @@
  * and admin reconfirm) resolves the project's custom host or `/p/<id>` base path
  * consistently so signed per-project tokens verify on the right project.
  */
-import { siteOrigin, type Env } from "./env";
+import { normalizePublicOrigin, siteOrigin, type Env } from "./env";
 import { DEFAULT_PROJECT_ID, getInstance, scope } from "./data";
 import type { ResolvedProject } from "./resolve";
 import { linkToken } from "./tokens";
@@ -50,14 +50,14 @@ export async function resolveProjectEmailBase(
   // An explicit public URL set by the operator (first-run setup step 2, Instance settings)
   // wins over the SITE_ORIGIN deployment var: setup promises it is the base for these links.
   const inst = await getInstance(env);
-  const pub = inst?.public_url?.trim().replace(/\/+$/, "");
-  if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
+  const pub = normalizePublicOrigin(inst?.public_url);
+  if (pub && pub !== "https://example.com") {
     return { origin: pub, basePath: defaultBasePath, baseUrl: `${pub}${defaultBasePath}` };
   }
 
-  if (env.SITE_ORIGIN?.trim()) {
-    const origin = siteOrigin(env);
-    return { origin, basePath: defaultBasePath, baseUrl: `${origin}${defaultBasePath}` };
+  const envOrigin = normalizePublicOrigin(env.SITE_ORIGIN);
+  if (envOrigin) {
+    return { origin: envOrigin, basePath: defaultBasePath, baseUrl: `${envOrigin}${defaultBasePath}` };
   }
 
   if (primaryHost) {

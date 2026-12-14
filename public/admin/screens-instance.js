@@ -685,9 +685,12 @@ export const apiTokensScreen = {
     const pendingContent = el("div", { class: "stack" },
       sectionHead("Pending CLI authorizations", el("span", { class: "section-meta" }, `${d.pending.length} waiting`)),
       d.pending.length
+        ? el("p", { class: "prose-note" }, "Labels are supplied by the requesting client (unverified). Confirm the code matches your terminal before approving.")
+        : null,
+      d.pending.length
         ? dataTable([
             ["Code", false, (r) => el("span", { class: "cell-mono" }, r.user_code)],
-            ["Label", false, (r) => r.label || "bydel CLI"],
+            ["Label (client-supplied)", false, (r) => el("span", {}, String(r.label || "bydel CLI").slice(0, 80))],
             ["Scope", false, (r) => scopeTag(r.scope || "draft")],
             ["Project", false, (r) => el("span", { class: r.project_id ? "cell-mono" : "prose-note" }, projectNameFor(r.project_id))],
             ["Expires", false, (r) => el("span", { class: "cell-mono" }, fmtEpoch(r.expires_at))],

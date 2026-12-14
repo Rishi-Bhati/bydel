@@ -830,4 +830,38 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("F5: ignores SITE_ORIGIN with userinfo, path, query, or fragment in Node request origin resolution", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "bydel-node-f5-"));
+    const running = await startNodeServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: path.join(tmpDir, "bydel.sqlite"),
+      migrationsDir: MIGRATIONS_DIR,
+      publicDir: PUBLIC_DIR,
+      cronIntervalMs: 0,
+      processEnv: {
+        ENVIRONMENT: "development",
+        SESSION_SECRET: "0123456789abcdef0123456789abcdef",
+        MANAGE_SECRET: "abcdef0123456789abcdef0123456789",
+        SECRETS_KEY: "fedcba9876543210fedcba9876543210",
+        MAIL_MODE: "outbox",
+        SITE_ORIGIN: "https://bydel.example.com@attacker.example/base?x=1#frag",
+      },
+    });
+    try {
+      const res = await fetch(`${running.origin}/api/admin/cli-auth/device/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: "Node F5", scope: "read" }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { verification_uri: string };
+      expect(body.verification_uri).not.toContain("attacker.example");
+      expect(body.verification_uri.startsWith(running.origin)).toBe(true);
+    } finally {
+      await running.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

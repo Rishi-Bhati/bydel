@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -618,5 +618,40 @@ describe("22.3 bydel CLI", () => {
     assert.equal(lastSequenceRequest.trigger, "manual");
     assert.equal((lastSequenceRequest.steps as unknown[]).length, 2);
     assert.ok(outFile.join("\n").includes("2 steps"));
+  });
+
+  it("F10: saveCredentials tightens pre-existing permissive directory mode to 0o700 and refuses symlinked parent dirs", () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "bydel-f10-cred-"));
+    try {
+      // 1. Pre-existing 0o755 directory is tightened to 0o700
+      const looseDir = join(baseDir, "loose");
+      mkdirSync(looseDir, { mode: 0o755 });
+      if (process.platform !== "win32") {
+        chmodSync(looseDir, 0o755);
+      }
+      const target = join(looseDir, "credentials.json");
+      saveCredentials({ url: "https://example.com", token: "tok_f10" }, target);
+      assert.equal(loadCredentials(target)?.token, "tok_f10");
+      if (process.platform !== "win32") {
+        const dirMode = statSync(looseDir).mode & 0o777;
+        const fileMode = statSync(target).mode & 0o777;
+        if (dirMode !== 0o777) assert.equal(dirMode, 0o700);
+        if (fileMode !== 0o777) assert.equal(fileMode, 0o600);
+      }
+
+      // 2. Symlinked parent directory is refused (fail closed)
+      if (process.platform !== "win32") {
+        const realTarget = join(baseDir, "real-target");
+        mkdirSync(realTarget, { mode: 0o700 });
+        const linkDir = join(baseDir, "link-dir");
+        symlinkSync(realTarget, linkDir);
+        assert.throws(
+          () => saveCredentials({ url: "https://example.com", token: "tok_f10_sym" }, join(linkDir, "credentials.json")),
+          /symlinked directory/i,
+        );
+      }
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
   });
 });

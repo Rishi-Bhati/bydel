@@ -154,7 +154,8 @@ export function mapUnsentHeaders(headers: Record<string, string> | undefined): R
   if (!headers) return undefined;
   const out: Record<string, string> = {};
   for (const [rawName, rawValue] of Object.entries(headers)) {
-    const canonical = ALLOWED_HEADERS[rawName.trim().toLowerCase()];
+    const headerKey = rawName.trim().toLowerCase();
+    const canonical = Object.hasOwn(ALLOWED_HEADERS, headerKey) ? ALLOWED_HEADERS[headerKey] : undefined;
     if (!canonical || typeof rawValue !== "string") continue;
     const value = stripControlChars(rawValue, true).trim();
     if (!value || value.length > 998) continue;

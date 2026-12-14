@@ -29,8 +29,29 @@ export const now = (): string => new Date().toISOString();
 
 export const uuid = (): string => crypto.randomUUID();
 
+/**
+ * Parse and normalise a configured public origin (`public_url` or `SITE_ORIGIN`).
+ * Accepts only bare `http:` / `https:` origins with no credentials (userinfo),
+ * no path (empty or `/`), no query string, and no fragment. Returns `url.origin`
+ * or `null` on invalid input (security audit F5).
+ */
+export function normalizePublicOrigin(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== "/" && url.pathname !== "") return null;
+  return url.origin;
+}
+
 export const siteOrigin = (env: Env): string =>
-  (env.SITE_ORIGIN ?? "https://example.com").replace(/\/+$/, "");
+  normalizePublicOrigin(env.SITE_ORIGIN) ?? "https://example.com";
 
 /**
  * Trusted public base URL for emailed links and webhooks:
@@ -38,8 +59,8 @@ export const siteOrigin = (env: Env): string =>
  * initial `https://example.com` placeholder) wins over `SITE_ORIGIN`.
  */
 export function effectivePublicOrigin(env: Env, publicUrl?: string | null): string {
-  const pub = publicUrl?.trim().replace(/\/+$/, "");
-  if (pub && /^https?:\/\/[^\s/]+/i.test(pub) && pub !== "https://example.com") {
+  const pub = normalizePublicOrigin(publicUrl);
+  if (pub && pub !== "https://example.com") {
     return pub;
   }
   return siteOrigin(env);

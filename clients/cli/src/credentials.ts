@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -28,6 +28,13 @@ export function saveCredentials(
 ): void {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    const dirStat = lstatSync(dir);
+    if (dirStat.isSymbolicLink()) {
+      throw new Error(`Refusing to write credentials into symlinked directory: ${dir}`);
+    }
+    chmodSync(dir, 0o700);
+  }
   const payload = JSON.stringify(
     {
       url: creds.url.replace(/\/+$/, ""),

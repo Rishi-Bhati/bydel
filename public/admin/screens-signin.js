@@ -407,7 +407,7 @@ function timeoutsRow(sec) {
     sectionHead("Session timeouts", el("span", { class: "section-meta" }, `${humanDuration(Number(sec.session_idle_sec) || DEFAULT_IDLE)} idle · ${humanDuration(Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE)} at most`)),
     el("div", { class: "form-grid-2" },
       fieldWrap("to-idle", "Sign out after no activity for", idle, "Applies to every session straight away."),
-      fieldWrap("to-absolute", "Sign out after, at most", absolute, "However active. Applies to sign-ins after you save."),
+      fieldWrap("to-absolute", "Sign out after, at most", absolute, "However active. Lowering it applies to existing sessions straight away."),
     ),
     note,
     errEl,
