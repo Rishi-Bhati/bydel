@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Email dashboard overview, breakdowns, and problem rates now count `handed` and `outbox` messages instead of reporting 0 sent.
 - The Docker image build failed on a missing embed bundle; `docker build` and Compose work again (image about 63 MB compressed).
 - The admin pages now carry the full security headers, and email previews render in a sandboxed frame.
 - The default layout's plain-text version had a literal `\n` instead of line breaks.
