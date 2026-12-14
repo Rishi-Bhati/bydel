@@ -9,7 +9,11 @@
   // "account_id": "<your account id>",
   "workers_dev": true,
   "observability": { "enabled": true, "head_sampling_rate": 1 },
-  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/admin", "/admin/*"]
+  },
   "d1_databases": [
     {
       "binding": "DB",

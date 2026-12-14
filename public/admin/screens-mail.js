@@ -38,6 +38,7 @@ import {
   sectionHead,
   segmented,
   skeletonRows,
+  emailPreviewFrame,
   tag,
   toast,
   typeBadge,
@@ -563,7 +564,7 @@ export function renderCampaignComposer(canvas) {
     const previewRow = row("VIEW", el("div", { class: "stack measure" },
       el("div", { class: "preview-head" }, el("h2", { class: "section-title" }, comp.preview.subject), el("span", { class: "section-meta" }, "rendered email · sandboxed")),
       comp.preview.resolved ? el("div", { class: "panel" }, el("h3", { class: "caption" }, "Sent as"), resolvedList(comp.preview.resolved)) : null,
-      el("iframe", { class: "preview-frame", title: "Email preview", sandbox: "allow-same-origin", srcdoc: comp.preview.html || "" }),
+      emailPreviewFrame("Email preview", comp.preview.html || ""),
       el("h3", { class: "caption" }, "Plain-text version"),
       el("pre", { class: "plain-pre" }, comp.preview.text || ""),
     ));
@@ -612,7 +613,7 @@ async function openOutboxMessage(row, rowEl) {
     const mail = { purpose: row.purpose, ...(await papi(`/outbox/${row.id}`)) };
     openDrawer(mail.subject, [
       kvList([["To", mail.to_address], ["Type", typeBadge(purposeType(mail.purpose))], ["Purpose", purposeLabel(mail.purpose)], ["Time", fmtDateTime(mail.created_at)]]),
-      el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "HTML"), el("iframe", { class: "preview-frame", title: "Message preview", sandbox: "allow-same-origin", srcdoc: mail.html || "" })),
+      el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "HTML"), emailPreviewFrame("Message preview", mail.html || "")),
       el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "Plain text"), el("pre", { class: "plain-pre" }, mail.text || "")),
     ], { trigger: rowEl, eyebrow: "Captured message", onClose: onDrawerClose });
   } catch (err) { toast(`Could not open the message (${err.code}).`, "error"); }

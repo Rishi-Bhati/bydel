@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { checkHealth } from "./data";
-import { fail, html, json, withAdminSecurityHeaders } from "./http";
+import { fail, html, json, withAdminSecurityHeaders, withEmailPreviewHeaders } from "./http";
 import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
@@ -16,9 +16,16 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
-    // Admin UI: hash-routed single page, no server rendering.
-    if (path === "/admin" || path === "/admin/") {
-      const res = await env.ASSETS.fetch(new Request(new URL("/admin/", url), request));
+    // Admin UI: hash-routed single page and all /admin/* assets, every response carrying S4 headers.
+    if (path === "/admin" || path.startsWith("/admin/")) {
+      const assetReq =
+        path === "/admin"
+          ? new Request(new URL("/admin/", url), request)
+          : request;
+      const res = await env.ASSETS.fetch(assetReq);
+      if (path === "/admin/preview-frame" || path === "/admin/preview-frame.html") {
+        return withEmailPreviewHeaders(res);
+      }
       return withAdminSecurityHeaders(res);
     }
 

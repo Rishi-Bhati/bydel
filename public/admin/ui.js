@@ -442,3 +442,58 @@ export function openModal({ title, body, actions = [], onCancel }) {
 }
 
 export function closeModal() { modalClose?.(); }
+
+const PREVIEW_FRAME_SRC = "/admin/preview-frame";
+
+function applyEmailPreviewHtml(frame, rawHtml) {
+  const doc = frame.contentDocument;
+  if (!doc || !doc.body || !doc.head) return;
+  const parsed = new DOMParser().parseFromString(rawHtml || "", "text/html");
+  // Strip any script nodes as defense-in-depth (sandbox + script-src 'none' already block execution).
+  for (const s of parsed.querySelectorAll("script")) s.remove();
+
+  // Keep only <style> nodes from the parsed <head>; preserve the frame's charset/viewport meta tags.
+  for (const existing of [...doc.head.querySelectorAll("style")]) existing.remove();
+  for (const styleEl of parsed.head.querySelectorAll("style")) {
+    doc.head.appendChild(doc.importNode(styleEl, true));
+  }
+
+  // Copy <body> attributes (such as style/bgcolor) and child nodes without calling document.open(),
+  // so the iframe keeps its own EMAIL_PREVIEW_CSP instead of inheriting the admin page's style-src 'self'.
+  for (const attr of [...doc.body.attributes]) doc.body.removeAttribute(attr.name);
+  for (const attr of [...parsed.body.attributes]) {
+    if (!attr.name.toLowerCase().startsWith("on")) {
+      doc.body.setAttribute(attr.name, attr.value);
+    }
+  }
+  doc.body.replaceChildren(...[...parsed.body.childNodes].map((node) => doc.importNode(node, true)));
+}
+
+/** Update an email preview iframe created by emailPreviewFrame(). */
+export function setEmailPreviewHtml(frame, html) {
+  frame._previewHtml = html || "";
+  if (frame._previewLoaded) {
+    applyEmailPreviewHtml(frame, frame._previewHtml);
+  }
+}
+
+/**
+ * Sandboxed email preview iframe backed by /admin/preview-frame.html (script-src 'none', style-src 'unsafe-inline',
+ * frame-ancestors 'self') so email inline styles render without relaxing the admin page's strict CSP.
+ */
+export function emailPreviewFrame(title, html = "", className = "preview-frame") {
+  const frame = el("iframe", {
+    class: className,
+    title,
+    sandbox: "allow-same-origin",
+    src: PREVIEW_FRAME_SRC,
+  });
+  frame._previewHtml = html || "";
+  frame._previewLoaded = false;
+  frame.addEventListener("load", () => {
+    frame._previewLoaded = true;
+    applyEmailPreviewHtml(frame, frame._previewHtml);
+  });
+  return frame;
+}
+

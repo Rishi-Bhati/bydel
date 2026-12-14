@@ -388,16 +388,32 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     expect(outboxAfter.filter((m) => m.to_address === "operator@example.com")).toHaveLength(1);
   });
 
-  it("attaches strict CSP and security headers on admin, hosted public pages, and API responses", async () => {
-    const adminRes = await SELF.fetch("https://example.com/admin");
-    expect(adminRes.status).toBe(200);
-    const adminCsp = adminRes.headers.get("content-security-policy") ?? "";
-    expect(adminCsp).toContain("default-src 'self'");
-    expect(adminCsp).toContain("frame-ancestors 'none'");
-    expect(adminCsp).not.toContain("unsafe-inline");
-    expect(adminRes.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(adminRes.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
-    expect(adminRes.headers.get("x-frame-options")).toBe("DENY");
+  it("attaches strict CSP and security headers on every /admin/ response, preview frame, hosted public pages, and API responses", async () => {
+    for (const adminPath of ["/admin", "/admin/", "/admin/admin.js", "/admin/admin.css"]) {
+      const adminRes = await SELF.fetch(`https://example.com${adminPath}`);
+      expect(adminRes.status, adminPath).toBe(200);
+      const adminCsp = adminRes.headers.get("content-security-policy") ?? "";
+      expect(adminCsp, adminPath).toContain("default-src 'self'");
+      expect(adminCsp, adminPath).toContain("style-src 'self'");
+      expect(adminCsp, adminPath).toContain("frame-ancestors 'none'");
+      expect(adminCsp, adminPath).not.toContain("unsafe-inline");
+      expect(adminRes.headers.get("x-content-type-options"), adminPath).toBe("nosniff");
+      expect(adminRes.headers.get("referrer-policy"), adminPath).toBe("strict-origin-when-cross-origin");
+      expect(adminRes.headers.get("x-frame-options"), adminPath).toBe("DENY");
+      expect(adminRes.headers.get("x-robots-tag"), adminPath).toBe("noindex, nofollow");
+      expect(adminRes.headers.get("cache-control"), adminPath).toBe("no-store");
+    }
+
+    const previewRes = await SELF.fetch("https://example.com/admin/preview-frame.html");
+    expect(previewRes.status).toBe(200);
+    const previewCsp = previewRes.headers.get("content-security-policy") ?? "";
+    expect(previewCsp).toContain("script-src 'none'");
+    expect(previewCsp).toContain("style-src 'unsafe-inline'");
+    expect(previewCsp).toContain("frame-ancestors 'self'");
+    expect(previewRes.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(previewRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(previewRes.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(previewRes.headers.get("cache-control")).toBe("no-store");
 
     const pubRes = await SELF.fetch("https://example.com/subscribe");
     expect(pubRes.status).toBe(200);
