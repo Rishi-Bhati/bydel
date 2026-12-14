@@ -64,7 +64,7 @@ import {
   normalizeInstanceConfirmation,
   resolveEffectiveConfirmationFromConfig,
 } from "../confirmation";
-import { CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
+import { ADMIN_HEADER, CSV_SECURITY_HEADERS, csvCell, fail, int, json, ok, readJson, str } from "../http";
 import {
   adminPasswordState,
   authenticateAdmin,
@@ -173,6 +173,9 @@ export async function handleAdmin(
         await revokeAdminToken(env, authRes.principal.tokenId, Math.floor(Date.now() / 1000));
       }
       return json({ ok: true, revoked: true });
+    }
+    if (request.headers.get(ADMIN_HEADER) !== "1") {
+      return fail("missing_admin_header", 403);
     }
     const payload = await decodeVerifiedPayload(env, sessionToken(request));
     if (payload) {
