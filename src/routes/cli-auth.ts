@@ -134,8 +134,9 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
     });
   }
   const userCode = esc(url.searchParams.get("user_code") ?? "");
-  const label = esc(url.searchParams.get("label") ?? "bydel CLI");
-  const scope = esc(url.searchParams.get("scope") ?? "draft");
+  const label = esc(sanitizeDeviceLabel(url.searchParams.get("label")));
+  const rawScope = (url.searchParams.get("scope") ?? "draft").trim().toLowerCase();
+  const scope = esc(isValidAdminScope(rawScope) ? rawScope : "draft");
 
   const doc = `<!doctype html>
 <html lang="en">
@@ -375,12 +376,17 @@ export async function handleCliAuthApi(
     const envOrigin = normalizePublicOrigin(env.SITE_ORIGIN);
     const origin = pub && pub !== "https://example.com" ? pub : (envOrigin ?? url.origin);
 
+    const verifyParams = new URLSearchParams({ user_code: userCode });
+    if (label && label !== "bydel CLI") verifyParams.set("label", label);
+    if (requestedScope !== "draft") verifyParams.set("scope", requestedScope);
+    if (requestedProject) verifyParams.set("project", requestedProject);
+
     return json({
       ok: true,
       device_code: rawDeviceCode,
       user_code: userCode,
       verification_uri: `${origin}/admin/cli-auth`,
-      verification_uri_complete: `${origin}/admin/cli-auth?user_code=${encodeURIComponent(userCode)}`,
+      verification_uri_complete: `${origin}/admin/cli-auth?${verifyParams.toString()}`,
       expires_in: CLI_DEVICE_CODE_TTL_SEC,
       interval: CLI_DEVICE_POLL_INTERVAL_SEC,
     });
@@ -535,8 +541,13 @@ export async function handleCliAuthApi(
       if (existing.expires_at <= nowSec) return fail("expired_token", 410);
       if (existing.status !== "pending") return fail("code_already_used", 409);
 
+      const deviceLabel =
+        body.label !== undefined && str(body.label, CLI_DEVICE_LABEL_MAX) !== ""
+          ? sanitizeDeviceLabel(body.label)
+          : sanitizeDeviceLabel(existing.label);
+
       const approved = await approveCliDeviceCode(env, userCode, {
-        label,
+        label: deviceLabel,
         scope: scopeRaw,
         project_id: projectId,
         token_expires_in: expiresInSec,

@@ -1047,7 +1047,7 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
     post:
       summary: Add a subscriber to a project
-      x-bydel-scope: draft
+      x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
       responses:
@@ -1075,7 +1075,7 @@ paths:
   /api/admin/projects/{projectId}/subscribers/{id}:
     patch:
       summary: Update a project subscriber
-      x-bydel-scope: draft
+      x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
         - $ref: "#/components/parameters/IdParam"
@@ -1094,6 +1094,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
     delete:
       summary: Delete a project subscriber
+      description: Permanently erases the subscriber from this project. Returns 404 not_found when no matching subscriber exists in this project (including repeat DELETE calls or IDs from another project).
       x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
@@ -1105,6 +1106,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Subscriber not found in this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/outbox:
     get:
       summary: List project outbox messages
@@ -1121,7 +1128,7 @@ paths:
   /api/admin/projects/{projectId}/send-keys:
     get:
       summary: List project transactional send API keys
-      x-bydel-scope: admin
+      x-bydel-scope: read
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
       responses:
@@ -1136,13 +1143,134 @@ paths:
       x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, categories]
+              properties:
+                label:
+                  type: string
+                categories:
+                  type: array
+                  items:
+                    type: string
+                  description: Non-empty list of transactional category IDs in this project
       responses:
         "201":
-          description: Send API key created
+          description: Send API key created (plaintext `key` returned once)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation error (e.g. `categories_required` or non-transactional category)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/projects/{projectId}/send-keys/{id}:
+    get:
+      summary: Get a project transactional send API key
+      x-bydel-scope: read
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Send API key metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Key not found in this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      summary: Update a project transactional send API key
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                categories:
+                  type: array
+                  items:
+                    type: string
+                  description: Non-empty list of transactional category IDs in this project
+      responses:
+        "200":
+          description: Send API key updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Key not found in this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Key is already revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Delete a project transactional send API key
+      description: Permanently deletes the send API key from this project. Returns 404 not_found when no matching key exists in this project.
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Send API key deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Key not found in this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/projects/{projectId}/send-keys/{id}/revoke:
+    post:
+      summary: Revoke a project transactional send API key
+      description: Marks the send API key revoked (idempotent for an existing key in this project; returns 404 not_found if not found).
+      x-bydel-scope: admin
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdParam"
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Send API key revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Key not found in this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/sequences/presets:
     get:
       summary: List available sequence presets

@@ -79,6 +79,8 @@ const expectedPaths = [
   "/api/admin/projects/{projectId}/subscribers/{id}",
   "/api/admin/projects/{projectId}/outbox",
   "/api/admin/projects/{projectId}/send-keys",
+  "/api/admin/projects/{projectId}/send-keys/{id}",
+  "/api/admin/projects/{projectId}/send-keys/{id}/revoke",
   "/api/admin/projects/{projectId}/sequences/presets",
   "/api/admin/projects/{projectId}/sequences/{id}",
   "/api/admin/projects/{projectId}/sequences/{id}/activate",

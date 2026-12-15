@@ -110,7 +110,7 @@ const EVENT_WIRE_TO_DB: Record<string, DbInstallEvent> = {
 const SUBSCRIBE_ERROR_MESSAGES: Record<string, string> = {
   invalid_email: "Enter a valid email address.",
   invalid_name: "Enter your name.",
-  invalid_body: "Enter a valid email address.",
+  invalid_body: "Invalid request body.",
   disposable_email: "Use a permanent email address rather than a disposable one.",
   signup_closed: "New subscriptions are currently closed.",
   rate_limited: "Too many requests. Try again in a few minutes.",

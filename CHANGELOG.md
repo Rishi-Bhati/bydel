@@ -15,6 +15,11 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Admin email preview sanitizer: validated every candidate URL in multi-URL `srcset` (preserving commas inside safe `data:image/*` base64 payloads) and `ping` attributes instead of only the leading URL.
 
 ### Fixed
+- Project-scoped send API key routes (`/api/admin/projects/:id/send-keys`, `/:keyId`, `/:keyId/revoke`) are now implemented with full per-project isolation and token scope enforcement (`read` for GET, `admin` for writes), matching `clients/admin-openapi.yaml` (which now also documents `categories` instead of `category_ids` and `admin` scope for subscriber writes).
+- `DELETE /api/admin/projects/:id/subscribers/:sid` and legacy `DELETE /api/admin/subscribers/:sid` now return `404 not_found` when no matching subscriber exists in that project (including cross-project IDs, missing IDs, and repeat DELETE calls) instead of `200 deleted: true`.
+- Device-code CLI sign-in (`bydel login --no-browser --label ...`) now carries the sanitized, HTML-escaped label (plus requested scope and project) through to the `/admin/cli-auth` approval form and minted token instead of defaulting to `"bydel CLI"`.
+- Added `bydel subscribers list|add|remove` to the CLI (with `--status`, `--search`, `--limit`, `--json`, `--name`, and `--consented` flags) and added `clients/cli/README.md`.
+- Public `POST /{p}/v1/subscribe` now returns `"Invalid request body."` (instead of `"Enter a valid email address."`) on malformed JSON (`invalid_body`).
 - The CLI sign-in page now says when the server cannot be reached, links to the admin when the default password must be changed first, and moves focus into the approval step after sign-in. The Sign-in screen keeps a single primary button.
 
 - Setup: every error now reads as a sentence that says what to change (for example, the public URL must be an `http://` or `https://` origin with no user name, path, query or fragment), the field at fault is marked and focused, and a failed save keeps everything you typed.

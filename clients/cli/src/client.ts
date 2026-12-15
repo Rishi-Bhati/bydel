@@ -179,6 +179,33 @@ export class BydelAdminClient {
     );
   }
 
+  // Subscribers
+  listSubscribers(
+    projectId: string,
+    opts: { status?: string; query?: string; limit?: number; page?: number } = {},
+  ) {
+    return this.request("GET", `/api/admin/projects/${encodeURIComponent(projectId)}/subscribers`, {
+      query: {
+        status: opts.status,
+        query: opts.query,
+        limit: opts.limit,
+        page: opts.page,
+      },
+    });
+  }
+  addSubscriber(
+    projectId: string,
+    body: { email: string; name?: string; status?: string; channel?: string },
+  ) {
+    return this.request("POST", `/api/admin/projects/${encodeURIComponent(projectId)}/subscribers`, { body });
+  }
+  removeSubscriber(projectId: string, subscriberId: string) {
+    return this.request(
+      "DELETE",
+      `/api/admin/projects/${encodeURIComponent(projectId)}/subscribers/${encodeURIComponent(subscriberId)}`,
+    );
+  }
+
   // Campaigns
   listCampaigns(projectId: string) {
     return this.request("GET", `/api/admin/projects/${encodeURIComponent(projectId)}/campaigns`);

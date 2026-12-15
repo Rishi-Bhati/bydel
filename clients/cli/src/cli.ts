@@ -40,6 +40,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
     "read-only",
     "insecure",
     "allow-empty",
+    "consented",
+    "consent",
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -108,6 +110,7 @@ Resources:
   bydel connections [list | get <id> | test <id> | default <id> | delete <id>]
   bydel senders [list | create <id> --label <l> --from-name <n> --from-address <a> | check <id> | delete <id>] [-p <project>]
   bydel categories [list | create <id> --type topic|transactional|important --label <l> | delete <id>] [-p <project>]
+  bydel subscribers [list [--status <status>] [--search <q>] [--limit <n>] | add <email> --consented [--name <n>] [--status <status>] [--channel stable|beta] | remove <id>] [-p <project>]
   bydel campaigns [list | get <id> | draft --subject <s> (--from-file <post> | --body <md> | --body-file <path>) [--category <c>] [--source-url <url>] [--idempotency-key <k>] | preview <id> | test <id> --to <email> | queue <id> [--allow-empty] | cancel <id>] [-p <project>]
   bydel sequences [list | get <id> | create --name <n> [--trigger confirmed|channel_changed|topic_on|platform_seen|manual] (--steps-file <file.json> | --subject <s> (--body <md> | --body-file <path>) [--category <c>] [--delay <min>]) | activate <id> | pause <id> | resume <id> | test-run <id> --to <email>] [-p <project>]
   bydel email overview|problems|logs [-p <project>] [--period 24h|7d|30d|90d] [--state <s>] [--limit <n>]
@@ -491,6 +494,83 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return 0;
       }
       throw new Error(`Unknown categories subcommand: ${action}`);
+    }
+
+    // --- subscribers ----------------------------------------------------
+    if (cmd === "subscribers") {
+      const action = sub || "list";
+      const projectId = requireProject(flags);
+      if (action === "list") {
+        const limitRaw = strFlag(flags, "limit");
+        let limit: number | undefined;
+        if (limitRaw !== undefined) {
+          limit = Number.parseInt(limitRaw, 10);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+            throw new Error("Invalid --limit. Must be an integer between 1 and 200.");
+          }
+        }
+        const pageRaw = strFlag(flags, "page");
+        let page: number | undefined;
+        if (pageRaw !== undefined) {
+          page = Number.parseInt(pageRaw, 10);
+          if (!Number.isInteger(page) || page < 1) {
+            throw new Error("Invalid --page. Must be a positive integer.");
+          }
+        }
+        const res = await client.listSubscribers(projectId, {
+          status: strFlag(flags, "status"),
+          query: strFlag(flags, "search") ?? strFlag(flags, "q"),
+          limit,
+          page,
+        });
+        const rows = (res.rows as JsonObject[]) ?? [];
+        print(res, () =>
+          rows.length
+            ? formatTable(
+                ["ID", "EMAIL", "NAME", "STATUS", "CREATED"],
+                rows.map((r) => [
+                  String(r.id ?? ""),
+                  String(r.email ?? ""),
+                  String(r.name ?? ""),
+                  String(r.status ?? ""),
+                  String(r.created_at ?? ""),
+                ]),
+              )
+            : "No subscribers.",
+        );
+        return 0;
+      }
+      if (action === "add") {
+        if (!arg1) {
+          throw new Error(
+            "Usage: bydel subscribers add <email> --consented [--name <name>] [--status subscribed|pending|unsubscribed] [--channel stable|beta] -p <project>",
+          );
+        }
+        const hasConsent = boolFlag(flags, "consented") || boolFlag(flags, "consent");
+        if (!hasConsent) {
+          throw new Error(
+            "Confirm consent with --consented (this person agreed to receive mail from this project).",
+          );
+        }
+        const name = strFlag(flags, "name");
+        const status = strFlag(flags, "status");
+        const channel = strFlag(flags, "channel");
+        const res = await client.addSubscriber(projectId, {
+          email: arg1,
+          ...(name !== undefined ? { name } : {}),
+          ...(status !== undefined ? { status } : {}),
+          ...(channel !== undefined ? { channel } : {}),
+        });
+        print(res, () => `Added subscriber ${arg1} (${String(res.id ?? "")}) to project ${projectId}.`);
+        return 0;
+      }
+      if (action === "remove") {
+        if (!arg1) throw new Error("Usage: bydel subscribers remove <id> -p <project>");
+        const res = await client.removeSubscriber(projectId, arg1);
+        print(res, () => `Removed subscriber ${arg1} from project ${projectId}.`);
+        return 0;
+      }
+      throw new Error(`Unknown subscribers subcommand: ${action}`);
     }
 
     // --- campaigns ------------------------------------------------------
