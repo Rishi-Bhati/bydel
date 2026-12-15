@@ -1,5 +1,5 @@
 // Security header constants and appliers for the admin SPA, the first-run setup page,
-// and the sandboxed email preview frame.
+// the sandboxed email preview frame and the static /docs site.
 //
 // This module is the single source of truth for those headers: `scripts/build-headers.mjs`
 // imports it to generate `public/_headers`, which protects static /admin/* assets when the
@@ -40,6 +40,31 @@ export const EMAIL_PREVIEW_SECURITY_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
 };
 
+/**
+ * Strict CSP for the static /docs site (design 14.8): its own scripts, styles, fonts and images only,
+ * no connections, no forms, never framed. The pages are generated from guide/ by scripts/build-docs.mjs
+ * and contain no inline scripts or styles.
+ */
+export const DOCS_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * Headers for every /docs response, from the static assets layer (public/_headers) or the Worker.
+ *
+ * The docs are public and identical on every deployment, so they may be cached (revalidated on each
+ * load so an upgrade shows at once). `no-referrer` keeps the instance's address out of requests to
+ * GitHub when a reader follows a link, and `noindex` keeps search engines from indexing thousands of
+ * copies of the same guide (the canonical copy is the repository).
+ */
+export const DOCS_SECURITY_HEADERS: Record<string, string> = {
+  "content-security-policy": DOCS_CSP,
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "x-robots-tag": "noindex, nofollow",
+  "cache-control": "public, max-age=0, must-revalidate",
+};
+
 function withSecurityHeaders(response: Response, headers: Record<string, string>): Response {
   const merged = new Headers(response.headers);
   for (const [name, value] of Object.entries(headers)) merged.set(name, value);
@@ -58,4 +83,9 @@ export function withAdminSecurityHeaders(response: Response): Response {
 /** Attach sandboxed email preview headers (no scripts, inline styles allowed, same-origin framing only). */
 export function withEmailPreviewHeaders(response: Response): Response {
   return withSecurityHeaders(response, EMAIL_PREVIEW_SECURITY_HEADERS);
+}
+
+/** Attach the /docs headers (strict CSP, no referrer, never framed, revalidated caching). */
+export function withDocsSecurityHeaders(response: Response): Response {
+  return withSecurityHeaders(response, DOCS_SECURITY_HEADERS);
 }

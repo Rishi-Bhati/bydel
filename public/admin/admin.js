@@ -395,6 +395,8 @@ function buildRail() {
     ),
     el("div", { class: "rail-foot" },
       el("div", { class: "theme-row" }, el("span", { class: "caption" }, "Theme"), themeSwitch()),
+      // The user guide, served by every deployment at /docs (design 14.8). A new tab keeps the admin open.
+      el("a", { class: "btn btn-ghost btn-sm", href: "/docs/", target: "_blank", rel: "noopener", "aria-label": "Docs (opens in a new tab)" }, icon("book"), "Docs"),
       el("div", { class: "rail-foot-actions" },
       el("button", {
         type: "button", class: "btn btn-ghost btn-sm",

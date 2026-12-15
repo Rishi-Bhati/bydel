@@ -608,6 +608,15 @@ function render() {
   else if (state.step === 5) nodes = renderTestAndFinishStep();
   else nodes = renderDoneStep();
   for (const n of nodes) root.appendChild(n);
+  // The user guide, served by every deployment at /docs (design 14.8). A new tab keeps setup open.
+  root.appendChild(
+    el(
+      "div",
+      { class: "login-foot" },
+      el("span", { class: "caption" }, "Need help?"),
+      el("a", { href: "/docs/", target: "_blank", rel: "noopener", "aria-label": "Read the guide (opens in a new tab)" }, "Read the guide"),
+    ),
+  );
   if (state.errorField) {
     const bad = document.getElementById(state.errorField);
     if (bad) bad.focus();

@@ -136,6 +136,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 
+- Docs: every deployment now serves the user guide at `/docs` (public, no sign-in, nothing instance-specific). The pages are generated from the Markdown in `guide/` by `npm run build:docs`, so the guide reads the same on GitHub and on `/docs`: page list, on-page contents, previous/next links, light and dark themes following the admin, works without JavaScript and on phones, strict security headers on every runtime (Workers, Node, Docker). The admin's sidebar and the setup page link to it. `npm run check` fails if `public/docs/` is out of date, and the build fails on any Markdown outside the guide's content contract or any link to a missing page, anchor or file.
 - Admin: built-in email dashboard (overview with deltas and charts, message log with search and CSV, message detail with delivery timeline, connections health, domains, suppressions, problems) for all projects or one, with filters kept in the URL.
 - Admin: sequences section (presets, multi-step editor with delays and conditions, live preview, ordered outbox test run, activate/pause/resume/delete, per-step numbers, enrollments).
 - Admin: API tokens screen (create with one-time copy, revoke, approve CLI logins) and People screen (export or erase one address across all projects).
