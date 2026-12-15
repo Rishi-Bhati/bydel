@@ -7,7 +7,7 @@
  * categories, and senders never read, list, count, mutate, or delete each other's rows.
  */
 import { describe, expect, it } from "vitest";
-import { env } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
 import { addSuppression, scope, sequenceScope, setInstanceDefault, type ProjectScope } from "../src/data";
 import { runCron } from "../src/cron";
 import { createValidatedSequence, onSubscriberConfirmed } from "../src/sequences";
@@ -2342,7 +2342,7 @@ describe("H13 clash suite: admin endpoints (/api/newsletter/admin/*)", () => {
     (res, db) => {
       expect(res.patchMissing).toBe(404);
       expect(res.patchShared).toBe(200);
-      expect(res.delOnlyA).toBe(200);
+      expect(res.delOnlyA).toBe(404);
       expect(res.delShared).toBe(200);
       expect(db.defShared).toBeNull();
       expect(db.aOnly?.name).toBe("Alpha Secret");
@@ -4324,5 +4324,156 @@ describe("9.1 clash suite: scheduled campaigns and send windows", () => {
     expect(outA).toHaveLength(0);
     expect(outB).toHaveLength(2);
     expect(outB.every((m) => m.to_address === sharedEmail)).toBe(true);
+  });
+
+  it("F2-1: project-scoped /api/admin/projects/:id/send-keys isolates keys across two projects and enforces scopes", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const { projectA, projectB } = ctx.fixture;
+
+    // Seed identical transactional category ID ("receipts") in both projects
+    for (const pid of [projectA, projectB]) {
+      const catRes = await ctx.adminFetch(
+        `/api/admin/projects/${pid}/categories`,
+        jsonPost({ id: "receipts", type: "transactional", label: `Receipts ${pid}` }),
+      );
+      expect(catRes.status).toBe(201);
+    }
+
+    // Create send keys via the project-scoped route in both projects
+    const createA = await ctx.adminFetch(
+      `/api/admin/projects/${projectA}/send-keys`,
+      jsonPost({ label: "Alpha Key", categories: ["receipts"] }),
+    );
+    expect(createA.status).toBe(201);
+    const keyA = (await createA.json()) as { ok: boolean; api_key: { id: string; label: string }; key: string };
+    expect(keyA.ok).toBe(true);
+    expect(keyA.key.startsWith("bydel_sk_")).toBe(true);
+
+    const createB = await ctx.adminFetch(
+      `/api/admin/projects/${projectB}/send-keys`,
+      jsonPost({ label: "Beta Key", categories: ["receipts"] }),
+    );
+    expect(createB.status).toBe(201);
+    const keyB = (await createB.json()) as { ok: boolean; api_key: { id: string; label: string }; key: string };
+    expect(keyB.ok).toBe(true);
+
+    // Listing each project shows only its own key
+    const listA = (await (await ctx.adminFetch(`/api/admin/projects/${projectA}/send-keys`)).json()) as {
+      rows: { id: string; label: string }[];
+    };
+    const listB = (await (await ctx.adminFetch(`/api/admin/projects/${projectB}/send-keys`)).json()) as {
+      rows: { id: string; label: string }[];
+    };
+    expect(listA.rows.map((r) => r.id)).toEqual([keyA.api_key.id]);
+    expect(listB.rows.map((r) => r.id)).toEqual([keyB.api_key.id]);
+
+    // Cross-project GET / PATCH / revoke / DELETE of A's key via B's path all return 404 and never touch A
+    expect((await ctx.adminFetch(`/api/admin/projects/${projectB}/send-keys/${keyA.api_key.id}`)).status).toBe(404);
+    expect(
+      (
+        await ctx.adminFetch(
+          `/api/admin/projects/${projectB}/send-keys/${keyA.api_key.id}`,
+          jsonPatch({ label: "Hijacked" }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await ctx.adminFetch(
+          `/api/admin/projects/${projectB}/send-keys/${keyA.api_key.id}/revoke`,
+          jsonPost({}),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await ctx.adminFetch(`/api/admin/projects/${projectB}/send-keys/${keyA.api_key.id}`, { method: "DELETE" }))
+        .status,
+    ).toBe(404);
+
+    // A's key is still intact and unrevoked
+    const getA = (await (
+      await ctx.adminFetch(`/api/admin/projects/${projectA}/send-keys/${keyA.api_key.id}`)
+    ).json()) as { api_key: { label: string; revoked_at: string | null } };
+    expect(getA.api_key.label).toBe("Alpha Key");
+    expect(getA.api_key.revoked_at).toBeNull();
+
+    // Token scope enforcement: read can GET, draft cannot POST/revoke/DELETE, project-B token cannot access A
+    const mintTok = async (scopeName: string, projectId: string | null = null) => {
+      const r = (await (
+        await ctx.adminFetch("/api/admin/tokens", jsonPost({ label: `tok-${scopeName}`, scope: scopeName, project_id: projectId }))
+      ).json()) as { token: string };
+      return r.token;
+    };
+    const readTok = await mintTok("read");
+    const draftTok = await mintTok("draft");
+    const projBAdminTok = await mintTok("admin", projectB);
+
+    const authGet = await SELF.fetch(`https://example.com/api/admin/projects/${projectA}/send-keys`, {
+      headers: { authorization: `Bearer ${readTok}` },
+    });
+    expect(authGet.status).toBe(200);
+
+    const draftPost = await SELF.fetch(`https://example.com/api/admin/projects/${projectA}/send-keys`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${draftTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ label: "Nope", categories: ["receipts"] }),
+    });
+    expect(draftPost.status).toBe(403);
+
+    const wrongProjGet = await SELF.fetch(`https://example.com/api/admin/projects/${projectA}/send-keys`, {
+      headers: { authorization: `Bearer ${projBAdminTok}` },
+    });
+    expect(wrongProjGet.status).toBe(403);
+
+    // Revoke and delete on A succeed; repeat DELETE returns 404
+    const revA = await ctx.adminFetch(`/api/admin/projects/${projectA}/send-keys/${keyA.api_key.id}/revoke`, jsonPost({}));
+    expect(revA.status).toBe(200);
+    const delA = await ctx.adminFetch(`/api/admin/projects/${projectA}/send-keys/${keyA.api_key.id}`, {
+      method: "DELETE",
+    });
+    expect(delA.status).toBe(200);
+    const delA2 = await ctx.adminFetch(`/api/admin/projects/${projectA}/send-keys/${keyA.api_key.id}`, {
+      method: "DELETE",
+    });
+    expect(delA2.status).toBe(404);
+  });
+
+  it("F5-1: DELETE /api/admin/projects/:id/subscribers/:subId returns 404 for another project, missing id, or repeat delete", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const { projectA, projectB } = ctx.fixture;
+
+    const addA = await ctx.adminFetch(
+      `/api/admin/projects/${projectA}/subscribers`,
+      jsonPost({ email: "only-in-a@example.com", name: "Only A" }),
+    );
+    expect(addA.status).toBe(201);
+    const { id: subOnlyA } = (await addA.json()) as { id: string };
+
+    // Deleting A's subscriber via B's path -> 404 not_found; A's row stays intact
+    const crossDel = await ctx.adminFetch(`/api/admin/projects/${projectB}/subscribers/${subOnlyA}`, {
+      method: "DELETE",
+    });
+    expect(crossDel.status).toBe(404);
+    expect(((await crossDel.json()) as { error: string }).error).toBe("not_found");
+    expect(await ctx.scopeA.subscriberById(subOnlyA)).not.toBeNull();
+
+    // Deleting a non-existent id -> 404 not_found
+    const missingDel = await ctx.adminFetch(
+      `/api/admin/projects/${projectA}/subscribers/00000000-0000-4000-8000-000000000099`,
+      { method: "DELETE" },
+    );
+    expect(missingDel.status).toBe(404);
+    expect(((await missingDel.json()) as { error: string }).error).toBe("not_found");
+
+    // Deleting via A succeeds once (200) and repeat DELETE returns 404 not_found
+    const firstDel = await ctx.adminFetch(`/api/admin/projects/${projectA}/subscribers/${subOnlyA}`, {
+      method: "DELETE",
+    });
+    expect(firstDel.status).toBe(200);
+    const repeatDel = await ctx.adminFetch(`/api/admin/projects/${projectA}/subscribers/${subOnlyA}`, {
+      method: "DELETE",
+    });
+    expect(repeatDel.status).toBe(404);
+    expect(((await repeatDel.json()) as { error: string }).error).toBe("not_found");
   });
 });

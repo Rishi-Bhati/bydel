@@ -912,7 +912,8 @@ async function patchSubscriber(env: Env, request: Request, db: ProjectScope, id:
 
 async function deleteSubscriber(env: Env, db: ProjectScope, id: string): Promise<Response> {
   const email = await db.deleteSubscriber(id);
-  if (email) await finalizeProjectPersonErasure(env, db.projectId, email);
+  if (!email) return fail("not_found", 404);
+  await finalizeProjectPersonErasure(env, db.projectId, email);
   return ok({ id, deleted: true });
 }
 
