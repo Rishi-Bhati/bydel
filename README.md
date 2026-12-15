@@ -2,8 +2,6 @@
 
 Self-hosted, multi-project email engine for Cloudflare Workers + D1 or Node + SQLite: signups, consent, campaigns, sequences, and transactional email from one deployment.
 
-[![CI](https://github.com/Rishi-Bhati/bydel/actions/workflows/ci.yml/badge.svg)](https://github.com/Rishi-Bhati/bydel/actions/workflows/ci.yml)
-[![Docker](https://github.com/Rishi-Bhati/bydel/actions/workflows/docker.yml/badge.svg)](https://github.com/Rishi-Bhati/bydel/pkgs/container/bydel)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
 ![Bydel admin overview](.github/assets/admin-overview.png)
