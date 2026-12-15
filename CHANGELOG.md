@@ -13,6 +13,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Admin email preview sanitizer: validated every candidate URL in multi-URL `srcset` (preserving commas inside safe `data:image/*` base64 payloads) and `ping` attributes instead of only the leading URL.
 
 ### Fixed
+- The CLI sign-in page now says when the server cannot be reached, links to the admin when the default password must be changed first, and moves focus into the approval step after sign-in. The Sign-in screen keeps a single primary button.
 
 - Setup: every error now reads as a sentence that says what to change (for example, the public URL must be an `http://` or `https://` origin with no user name, path, query or fragment), the field at fault is marked and focused, and a failed save keeps everything you typed.
 - Admin, Sign-in: a wrong current password clears only the password field; the two-factor code and the other values you typed stay. The alert email hint now says that the address also gets an alert when two-factor is turned on or off (both directions always sent one).

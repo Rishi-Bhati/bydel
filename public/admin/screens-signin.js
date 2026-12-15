@@ -240,7 +240,7 @@ function twoFactorRow(sec) {
     setupPw.removeAttribute("aria-invalid");
     const currentPassword = setupPw.value;
     if (!currentPassword) { setupErr.textContent = TOTP_ERRORS.password_required; setupPw.setAttribute("aria-invalid", "true"); setupPw.focus(); return; }
-    setupBtn.disabled = true;
+    setupBtn.disabled = true; setupBtn.setAttribute("aria-busy", "true");
     try {
       const res = await api("/security/totp/setup", { method: "POST", body: { current_password: currentPassword } });
       local.setup = { secret: res.secret, otpauth_url: res.otpauth_url };
@@ -252,7 +252,7 @@ function twoFactorRow(sec) {
       setupErr.textContent = totpError(err, "Could not start two-factor setup");
       markFailedFields(err, { password: setupPw });
     } finally {
-      setupBtn.disabled = false;
+      setupBtn.disabled = false; setupBtn.removeAttribute("aria-busy");
     }
   } },
     el("div", { class: "form-grid-2" }, fieldWrap("tf-setup-password", "Current password", setupPw, CURRENT_PASSWORD_HINT)),
@@ -278,7 +278,7 @@ function setupBlock(setup) {
     if (!/^\d{6}$/.test(code)) { errEl.textContent = TOTP_ERRORS.code_required; codeInput.setAttribute("aria-invalid", "true"); codeInput.focus(); return; }
     if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
     const btn = form.querySelector("button[type=submit]");
-    btn.disabled = true;
+    btn.disabled = true; btn.setAttribute("aria-busy", "true");
     try {
       const res = await api("/security/totp/enable", { method: "POST", body: { code, current_password: currentPassword } });
       local.setup = null;
@@ -296,7 +296,7 @@ function setupBlock(setup) {
         local.setup = null; clearDirty(); render();
       }
     } finally {
-      btn.disabled = false;
+      btn.disabled = false; btn.removeAttribute("aria-busy");
     }
   } },
     fieldWrap("tf-code", "3. Enter the 6-digit code the app shows", codeInput, "Checks that the app and Bydel agree before two-factor is switched on."),
@@ -371,7 +371,7 @@ function disableForm() {
     if (!c) { errEl.textContent = TOTP_ERRORS.totp_required; code.setAttribute("aria-invalid", "true"); code.focus(); return; }
     const second = secondFactorPayload(c, { totpField: "code" });
     const btn = form.querySelector("button[type=submit]");
-    btn.disabled = true;
+    btn.disabled = true; btn.setAttribute("aria-busy", "true");
     try {
       await api("/security/totp/disable", { method: "POST", body: { password: pw.value, ...second } });
       local.disableOpen = false;
@@ -381,7 +381,7 @@ function disableForm() {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not turn off two-factor");
       markFailedFields(err, { password: pw, code });
-    } finally { btn.disabled = false; }
+    } finally { btn.disabled = false; btn.removeAttribute("aria-busy"); }
   } },
     el("p", { class: "prose-note" }, "Confirm with your password and a current code. Sign-in will then ask for the password only."),
     el("div", { class: "form-grid-2" },
@@ -405,7 +405,7 @@ function alertsRow(sec) {
   const codeInput = sec.totp_enabled
     ? el("input", { id: "al-code", type: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false, class: "mono" })
     : null;
-  const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Save alerts");
+  const saveBtn = el("button", { type: "submit", class: "btn" }, "Save alerts");
   const errEl = el("p", { class: "field-error", role: "alert" });
   const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
@@ -466,7 +466,7 @@ function timeoutsRow(sec) {
   const idle = durationSelect("to-idle", td?.idle ?? (Number(sec.session_idle_sec) || DEFAULT_IDLE), IDLE_PRESETS, DEFAULT_IDLE);
   const absolute = durationSelect("to-absolute", td?.absolute ?? (Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE), ABSOLUTE_PRESETS, DEFAULT_ABSOLUTE);
   const pwInput = el("input", { id: "to-password", type: "password", autocomplete: "current-password", required: true });
-  const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Save timeouts");
+  const saveBtn = el("button", { type: "submit", class: "btn" }, "Save timeouts");
   const note = el("p", { class: "field-hint", role: "status" });
   const check = () => {
     note.textContent = Number(idle.value) >= Number(absolute.value)

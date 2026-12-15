@@ -39,6 +39,7 @@ const isCallbackMode = Boolean(!hasInvalidRedirectUri && redirectUri && state &&
 const statusEl = document.getElementById("cli-auth-status");
 const statusTextEl = document.getElementById("cli-auth-status-text");
 const statusCodeEl = document.getElementById("cli-auth-status-code");
+const statusLinkEl = document.getElementById("cli-auth-status-link");
 const signinErrorEl = document.getElementById("cli-signin-error");
 const signinBtn = document.getElementById("cli-signin-btn");
 const approveBtn = document.getElementById("cli-approve-btn");
@@ -55,8 +56,9 @@ const denyBtn = document.getElementById("cli-deny-btn");
 
 // Page-level notice above the form card. Errors are announced at once (role="alert"); confirmations and
 // neutral notices are polite (role="status"). The role is set before the text so the change is announced.
-function showStatus(msg, kind = "error", code = "") {
+function showStatus(msg, kind = "error", code = "", { adminLink = false } = {}) {
   if (!statusEl) return;
+  if (statusLinkEl) statusLinkEl.hidden = !adminLink;
   statusEl.classList.toggle("is-error", kind === "error");
   statusEl.classList.toggle("is-ok", kind === "ok");
   statusEl.setAttribute("role", kind === "error" ? "alert" : "status");
@@ -72,6 +74,9 @@ function hideStatus() {
   if (!statusEl) return;
   statusEl.hidden = true;
 }
+
+// fetch() rejects when the server cannot be reached; say so instead of failing silently.
+const NETWORK_ERROR = "Could not reach the server. Check your connection and try again.";
 
 // Sign-in failures sit inside the sign-in form, next to the fields they are about (like the main sign-in).
 function showSigninError(msg) {
@@ -144,6 +149,8 @@ async function loadProjects() {
   }
 }
 
+const MUST_CHANGE_PASSWORD = "Change the default admin password in the admin before authorizing CLI tokens.";
+
 async function showApproveForm() {
   if (signinForm) signinForm.hidden = true;
   if (approveForm) approveForm.hidden = false;
@@ -157,7 +164,10 @@ async function showApproveForm() {
       ? "Review the permissions below and authorize the local Bydel CLI."
       : "Enter the verification code shown in your terminal and authorize CLI access.";
   }
-  await loadProjects();
+  // The sign-in button that had focus is now hidden; move focus to the first thing to fill in.
+  const first = !isCallbackMode && userCodeInput && !userCodeInput.value ? userCodeInput : document.getElementById("cli-label");
+  first?.focus?.();
+  await loadProjects().catch(() => {});
 }
 
 async function init() {
@@ -168,7 +178,7 @@ async function init() {
   const { data } = await apiJson("/api/admin/session");
   if (data.ok && data.admin) {
     if (data.must_change_password) {
-      showStatus("Change the default admin password in /admin before authorizing CLI tokens.", "info");
+      showStatus(MUST_CHANGE_PASSWORD, "info", "", { adminLink: true });
       return;
     }
     await showApproveForm();
@@ -214,10 +224,12 @@ if (signinForm) {
       if (data.must_change_password) {
         // Signed in, but nothing can be authorized yet: hide the form so it is not submitted again.
         signinForm.hidden = true;
-        showStatus("Change the default admin password in /admin before authorizing CLI tokens.", "info");
+        showStatus(MUST_CHANGE_PASSWORD, "info", "", { adminLink: true });
         return;
       }
       await showApproveForm();
+    } catch {
+      showSigninError(NETWORK_ERROR);
     } finally {
       setBusy([signinBtn], false);
     }
@@ -234,6 +246,7 @@ if (approveForm) {
     const projectId = projectSelect?.value || null;
     const expiresRaw = document.getElementById("cli-expires")?.value || "";
     const expiresIn = expiresRaw ? Number.parseInt(expiresRaw, 10) : null;
+    userCodeInput?.removeAttribute("aria-invalid");
 
     setBusy([approveBtn, denyBtn], true);
     let leaving = false;
@@ -286,9 +299,10 @@ if (approveForm) {
         }
         return;
       }
-      userCodeInput?.removeAttribute("aria-invalid");
       approveForm.hidden = true;
       showStatus("Device authorized. You can close this tab and return to your terminal.", "ok");
+    } catch {
+      showStatus(NETWORK_ERROR, "error");
     } finally {
       if (!leaving) setBusy([approveBtn, denyBtn], false);
     }
@@ -311,6 +325,7 @@ if (denyBtn) {
       return;
     }
     const userCode = userCodeInput?.value || "";
+    userCodeInput?.removeAttribute("aria-invalid");
     setBusy([approveBtn, denyBtn], true);
     try {
       const { data } = await apiJson("/api/admin/cli-auth/device/deny", {
@@ -319,10 +334,16 @@ if (denyBtn) {
       });
       if (!data.ok) {
         showApprovalError("Deny failed.", data.error);
+        if (data.error === "invalid_user_code" || data.error === "not_found") {
+          userCodeInput?.setAttribute("aria-invalid", "true");
+          userCodeInput?.focus?.();
+        }
         return;
       }
       if (approveForm) approveForm.hidden = true;
       showStatus("Authorization request denied.", "ok");
+    } catch {
+      showStatus(NETWORK_ERROR, "error");
     } finally {
       setBusy([approveBtn, denyBtn], false);
     }
@@ -335,4 +356,4 @@ window.addEventListener("pageshow", (e) => {
   if (e.persisted) setBusy([signinBtn, approveBtn, denyBtn], false);
 });
 
-init();
+init().catch(() => showStatus(NETWORK_ERROR, "error"));

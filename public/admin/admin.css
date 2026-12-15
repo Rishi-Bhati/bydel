@@ -1481,6 +1481,7 @@ textarea.mono-area {
 .login-form .btn-row .btn { flex: 1; min-height: 38px; }
 /* CLI sign-in page: page-level notices sit above the form card with room to breathe */
 .cli-auth-status { margin-bottom: var(--s-4); }
+.cli-auth-status-link { margin-top: var(--s-3); }
 .login-foot { margin-top: 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 
 /* --- 16. Responsive, motion -------------------------------------------- */

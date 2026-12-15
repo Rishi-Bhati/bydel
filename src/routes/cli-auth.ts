@@ -157,10 +157,11 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
         <p class="muted" id="cli-auth-subtitle">Sign in to ${esc(instName)} to mint a scoped API token for the Bydel CLI.</p>
       </div>
 
-      <div id="cli-auth-status" class="alert cli-auth-status" hidden>
-        <div class="stack">
+      <div id="cli-auth-status" class="alert cli-auth-status" role="status" hidden>
+        <div>
           <p class="alert-title" id="cli-auth-status-text"></p>
           <p class="alert-code" id="cli-auth-status-code" hidden></p>
+          <p class="cli-auth-status-link" id="cli-auth-status-link" hidden><a class="btn btn-sm" href="/admin">Open the admin</a></p>
         </div>
       </div>
 

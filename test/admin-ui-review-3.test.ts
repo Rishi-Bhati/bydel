@@ -24,7 +24,7 @@ describe("Admin UI review 3", () => {
   it("CLI auth: sign-in errors sit in the form as an alert; page notices are an .alert (item 1)", async () => {
     const { html } = await cliAuthPage();
     expect(html).toMatch(/<form id="cli-signin-form"[\s\S]*<p id="cli-signin-error" class="field-error" role="alert"><\/p>[\s\S]*<\/form>/);
-    expect(html).toContain('<div id="cli-auth-status" class="alert cli-auth-status" hidden>');
+    expect(html).toContain('<div id="cli-auth-status" class="alert cli-auth-status" role="status" hidden>');
     expect(html).not.toContain('id="cli-auth-status" class="field-hint"');
     const css = await readAdminAsset("admin.css");
     expect(css).toMatch(/\.cli-auth-status \{ margin-bottom: var\(--s-4\); \}/);
@@ -173,5 +173,32 @@ describe("Admin UI review 3", () => {
   it("a wrong current password is cleared on Password change, like on the Sign-in screen (item 14)", async () => {
     const admin = await readAdminAsset("admin.js");
     expect(admin).toMatch(/err\.code === "invalid_password"\) \{[\s\S]{0,200}currentInput\.value = "";\s*currentInput\.focus\(\);/);
+  });
+});
+
+describe("Admin UI review 4 nits", () => {
+  it("CLI auth: stale aria-invalid is cleared, deny marks a bad code, focus moves into the approve step", async () => {
+    const js = await readAdminAsset("cli-auth.js");
+    expect(js.match(/userCodeInput\?\.removeAttribute\("aria-invalid"\);/g)?.length).toBe(2);
+    expect(js.match(/data\.error === "invalid_user_code" \|\| data\.error === "not_found"/g)?.length).toBe(2);
+    expect(js).toMatch(/async function showApproveForm\(\) \{[\s\S]*?first\?\.focus\?\.\(\);/);
+  });
+
+  it("CLI auth: network failures are shown, and the change-password notice links to the admin", async () => {
+    const js = await readAdminAsset("cli-auth.js");
+    expect(js.match(/\} catch \{\s*show(Status|SigninError)\(NETWORK_ERROR/g)?.length).toBe(3);
+    expect(js).toContain('init().catch(() => showStatus(NETWORK_ERROR, "error"));');
+    expect(js).toContain('showStatus(MUST_CHANGE_PASSWORD, "info", "", { adminLink: true });');
+    const { html } = await cliAuthPage();
+    expect(html).toContain('<p class="cli-auth-status-link" id="cli-auth-status-link" hidden><a class="btn btn-sm" href="/admin">');
+    expect(html).not.toMatch(/id="cli-auth-status"[\s\S]{0,120}class="stack"/);
+  });
+
+  it("Sign-in: two-factor buttons are busy while in flight; only one primary button at rest", async () => {
+    const js = await readAdminAsset("screens-signin.js");
+    expect(js).toContain('setupBtn.setAttribute("aria-busy", "true");');
+    expect(js.match(/btn\.setAttribute\("aria-busy", "true"\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(js).toContain('class: "btn" }, "Save alerts"');
+    expect(js).toContain('class: "btn" }, "Save timeouts"');
   });
 });
