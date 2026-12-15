@@ -47,7 +47,7 @@ function isPrivateEmbeddedIpv4(hi: number, lo: number): boolean {
 }
 
 /** Parse an IPv6 literal (with optional `::` compression and embedded IPv4) into 8 16-bit hextets. */
-function parseIpv6Hextets(raw: string): number[] | null {
+export function parseIpv6Hextets(raw: string): number[] | null {
   const host = raw.toLowerCase().replace(/^\[|\]$/g, "");
   if (!host.includes(":")) return null;
   // Strip optional zone id (e.g. %eth0)

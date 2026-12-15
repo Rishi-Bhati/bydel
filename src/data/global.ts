@@ -465,14 +465,12 @@ export async function getSentToday(env: Env, scopeKey = "*"): Promise<number> {
 }
 
 export async function recordRateLimitHit(env: Env, bucket: string, windowStart: number): Promise<number> {
-  await env.DB.prepare(
+  const row = await env.DB.prepare(
     `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
-     ON CONFLICT(bucket) DO UPDATE SET count = count + 1`,
+     ON CONFLICT(bucket) DO UPDATE SET count = count + 1
+     RETURNING count`,
   )
     .bind(bucket, windowStart)
-    .run();
-  const row = await env.DB.prepare("SELECT count FROM rate_limits WHERE bucket = ?")
-    .bind(bucket)
     .first<{ count: number }>();
   return row?.count ?? 1;
 }

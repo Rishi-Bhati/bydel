@@ -159,18 +159,46 @@ export async function getLoginAttempt(env: Env, key: string): Promise<LoginAttem
   );
 }
 
-export async function upsertLoginAttempt(env: Env, row: LoginAttemptRow): Promise<void> {
-  await env.DB.prepare(
+/**
+ * Atomically record one failed auth attempt for `key` within a `windowSec` rolling window
+ * and return the post-increment row (no JS read-modify-write).
+ */
+export async function incrementLoginAttempt(
+  env: Env,
+  key: string,
+  nowSec: number,
+  windowSec: number,
+): Promise<{ failures: number; first_fail_at: number; locked_until: number }> {
+  const row = await env.DB.prepare(
     `INSERT INTO admin_login_attempts (key, failures, first_fail_at, locked_until, updated_at)
-     VALUES (?, ?, ?, ?, ?)
+     VALUES (?1, 1, ?2, 0, ?2)
      ON CONFLICT(key) DO UPDATE SET
-       failures = excluded.failures,
-       first_fail_at = excluded.first_fail_at,
-       locked_until = excluded.locked_until,
-       updated_at = excluded.updated_at`,
+       failures      = CASE WHEN ?2 - first_fail_at <= ?3 THEN failures + 1 ELSE 1 END,
+       first_fail_at = CASE WHEN ?2 - first_fail_at <= ?3 THEN first_fail_at ELSE ?2 END,
+       updated_at    = ?2
+     RETURNING failures, first_fail_at, locked_until`,
   )
-    .bind(row.key, row.failures, row.first_fail_at, row.locked_until, row.updated_at)
-    .run();
+    .bind(key, nowSec, windowSec)
+    .first<{ failures: number; first_fail_at: number; locked_until: number }>();
+  return row ?? { failures: 1, first_fail_at: nowSec, locked_until: 0 };
+}
+
+/** Atomically extend `locked_until` monotonically for `key` and return the stored `locked_until`. */
+export async function lockLoginAttempt(
+  env: Env,
+  key: string,
+  lockedUntil: number,
+  nowSec: number,
+): Promise<number> {
+  const row = await env.DB.prepare(
+    `UPDATE admin_login_attempts
+     SET locked_until = MAX(locked_until, ?1), updated_at = MAX(updated_at, ?2)
+     WHERE key = ?3
+     RETURNING locked_until`,
+  )
+    .bind(lockedUntil, nowSec, key)
+    .first<{ locked_until: number }>();
+  return row?.locked_until ?? lockedUntil;
 }
 
 export async function clearLoginAttempt(env: Env, key: string): Promise<void> {

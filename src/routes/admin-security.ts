@@ -22,6 +22,7 @@ import {
 } from "../data";
 import {
   adminPasswordState,
+  beginAdminAuthAttempt,
   checkAdminPassword,
   checkLoginLockout,
   clearCookie,
@@ -38,6 +39,7 @@ import {
   MIN_SESSION_IDLE_SEC,
   mintAdminToken,
   recordLoginFailure,
+  refundAdminAuthAttempt,
   revokeAllSessions,
   sanitizeUserAgent,
   sessionCookie,
@@ -145,6 +147,8 @@ async function verifyCurrentPassword(
   password: string,
 ): Promise<Response | null> {
   if (!password) return fail("password_required", 400);
+  const attempt = await beginAdminAuthAttempt(env, request);
+  if (!attempt.allowed) return attempt.response!;
   const state = await adminPasswordState(env);
   if (!(await checkAdminPassword(state, password))) {
     const rec = await recordLoginFailure(env, request);
@@ -157,6 +161,7 @@ async function verifyCurrentPassword(
     }
     return fail("invalid_password", 401);
   }
+  await refundAdminAuthAttempt(env, request, attempt.nowMs);
   return null;
 }
 
@@ -169,6 +174,8 @@ export async function verifyAndConsumeSecondFactor(
   recovery: string,
 ): Promise<Response | null> {
   if (!code && !recovery) return fail("totp_required", 400);
+  const attempt = await beginAdminAuthAttempt(env, request);
+  if (!attempt.allowed) return attempt.response!;
   if (code) {
     const secret = await decryptString(env, totpSecretEnc);
     const check = await verifyTotpCode(secret, code, { lastAcceptedStep: totpLastStep });
@@ -183,6 +190,7 @@ export async function verifyAndConsumeSecondFactor(
       }
       return fail("invalid_totp", 401);
     }
+    await refundAdminAuthAttempt(env, request, attempt.nowMs);
     return null;
   }
 
@@ -199,6 +207,7 @@ export async function verifyAndConsumeSecondFactor(
     }
     return fail("invalid_recovery_code", 401);
   }
+  await refundAdminAuthAttempt(env, request, attempt.nowMs);
   return null;
 }
 
@@ -476,6 +485,8 @@ export async function handleAdminSecurityRoutes(
     if (sec.totpEnabled) return fail("totp_already_enabled", 409);
     if (!sec.totpPendingEnc) return fail("totp_setup_required", 400);
 
+    const codeAttempt = await beginAdminAuthAttempt(env, request);
+    if (!codeAttempt.allowed) return codeAttempt.response!;
     const secret = await decryptString(env, sec.totpPendingEnc);
     const check = await verifyTotpCode(secret, code);
     if (!check.valid || check.step === undefined) {
@@ -489,6 +500,7 @@ export async function handleAdminSecurityRoutes(
       }
       return fail("invalid_totp", 400);
     }
+    await refundAdminAuthAttempt(env, request, codeAttempt.nowMs);
 
     await clearLoginFailures(env, request);
     const recoveryCodes = generateRecoveryCodes();

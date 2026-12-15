@@ -450,7 +450,7 @@ function openSubscriberDrawer(sub, rowEl) {
       await papi(`/subscribers/${sub.id}`, { method: "PATCH", body });
       toast(msg, "success");
       await loadSubscribers();
-    } catch (err) { toast(`Update failed (${err.code}).`, "error"); }
+    } catch (err) { toast(err.code === "suppressed" ? ADD_SUB_ERRORS.suppressed : `Update failed (${err.code}).`, "error"); }
   };
 
   const releaseMode = hasReleaseCategories(local.categories || state.categories);

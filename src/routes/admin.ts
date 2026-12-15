@@ -18,6 +18,7 @@ import {
   getProject,
   getProjectHost,
   getSuppression,
+  isSuppressed,
   LIMITS,
   listConfigHistoryPaged,
   listProjectHosts,
@@ -86,6 +87,7 @@ import {
 import {
   adminPasswordState,
   authenticateAdmin,
+  beginAdminAuthAttempt,
   checkAdminPassword,
   checkLoginLockout,
   clearCookie,
@@ -97,6 +99,7 @@ import {
   jsonWithCookie,
   newPasswordProblem,
   recordLoginFailure,
+  refundAdminAuthAttempt,
   sessionCookie,
   sessionToken,
   setAdminPassword,
@@ -400,7 +403,7 @@ async function dispatchAdmin(
   if (rest === "/subscribers" && method === "GET") return subscriberList(db, url);
   if (rest === "/subscribers.csv" && method === "GET") return subscriberCsv(db, url);
   if (rest.startsWith("/subscribers/") && method === "PATCH") {
-    return patchSubscriber(request, db, rest.slice("/subscribers/".length));
+    return patchSubscriber(env, request, db, rest.slice("/subscribers/".length));
   }
   if (rest.startsWith("/subscribers/") && method === "DELETE") {
     return deleteSubscriber(env, db, rest.slice("/subscribers/".length));
@@ -562,6 +565,8 @@ async function login(request: Request, env: Env): Promise<Response> {
     if (!totpCode && !recoveryCode) {
       return fail("totp_required", 401, { totp_required: true });
     }
+    const attempt = await beginAdminAuthAttempt(env, request);
+    if (!attempt.allowed) return attempt.response!;
     const passwordOk = await checkAdminPassword(state, password);
     if (!passwordOk) {
       const rec = await recordLoginFailure(env, request);
@@ -603,16 +608,22 @@ async function login(request: Request, env: Env): Promise<Response> {
         return fail("invalid_credentials", 401);
       }
     }
-  } else if (!(await checkAdminPassword(state, password))) {
-    const rec = await recordLoginFailure(env, request);
-    if (rec.locked) {
-      return json(
-        { ok: false, error: "account_locked", retry_after: rec.retryAfter },
-        429,
-        { "retry-after": String(rec.retryAfter) },
-      );
+    await refundAdminAuthAttempt(env, request, attempt.nowMs);
+  } else {
+    const attempt = await beginAdminAuthAttempt(env, request);
+    if (!attempt.allowed) return attempt.response!;
+    if (!(await checkAdminPassword(state, password))) {
+      const rec = await recordLoginFailure(env, request);
+      if (rec.locked) {
+        return json(
+          { ok: false, error: "account_locked", retry_after: rec.retryAfter },
+          429,
+          { "retry-after": String(rec.retryAfter) },
+        );
+      }
+      return fail("invalid_password", 401);
     }
-    return fail("invalid_password", 401);
+    await refundAdminAuthAttempt(env, request, attempt.nowMs);
   }
 
   await clearLoginFailures(env, request);
@@ -662,6 +673,8 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
   const body = await readJson(request, JSON_BODY_SMALL_MAX_BYTES);
   const current = typeof body?.current_password === "string" ? body.current_password : "";
   const next = typeof body?.new_password === "string" ? body.new_password : "";
+  const pwAttempt = await beginAdminAuthAttempt(env, request);
+  if (!pwAttempt.allowed) return pwAttempt.response!;
   if (!(await checkAdminPassword(state, current))) {
     const rec = await recordLoginFailure(env, request);
     if (rec.locked) {
@@ -673,6 +686,7 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
     }
     return fail("invalid_password", 401);
   }
+  await refundAdminAuthAttempt(env, request, pwAttempt.nowMs);
   const problem = newPasswordProblem(next, current);
   if (problem) return fail(problem, 400);
 
@@ -862,7 +876,7 @@ async function subscriberCsv(db: ProjectScope, url: URL): Promise<Response> {
   });
 }
 
-async function patchSubscriber(request: Request, db: ProjectScope, id: string): Promise<Response> {
+async function patchSubscriber(env: Env, request: Request, db: ProjectScope, id: string): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const sub = await db.subscriberById(id);
@@ -884,6 +898,11 @@ async function patchSubscriber(request: Request, db: ProjectScope, id: string): 
     const status = str(body.status, 20) as SubscriberStatus;
     if (!SUB_STATUSES.includes(status)) return fail("invalid_status");
     patch.status = status;
+  }
+
+  // A suppressed or erased address must never be flipped back to subscribed (security verify 7, R7-L1).
+  if (patch.status === "subscribed" && (await isSuppressed(env, sub.email))) {
+    return fail("suppressed", 409);
   }
 
   const updated = await db.updateSubscriberFields(id, patch);

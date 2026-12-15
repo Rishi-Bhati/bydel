@@ -8,7 +8,7 @@ import worker from "../../src/index";
 import { normalizePublicOrigin, type Env } from "../../src/env";
 import { canonicalizePathname, nonCanonicalPathResponse } from "../../src/http";
 import { getInstance, getProjectByHost } from "../../src/data";
-import { isNonCanonicalIpv4 } from "../../src/adapters/net";
+import { isNonCanonicalIpv4, parseIpv6Hextets } from "../../src/adapters/net";
 import { setDefaultSmtpTransportFactory } from "../../src/adapters/smtp/transport";
 import { createAssetsFetcher } from "./assets";
 import { applyMigrations, type MigrationResult, type NodeD1Database, openSqliteDatabase } from "./d1";
@@ -52,7 +52,23 @@ function normalizeRemoteAddress(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  return trimmed.startsWith("::ffff:") ? trimmed.slice(7) : trimmed;
+  if (trimmed.includes(":")) {
+    const hextets = parseIpv6Hextets(trimmed);
+    if (
+      hextets &&
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0xffff
+    ) {
+      const hi = hextets[6]!;
+      const lo = hextets[7]!;
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+  }
+  return trimmed;
 }
 
 /**
@@ -76,11 +92,11 @@ export function resolveNodeClientIp(
       .map((part) => part.trim())
       .filter((part) => part.length > 0);
     const rightMost = hops[hops.length - 1];
-    if (rightMost) return rightMost;
+    if (rightMost) return normalizeRemoteAddress(rightMost);
   }
 
   const cfIp = headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
+  if (cfIp) return normalizeRemoteAddress(cfIp);
 
   return peerIp;
 }

@@ -1,20 +1,28 @@
 import type { Env } from "./env";
 import { requireSecret } from "./env";
 import { ADMIN_HEADER, fail, json } from "./http";
-import { clientIp } from "./ratelimit";
+import {
+  checkRateLimit,
+  checkSubjectRateLimit,
+  clearRateLimit,
+  clientRateLimitSubject,
+  refundRateLimitHit,
+  refundSubjectRateLimitHit,
+} from "./ratelimit";
 import {
   clearLoginAttempt,
   DEFAULT_SESSION_ABSOLUTE_SEC,
   DEFAULT_SESSION_IDLE_SEC,
   getAdminSession,
   getLoginAttempt,
+  incrementLoginAttempt,
   insertAdminSession,
+  lockLoginAttempt,
   readAdminPassword,
   readAdminSecuritySettings,
   revokeAdminSession,
   revokeAllAdminSessions,
   touchAdminSession,
-  upsertLoginAttempt,
   writeAdminPassword,
   writeAdminSessionGeneration,
 } from "./data/admin-auth";
@@ -193,10 +201,10 @@ export async function signSession(
   return signPayload(env, payload);
 }
 
-/** Hash client IP with HMAC-SHA-256 so raw IPs are never stored (design 17.6). */
+/** Hash client rate-limit subject (IPv4 or IPv6 /64) with HMAC-SHA-256 so raw IPs are never stored (design 17.6). */
 export async function requestIpHash(env: Env, request: Request): Promise<string> {
-  const ip = clientIp(request, env);
-  return hmacHex(env.SESSION_SECRET, `bydel:admin-ip:v1:${ip}`);
+  const subject = clientRateLimitSubject(request, env);
+  return hmacHex(env.SESSION_SECRET, `bydel:admin-ip:v1:${subject}`);
 }
 
 export function sanitizeUserAgent(request: Request): string {
@@ -502,6 +510,92 @@ export async function revokeAllSessions(
   return { generation, revokedCount, revokedTokens };
 }
 
+export const ADMIN_AUTH_SUBJECT_BUCKET = "admin_auth_subject";
+export const ADMIN_LOGIN_GLOBAL_BUCKET = "admin_login_global";
+
+export interface AdminAuthAttemptGuard {
+  allowed: boolean;
+  response?: Response;
+  nowMs: number;
+}
+
+/**
+ * Atomically check lockout and reserve one attempt slot on both the per-subject
+ * (IPv4 / IPv6 `/64`) and global buckets BEFORE checking any secret (password, TOTP, or
+ * recovery code), preventing parallel bursts from outrunning lockout (security verify 7, R7-M1).
+ * Call `refundAdminAuthAttempt` on successful verification so valid sign-ins do not spend budget.
+ */
+export async function beginAdminAuthAttempt(
+  env: Env,
+  request: Request,
+  nowMs = Date.now(),
+): Promise<AdminAuthAttemptGuard> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const lock = await checkLoginLockout(env, request, nowSec);
+  if (lock.locked) {
+    return {
+      allowed: false,
+      nowMs,
+      response: json(
+        { ok: false, error: "account_locked", retry_after: lock.retryAfter },
+        429,
+        { "retry-after": String(lock.retryAfter) },
+      ),
+    };
+  }
+
+  const subjectRl = await checkRateLimit(
+    env,
+    request,
+    ADMIN_AUTH_SUBJECT_BUCKET,
+    LOCKOUT_MAX_ATTEMPTS,
+    LOCKOUT_WINDOW_SEC,
+    nowMs,
+  );
+  if (!subjectRl.allowed) {
+    return {
+      allowed: false,
+      nowMs,
+      response: json(
+        { ok: false, error: "too_many_attempts", retry_after: subjectRl.retryAfter },
+        429,
+        { "retry-after": String(subjectRl.retryAfter) },
+      ),
+    };
+  }
+
+  const globalRl = await checkSubjectRateLimit(
+    env,
+    "global",
+    ADMIN_LOGIN_GLOBAL_BUCKET,
+    LOCKOUT_GLOBAL_MAX_ATTEMPTS,
+    LOCKOUT_WINDOW_SEC,
+    nowMs,
+  );
+  if (!globalRl.allowed) {
+    await refundRateLimitHit(env, request, ADMIN_AUTH_SUBJECT_BUCKET, LOCKOUT_WINDOW_SEC, nowMs);
+    return {
+      allowed: false,
+      nowMs,
+      response: json(
+        { ok: false, error: "too_many_attempts", retry_after: globalRl.retryAfter },
+        429,
+        { "retry-after": String(globalRl.retryAfter) },
+      ),
+    };
+  }
+
+  return { allowed: true, nowMs };
+}
+
+/** Refund the per-subject and global attempt slots reserved by `beginAdminAuthAttempt` on success. */
+export async function refundAdminAuthAttempt(env: Env, request: Request, nowMs: number): Promise<void> {
+  await Promise.all([
+    refundRateLimitHit(env, request, ADMIN_AUTH_SUBJECT_BUCKET, LOCKOUT_WINDOW_SEC, nowMs),
+    refundSubjectRateLimitHit(env, "global", ADMIN_LOGIN_GLOBAL_BUCKET, LOCKOUT_WINDOW_SEC, nowMs),
+  ]);
+}
+
 /** Check if the caller's IP (or the global login bucket) is currently locked out. */
 export async function checkLoginLockout(
   env: Env,
@@ -520,7 +614,7 @@ export async function checkLoginLockout(
   return { locked: false, retryAfter: 0 };
 }
 
-/** Record a failed login attempt for per-IP and global lockout buckets. */
+/** Record a failed login attempt atomically for per-subject and global lockout buckets. */
 export async function recordLoginFailure(
   env: Env,
   request: Request,
@@ -529,24 +623,14 @@ export async function recordLoginFailure(
   const ipKey = `ip:${await requestIpHash(env, request)}`;
 
   const bump = async (key: string, maxAttempts: number) => {
-    const existing = await getLoginAttempt(env, key);
-    const inWindow = existing && nowSec - existing.first_fail_at <= LOCKOUT_WINDOW_SEC;
-    const failures = inWindow ? existing.failures + 1 : 1;
-    const firstFailAt = inWindow ? existing.first_fail_at : nowSec;
-    let lockedUntil = existing && existing.locked_until > nowSec ? existing.locked_until : 0;
-    if (failures >= maxAttempts) {
-      const over = failures - maxAttempts;
+    const row = await incrementLoginAttempt(env, key, nowSec, LOCKOUT_WINDOW_SEC);
+    let lockedUntil = row.locked_until > nowSec ? row.locked_until : 0;
+    if (row.failures >= maxAttempts) {
+      const over = row.failures - maxAttempts;
       const duration = Math.min(LOCKOUT_BASE_SEC * 2 ** Math.min(over, 3), LOCKOUT_MAX_SEC);
-      lockedUntil = Math.max(lockedUntil, nowSec + duration);
+      lockedUntil = await lockLoginAttempt(env, key, nowSec + duration, nowSec);
     }
-    await upsertLoginAttempt(env, {
-      key,
-      failures,
-      first_fail_at: firstFailAt,
-      locked_until: lockedUntil,
-      updated_at: nowSec,
-    });
-    return { failures, lockedUntil };
+    return { failures: row.failures, lockedUntil };
   };
 
   const [ipRes, globalRes] = await Promise.all([
@@ -562,9 +646,12 @@ export async function recordLoginFailure(
   };
 }
 
-export async function clearLoginFailures(env: Env, request: Request): Promise<void> {
+export async function clearLoginFailures(env: Env, request: Request, nowMs = Date.now()): Promise<void> {
   const ipKey = `ip:${await requestIpHash(env, request)}`;
-  await clearLoginAttempt(env, ipKey);
+  await Promise.all([
+    clearLoginAttempt(env, ipKey),
+    clearRateLimit(env, request, ADMIN_AUTH_SUBJECT_BUCKET, LOCKOUT_WINDOW_SEC, nowMs),
+  ]);
 }
 
 export function jsonWithCookie(body: unknown, cookie: string): Response {

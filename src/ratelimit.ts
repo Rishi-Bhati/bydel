@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { requireSecret } from "./env";
 import type { ProjectConfig } from "./config";
+import { parseIpv6Hextets } from "./adapters/net";
 import {
   cleanupRateLimits,
   clearRateLimitBucket,
@@ -98,6 +99,39 @@ export function clientIp(request: Request, env?: Pick<Env, "ENVIRONMENT">): stri
   return xff || perRequestFallbackIp(request);
 }
 
+/**
+ * Normalize a client IP into a rate-limit / lockout subject:
+ * - IPv4 addresses are kept as-is.
+ * - IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`, `::ffff:XXXX:YYYY`, expanded forms) map to their IPv4 address.
+ * - All other valid IPv6 addresses (including compressed `::`, uppercase, leading zeros, zone IDs, brackets)
+ *   are grouped by their canonical `/64` prefix (`h0:h1:h2:h3::/64`) so rotating host bits within one `/64`
+ *   cannot bypass per-IP rate limits or sign-in lockouts.
+ * - Non-IP fallback tokens (such as `unknown:<uuid>`) pass through unchanged.
+ */
+export function rateLimitSubject(rawIp: string): string {
+  const ip = rawIp.trim();
+  if (!ip || ip.startsWith("unknown:") || !ip.includes(":")) return ip;
+  const hextets = parseIpv6Hextets(ip);
+  if (!hextets) return ip;
+  if (
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0xffff
+  ) {
+    const hi = hextets[6]!;
+    const lo = hextets[7]!;
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return `${hextets[0]!.toString(16)}:${hextets[1]!.toString(16)}:${hextets[2]!.toString(16)}:${hextets[3]!.toString(16)}::/64`;
+}
+
+export function clientRateLimitSubject(request: Request, env?: Pick<Env, "ENVIRONMENT">): string {
+  return rateLimitSubject(clientIp(request, env));
+}
+
 async function checkBucket(
   env: Env,
   subject: string,
@@ -120,6 +154,32 @@ async function checkBucket(
   return { allowed: count <= limit, retryAfter, count };
 }
 
+/** Fixed-window counter keyed on an explicit subject (for example `"global"`). */
+export async function checkSubjectRateLimit(
+  env: Env,
+  subject: string,
+  action: string,
+  limit: number,
+  windowSeconds: number,
+  nowMs = Date.now(),
+): Promise<RateLimitResult> {
+  return checkBucket(env, subject, action, limit, windowSeconds, nowMs);
+}
+
+/** Refund one hit from a fixed-window bucket keyed on an explicit subject. */
+export async function refundSubjectRateLimitHit(
+  env: Env,
+  subject: string,
+  action: string,
+  windowSeconds: number,
+  nowMs: number,
+): Promise<void> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
+  const bucket = await bucketId(env, subject, action, windowStart);
+  await releaseRateLimitHit(env, bucket);
+}
+
 /**
  * Fixed-window counter returning both allow/deny and `retryAfter` (seconds until window reset).
  * The IP is never stored: the bucket key is an HMAC of ip+action+window.
@@ -132,7 +192,7 @@ export async function checkRateLimit(
   windowSeconds: number,
   nowMs = Date.now(),
 ): Promise<RateLimitResult> {
-  return checkBucket(env, clientIp(request, env), action, limit, windowSeconds, nowMs);
+  return checkBucket(env, clientRateLimitSubject(request, env), action, limit, windowSeconds, nowMs);
 }
 
 /**
@@ -150,7 +210,7 @@ export async function checkRateLimitStatus(
   const nowSec = Math.floor(nowMs / 1000);
   const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
   const retryAfter = Math.max(1, windowStart + windowSeconds - nowSec);
-  const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
+  const bucket = await bucketId(env, clientRateLimitSubject(request, env), action, windowStart);
   const count = await getRateLimitHitCount(env, bucket);
   return { allowed: count < limit, retryAfter };
 }
@@ -168,7 +228,7 @@ export async function refundRateLimitHit(
 ): Promise<void> {
   const nowSec = Math.floor(nowMs / 1000);
   const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
-  const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
+  const bucket = await bucketId(env, clientRateLimitSubject(request, env), action, windowStart);
   await releaseRateLimitHit(env, bucket);
 }
 
@@ -182,7 +242,7 @@ export async function clearRateLimit(
 ): Promise<void> {
   const nowSec = Math.floor(nowMs / 1000);
   const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
-  const bucket = await bucketId(env, clientIp(request, env), action, windowStart);
+  const bucket = await bucketId(env, clientRateLimitSubject(request, env), action, windowStart);
   await clearRateLimitBucket(env, bucket);
 }
 
@@ -220,9 +280,10 @@ export async function checkPublicRateLimit(
   projectOverallLimit?: number,
   nowMs = Date.now(),
 ): Promise<RateLimitResult> {
+  const subject = clientRateLimitSubject(request, env);
   const globalCheck = await checkBucket(
     env,
-    clientIp(request, env),
+    subject,
     "global:public",
     globalLimit,
     globalWindowSeconds,
@@ -232,7 +293,7 @@ export async function checkPublicRateLimit(
 
   const ipProjectCheck = await checkBucket(
     env,
-    clientIp(request, env),
+    subject,
     `${projectId}:${endpoint}`,
     projectLimit,
     windowSeconds,
@@ -278,7 +339,7 @@ export async function checkGlobalPublicRateLimit(
   const nowMs = opts.nowMs ?? Date.now();
   const globalCheck = await checkBucket(
     env,
-    clientIp(request, env),
+    clientRateLimitSubject(request, env),
     "global:public",
     globalLimit,
     globalWindowSeconds,
@@ -341,11 +402,12 @@ export async function checkSubscribeRateLimit(
   const nowMs = opts.nowMs ?? Date.now();
 
   const ipAction = opts.hasTurnstileToken ? `${projectId}:subscribe:token` : `${projectId}:subscribe`;
+  const subject = clientRateLimitSubject(request, env);
 
   if (!opts.skipGlobalIp) {
     const globalCheck = await checkBucket(
       env,
-      clientIp(request, env),
+      subject,
       "global:public",
       globalLimit,
       globalWindowSeconds,
@@ -356,7 +418,7 @@ export async function checkSubscribeRateLimit(
 
   const ipProjectCheck = await checkBucket(
     env,
-    clientIp(request, env),
+    subject,
     ipAction,
     ipProjectLimit,
     windowSeconds,
@@ -514,7 +576,7 @@ export async function checkHostedPageRateLimit(
           : HOSTED_PAGE_RATE_LIMITS.pagePost;
   const action = `${projectId}:page:${kind}:${m.toLowerCase()}`;
   const windowSeconds = HOSTED_PAGE_RATE_LIMITS.windowSeconds;
-  const ipCheck = await checkBucket(env, clientIp(request, env), action, tier.perIpProject, windowSeconds, nowMs);
+  const ipCheck = await checkBucket(env, clientRateLimitSubject(request, env), action, tier.perIpProject, windowSeconds, nowMs);
   if (!ipCheck.allowed) return { ...ipCheck, tier: "ip_project" };
   const overall = await checkBucket(env, "*", `${action}:overall`, tier.perProjectOverall, windowSeconds, nowMs);
   if (!overall.allowed) return { ...overall, tier: "project_overall" };

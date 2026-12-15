@@ -935,6 +935,10 @@ async function patchProjectSubscriber(request: Request, env: Env, db: ProjectSco
     if (!SUB_STATUSES.includes(status)) return fail("invalid_status");
     patch.status = status;
   }
+  // A suppressed or erased address must never be flipped back to subscribed (security verify 7, R7-L1).
+  if (patch.status === "subscribed" && (await isSuppressed(env, sub.email))) {
+    return fail("suppressed", 409);
+  }
   const updated = await db.updateSubscriberFields(id, patch);
   if (!updated) return fail("nothing_to_update");
 
