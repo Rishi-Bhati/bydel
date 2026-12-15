@@ -66,6 +66,75 @@ npm run dev
 
 `npm run dev` creates `wrangler.jsonc`, generates `.dev.vars` (mode `0600`), migrates the local D1 database in `.bydel-data/`, prints your one-time setup code, and starts Bydel at `http://127.0.0.1:8787`.
 
+### Option 4: Let your AI agent set it up
+
+Prefer not to run the commands yourself? Copy the prompt below into your AI coding agent (for example Claude Code, Codex or Cursor) and it will walk you through the choices, run the install for the path you pick, and verify the instance is up:
+
+```text
+Set up a Bydel instance for me from https://github.com/Rishi-Bhati/bydel, following the
+README and guide/03-install-cloudflare.md, guide/04-install-node-docker.md and
+guide/05-first-run-setup.md in the repository you clone — those instructions win over
+anything you remember about Bydel.
+
+1. Ask me first, and wait for my answers:
+   - Install target: Cloudflare Workers + D1 (recommended), Docker on my own server,
+     or local development only.
+   - For Cloudflare: Worker name (default: bydel), custom domain such as
+     mail.example.com or just the free workers.dev address, and whether to also
+     deploy Unsent for delivery.
+   - The folder to clone into (default: ./bydel). If it already exists, ask before
+     reusing or overwriting anything.
+2. Check the prerequisites for the path I picked (Git and Node.js 20+ for Cloudflare
+   or local; Node.js 22+ or Docker for the Node runtime; Docker for the container).
+   If something is missing, tell me exactly what and how to install it — do not
+   install system packages or change system settings without my approval.
+3. Security rules — do not break these:
+   - Generate every secret with the official path only (./install.sh, npm run dev,
+     or the Docker first-boot generator). Never invent, reuse or shorten a secret.
+   - Never print secrets into logs, chat output or committed files. Show the
+     one-time setup code only to me, once, when I need it to sign in — never write
+     it into the repository. Secret files stay where the installer puts them (.env,
+     .dev.vars, or bydel-secrets.json in the data volume), mode 0600, gitignored.
+     Tell me the file path (never the values) and warn me to back it up: losing
+     SECRETS_KEY means stored delivery credentials can no longer be decrypted.
+   - Never choose, set or ask me to paste my admin password or any delivery-provider
+     API key in chat. I set my own 12+ character password, and enter provider
+     credentials, myself in the /setup wizard.
+4. Show me a short plan (names, domain, port, volume or database that will be
+   created) and, for Cloudflare, run ./install.sh --dry-run --yes with the flags for
+   my choices first. Wait for my approval before creating any cloud resources or
+   deploying anything.
+5. Run the install for my path, from a fresh clone of main:
+   - Cloudflare: ./install.sh, adding --worker-name and --domain only if I gave
+     them. If wrangler login (OAuth in the browser) is needed, stop and tell me to
+     complete it, then continue after I confirm.
+   - Docker: docker run -d --name bydel -p 8787:8787 -v bydel-data:/data
+     ghcr.io/rishi-bhati/bydel:latest (ask me first about container name, port and
+     volume if I want different ones).
+   - Local: npm install && npm run dev, served at http://127.0.0.1:8787.
+6. Verify the instance is really up before handing it to me: /health, /setup and
+   /docs must all respond on the instance address. Fix problems you can fix; if you
+   are blocked (login, DNS, missing Docker, permissions), stop and give me the exact
+   step I need to do myself.
+7. Walk me through the first-run wizard at <instance>/setup, one step at a time:
+   I sign in with the one-time setup code from the install output or logs and set
+   my admin password; I name the instance and its public URL (replacing the
+   https://example.com placeholder if present); I pick Outbox while testing, or a
+   real delivery provider and enter its credentials in the wizard myself; I create
+   my first project (slug, name, preset, sender addresses); I send the step-5 test
+   email and check it in the Outbox or my inbox.
+8. Finish with a short report: the instance, /setup, /admin and /docs URLs; what
+   was created and where (names only — no secret values); how to start, stop,
+   view logs, update and back up this install; and the gotchas that matter (the
+   default daily cap of 90 until a sending domain is warmed up, and HTTPS plus
+   SITE_ORIGIN/TRUST_PROXY for a public Docker install). Suggest enabling
+   two-factor sign-in in the admin as the next step.
+9. Do not modify Bydel's source code, commit, or push anything as part of this
+   setup. If the install itself fails, report the exact command, the error and the
+   relevant log lines with secrets redacted, and propose the smallest fix for my
+   approval before applying it.
+```
+
 ## What happens next
 
 1. **Copy the one-time setup code** printed by `./install.sh`, `npm run dev`, `docker logs`, or Cloudflare Workers Logs (you can also run `npm run setup-code` locally or `docker exec bydel node dist-node/server.mjs setup-code`).
