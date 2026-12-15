@@ -198,8 +198,13 @@ match bydel.prompt().subscribe(SubscribeParams::new(&quot;reader@example.com&quo
     // implementation(&quot;com.github.Rishi-Bhati.bydel:bydel-client:kotlin-v0.1.0&quot;)
 }
 </code></pre></div>
-<p>Not yet published to JitPack (no <code>kotlin-v*</code> release tag yet) — include it from a local checkout in <code>settings.gradle.kts</code>:</p>
-<div class="code-block"><span class="code-lang">kotlin</span><pre tabindex="0"><code class="language-kotlin">includeBuild(&quot;../bydel/clients/kotlin&quot;)
+<p>Not yet published to JitPack (no <code>kotlin-v*</code> release tag yet) — include it from a local checkout in <code>settings.gradle.kts</code> (keep the dependency line above; the substitution maps it to the local modules):</p>
+<div class="code-block"><span class="code-lang">kotlin</span><pre tabindex="0"><code class="language-kotlin">includeBuild(&quot;../bydel/clients/kotlin&quot;) {
+    dependencySubstitution {
+        substitute(module(&quot;com.github.Rishi-Bhati.bydel:bydel-client-android&quot;)).using(project(&quot;:android&quot;))
+        substitute(module(&quot;com.github.Rishi-Bhati.bydel:bydel-client&quot;)).using(project(&quot;:core&quot;))
+    }
+}
 </code></pre></div>
 <p>Ensure <code>AndroidManifest.xml</code> declares <code>&lt;uses-permission android:name=&quot;android.permission.INTERNET&quot; /&gt;</code>.</p>
 <h3 id="android-usage"><a class="heading-anchor" href="#android-usage" aria-hidden="true" tabindex="-1">#</a>Android usage</h3>

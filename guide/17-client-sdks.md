@@ -166,10 +166,15 @@ dependencies {
 }
 ```
 
-Not yet published to JitPack (no `kotlin-v*` release tag yet) — include it from a local checkout in `settings.gradle.kts`:
+Not yet published to JitPack (no `kotlin-v*` release tag yet) — include it from a local checkout in `settings.gradle.kts` (keep the dependency line above; the substitution maps it to the local modules):
 
 ```kotlin
-includeBuild("../bydel/clients/kotlin")
+includeBuild("../bydel/clients/kotlin") {
+    dependencySubstitution {
+        substitute(module("com.github.Rishi-Bhati.bydel:bydel-client-android")).using(project(":android"))
+        substitute(module("com.github.Rishi-Bhati.bydel:bydel-client")).using(project(":core"))
+    }
+}
 ```
 
 Ensure `AndroidManifest.xml` declares `<uses-permission android:name="android.permission.INTERNET" />`.
