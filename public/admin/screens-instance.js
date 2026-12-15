@@ -421,6 +421,7 @@ export const instanceScreen = {
     };
     const dirty = () => markDirty("instance settings");
     const err = formError();
+    const lpErr = formError();
     const num = (id, key, attrs = {}) => { const n = el("input", { id, type: "number", value: draft[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft[key] = n.value === "" ? null : Number(n.value); dirty(); }); return n; };
     const txt = (id, key, attrs = {}) => { const n = el("input", { id, type: "text", value: draft[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft[key] = n.value; dirty(); }); return n; };
     const lpTxt = (id, key, attrs = {}) => { const n = el("input", { id, type: "text", value: draft.landing_page[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft.landing_page[key] = n.value; dirty(); }); return n; };
@@ -428,8 +429,12 @@ export const instanceScreen = {
     const paintWarn = () => confWarn.replaceChildren(draft.confirmation === "off" ? el("div", { class: "alert is-error", role: "note" }, el("div", {}, el("p", { class: "alert-title" }, "Without confirmation emails anyone can sign up any address"), el("p", { class: "prose-note" }, "Projects that inherit this get the bot check and the welcome email switched on. You can still turn confirmation on per project or per source."))) : "");
     paintWarn();
 
-    const save = async () => {
+    const save = async (ev) => {
+      const btn = ev?.currentTarget || null;
+      const advanced = Boolean(btn && btn.closest("#in-advanced"));
       err.textContent = "";
+      lpErr.textContent = "";
+      if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
       try {
         const res = await api("/instance", {
           method: "PATCH",
@@ -460,7 +465,13 @@ export const instanceScreen = {
         if (res.warning) toast(res.warning, "info");
         toast("Instance saved.", "success");
         await loadInstance(true);
-      } catch (ex) { err.textContent = errText(ex, "Could not save"); }
+      } catch (ex) {
+        const msg = errText(ex, "Could not save");
+        if (advanced) lpErr.textContent = msg;
+        else err.textContent = msg;
+      } finally {
+        if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); }
+      }
     };
 
     canvas.appendChild(row("NAME", el("div", { class: "form-grid measure" },
@@ -579,6 +590,7 @@ export const instanceScreen = {
         switchControl({ id: "in-lp-docs", checked: draft.landing_page.show_docs, label: "Docs link", onChange: (on) => { draft.landing_page.show_docs = on; dirty(); } }),
       ),
       el("p", { class: "prose-note" }, "Projects are private by default and only appear on the landing page when enabled in that project's settings. The \"Built with Bydel\" footer is always shown."),
+      lpErr,
       el("div", { class: "composer-bar" }, el("button", { type: "button", class: "btn btn-sm", onClick: save }, "Save landing page")),
     );
     canvas.appendChild(row("MORE", el("details", { class: "plain-details", id: "in-advanced" },

@@ -360,6 +360,7 @@ main:focus { outline: none; }
 }
 .code-copy:hover { color: var(--ink); background: var(--raised); }
 .code-block:has(.code-copy) .code-lang { padding-right: 80px; }
+.code-block:has(.code-copy):not(:has(.code-lang)) pre { padding-right: 76px; }
 
 .prose blockquote {
   padding: 2px 0 2px var(--s-4);

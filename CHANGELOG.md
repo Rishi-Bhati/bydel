@@ -30,6 +30,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Admin email preview sanitizer: validated every candidate URL in multi-URL `srcset` (preserving commas inside safe `data:image/*` base64 payloads) and `ping` attributes instead of only the leading URL.
 
 ### Fixed
+- Setup Step 1 shows one Docs link (matching the rest of the flow), marks its Sign in / Set password buttons busy, and recovers from a network error instead of leaving the form disabled; Instance → Advanced "Save landing page" disables its button while saving and shows save errors inside the section; docs code blocks without a language header reserve room for the Copy button.
 - Setup test email (`POST /api/admin/setup/test-email`) now records `category_id` / purpose as `"test"` instead of `"confirm"`.
 - Project-scoped send API key routes (`/api/admin/projects/:id/send-keys`, `/:keyId`, `/:keyId/revoke`) are now implemented with full per-project isolation and token scope enforcement (`read` for GET, `admin` for writes), matching `clients/admin-openapi.yaml` (which now also documents `categories` instead of `category_ids` and `admin` scope for subscriber writes).
 - `DELETE /api/admin/projects/:id/subscribers/:sid` and legacy `DELETE /api/admin/subscribers/:sid` now return `404 not_found` when no matching subscriber exists in that project (including cross-project IDs, missing IDs, and repeat DELETE calls) instead of `200 deleted: true`.

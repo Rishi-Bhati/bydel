@@ -229,20 +229,25 @@ function renderAuthStep() {
           state.message = "";
           state.busy = true;
           render();
-          const res = await api("/login", { method: "POST", body: { password: pw.value } });
-          state.busy = false;
-          if (!res.data.ok) {
-            failWith(res.data, "Sign-in failed.");
-            // Only the wrong password itself is cleared; nothing else on this form is typed.
-            if (res.data.error === "invalid_password" || res.data.error === "invalid_credentials") {
-              clearDrafts("login-pw");
+          try {
+            const res = await api("/login", { method: "POST", body: { password: pw.value } });
+            if (!res.data.ok) {
+              failWith(res.data, "Sign-in failed.");
+              // Only the wrong password itself is cleared; nothing else on this form is typed.
+              if (res.data.error === "invalid_password" || res.data.error === "invalid_credentials") {
+                clearDrafts("login-pw");
+              }
+              return;
             }
+            state.currentPassword = pw.value;
+            clearDrafts("login-pw");
+            await refreshStatus();
+          } catch {
+            state.error = "Could not reach the server. Check that Bydel is running and try again.";
+          } finally {
+            state.busy = false;
             render();
-            return;
           }
-          state.currentPassword = pw.value;
-          clearDrafts("login-pw");
-          await refreshStatus();
         },
       },
       field(
@@ -256,20 +261,12 @@ function renderAuthStep() {
       el(
         "div",
         { class: "btn-row" },
-        el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Sign in"),
+        el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy, "aria-busy": state.busy ? "true" : null }, "Sign in"),
       ),
     );
-    const docsUrl = `${window.location.origin}/docs`;
     return [
       stepHeader(1, "Sign in to Bydel", "Only the person who installed this instance has its setup code. Enter it to begin."),
       form,
-      el(
-        "p",
-        { class: "prose-note" },
-        "Docs for this instance are at ",
-        el("a", { href: "/docs", target: "_blank", rel: "noopener" }, docsUrl),
-        ".",
-      ),
     ];
   }
 
@@ -323,24 +320,29 @@ function renderAuthStep() {
         }
         state.busy = true;
         render();
-        const res = await api("/password", {
-          method: "POST",
-          body: { current_password: askCode ? codeIn.value : state.currentPassword, new_password: nextPw.value },
-        });
-        state.busy = false;
-        if (!res.data.ok) {
-          failWith(res.data, "Could not update the password.");
-          if (askCode && res.data.error === "invalid_password") {
-            state.errorField = "cur-code";
-            clearDrafts("cur-code");
+        try {
+          const res = await api("/password", {
+            method: "POST",
+            body: { current_password: askCode ? codeIn.value : state.currentPassword, new_password: nextPw.value },
+          });
+          if (!res.data.ok) {
+            failWith(res.data, "Could not update the password.");
+            if (askCode && res.data.error === "invalid_password") {
+              state.errorField = "cur-code";
+              clearDrafts("cur-code");
+            }
+            return;
           }
+          clearDrafts("cur-code", "new-pw", "confirm-pw");
+          state.message = "Admin password updated.";
+          state.step = 2;
+          await refreshStatus();
+        } catch {
+          state.error = "Could not reach the server. Check that Bydel is running and try again.";
+        } finally {
+          state.busy = false;
           render();
-          return;
         }
-        clearDrafts("cur-code", "new-pw", "confirm-pw");
-        state.message = "Admin password updated.";
-        state.step = 2;
-        await refreshStatus();
       },
     },
     askCode
@@ -352,7 +354,7 @@ function renderAuthStep() {
     el(
       "div",
       { class: "btn-row" },
-      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Set password & continue"),
+      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy, "aria-busy": state.busy ? "true" : null }, "Set password & continue"),
     ),
   );
   return [
