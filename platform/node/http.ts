@@ -8,6 +8,7 @@ import worker from "../../src/index";
 import { normalizePublicOrigin, type Env } from "../../src/env";
 import { canonicalizePathname, nonCanonicalPathResponse } from "../../src/http";
 import { getInstance, getProjectByHost } from "../../src/data";
+import { isNonCanonicalIpv4 } from "../../src/adapters/net";
 import { setDefaultSmtpTransportFactory } from "../../src/adapters/smtp/transport";
 import { createAssetsFetcher } from "./assets";
 import { applyMigrations, type MigrationResult, type NodeD1Database, openSqliteDatabase } from "./d1";
@@ -113,6 +114,7 @@ export function isValidHostHeader(value: string): boolean {
     if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
   }
   if (value.startsWith("[")) {
+    if (isNonCanonicalIpv4(hostHeaderHostname(value))) return false;
     try {
       const parsed = new URL(`http://${value}`);
       return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
@@ -120,6 +122,7 @@ export function isValidHostHeader(value: string): boolean {
       return false;
     }
   }
+  if (isNonCanonicalIpv4(hostHeaderHostname(value))) return false;
   return true;
 }
 

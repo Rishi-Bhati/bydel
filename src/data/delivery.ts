@@ -6,6 +6,7 @@
 import type { Env } from "../env";
 import { now } from "../env";
 import { hashPersonEmail } from "./global";
+import { chunkForIn, sqlPlaceholders } from "./sql";
 import type {
   DeliveryEventRow,
   InstanceRow,
@@ -101,7 +102,7 @@ export async function setInstanceDefault(env: Env, key: string, value: string): 
     .run();
 }
 
-/** Read multiple send_counts scopes for a UTC day in a single query. */
+/** Read multiple send_counts scopes for a UTC day in chunked D1-safe queries. */
 export async function getSendCountsForDay(
   env: Env,
   day: string,
@@ -109,13 +110,18 @@ export async function getSendCountsForDay(
 ): Promise<Map<string, number>> {
   const unique = [...new Set(scopes)];
   if (!unique.length) return new Map();
-  const placeholders = unique.map(() => "?").join(",");
-  const { results } = await env.DB.prepare(
-    `SELECT scope, sent FROM send_counts WHERE day = ? AND scope IN (${placeholders})`,
-  )
-    .bind(day, ...unique)
-    .all<{ scope: string; sent: number }>();
-  return new Map(((results ?? []) as { scope: string; sent: number }[]).map((r) => [r.scope, r.sent]));
+  const counts = new Map<string, number>();
+  for (const chunk of chunkForIn(unique, 1)) {
+    const { results } = await env.DB.prepare(
+      `SELECT scope, sent FROM send_counts WHERE day = ? AND scope IN (${sqlPlaceholders(chunk.length)})`,
+    )
+      .bind(day, ...chunk)
+      .all<{ scope: string; sent: number }>();
+    for (const r of (results ?? []) as { scope: string; sent: number }[]) {
+      counts.set(r.scope, r.sent);
+    }
+  }
+  return counts;
 }
 
 export async function getMessageById(env: Env, id: string): Promise<MessageRow | null> {
@@ -335,11 +341,9 @@ export async function fetchCampaignBatchCandidates(
     const allHashes = [...new Set(emailToHash.values())];
     const suppressedHashes = new Set<string>();
     try {
-      for (let i = 0; i < allHashes.length; i += D1_BATCH_CHUNK) {
-        const chunk = allHashes.slice(i, i + D1_BATCH_CHUNK);
-        const placeholders = chunk.map(() => "?").join(", ");
+      for (const chunk of chunkForIn(allHashes, 0)) {
         const { results: hitRows } = await env.DB.prepare(
-          `SELECT email_hash FROM suppression_hashes WHERE email_hash IN (${placeholders})`,
+          `SELECT email_hash FROM suppression_hashes WHERE email_hash IN (${sqlPlaceholders(chunk.length, ", ")})`,
         )
           .bind(...chunk)
           .all<{ email_hash: string }>();
@@ -1185,16 +1189,18 @@ export async function getDashboardBreakdowns(env: Env, f: DashboardFilter) {
   };
   const byCampaign = (await msgBreakdown("m.campaign_id", "m.campaign_id IS NOT NULL")).slice(0, 20);
   if (byCampaign.length) {
-    const placeholders = byCampaign.map(() => "?").join(", ");
-    const { results: campRows } = await env.DB.prepare(
-      `SELECT c.id, c.subject, c.project_id, p.name AS project_name
-       FROM campaigns c
-       LEFT JOIN projects p ON p.id = c.project_id
-       WHERE c.id IN (${placeholders})`,
-    )
-      .bind(...byCampaign.map((r) => r.key))
-      .all<{ id: string; subject: string; project_id: string; project_name: string | null }>();
-    const metaById = new Map((campRows ?? []).map((c) => [c.id, c]));
+    const metaById = new Map<string, { id: string; subject: string; project_id: string; project_name: string | null }>();
+    for (const chunk of chunkForIn(byCampaign.map((r) => r.key), 0)) {
+      const { results: campRows } = await env.DB.prepare(
+        `SELECT c.id, c.subject, c.project_id, p.name AS project_name
+         FROM campaigns c
+         LEFT JOIN projects p ON p.id = c.project_id
+         WHERE c.id IN (${sqlPlaceholders(chunk.length, ", ")})`,
+      )
+        .bind(...chunk)
+        .all<{ id: string; subject: string; project_id: string; project_name: string | null }>();
+      for (const c of campRows ?? []) metaById.set(c.id, c);
+    }
     for (const row of byCampaign) {
       const meta = metaById.get(row.key);
       if (meta) {
@@ -1274,12 +1280,14 @@ export async function getDashboardMessageDetail(env: Env, id: string, projectId?
   ).bind(id).all<DeliveryEventRow>();
   let body: { html: string; text: string } | null = null;
   const ids = [message.id, message.remote_id].filter(Boolean) as string[];
-  if (ids.length) {
-    const placeholders = ids.map(() => "?").join(", ");
+  for (const chunk of chunkForIn(ids, 1)) {
     const outbox = await env.DB.prepare(
-      `SELECT html, text FROM mail_outbox WHERE project_id = ? AND id IN (${placeholders}) LIMIT 1`,
-    ).bind(message.project_id, ...ids).first<{ html: string; text: string }>();
-    if (outbox) body = { html: outbox.html, text: outbox.text };
+      `SELECT html, text FROM mail_outbox WHERE project_id = ? AND id IN (${sqlPlaceholders(chunk.length, ", ")}) LIMIT 1`,
+    ).bind(message.project_id, ...chunk).first<{ html: string; text: string }>();
+    if (outbox) {
+      body = { html: outbox.html, text: outbox.text };
+      break;
+    }
   }
   return { message, events: (results ?? []) as DeliveryEventRow[], body };
 }

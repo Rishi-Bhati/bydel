@@ -51,6 +51,8 @@ function makeMeta(opts: {
   };
 }
 
+export const D1_MAX_BOUND_PARAMS = 100;
+
 class NodeD1PreparedStatement implements D1PreparedStatement {
   readonly #db: DatabaseSync;
   readonly #query: string;
@@ -63,6 +65,11 @@ class NodeD1PreparedStatement implements D1PreparedStatement {
   }
 
   bind(...values: unknown[]): D1PreparedStatement {
+    if (values.length > D1_MAX_BOUND_PARAMS) {
+      throw new Error(
+        `D1_ERROR: too many SQL variables (${values.length} > ${D1_MAX_BOUND_PARAMS}): SQLITE_ERROR`,
+      );
+    }
     return new NodeD1PreparedStatement(this.#db, this.#query, values.map(coerceParam));
   }
 

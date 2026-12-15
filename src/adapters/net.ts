@@ -8,8 +8,9 @@
 const BLOCKED_HOSTNAMES = new Set(["localhost", "metadata.google.internal", "metadata", "instance-data", "home.arpa"]);
 const BLOCKED_HOST_SUFFIXES = [".localhost", ".internal", ".local", ".home.arpa"];
 
-function ipv4Parts(host: string): [number, number, number, number] | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+/** Strictly canonical dotted-quad IPv4 (no leading zeros, 0-255 per octet). */
+export function parseCanonicalIpv4(host: string): [number, number, number, number] | null {
+  const m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(host);
   if (!m) return null;
   const parts = m.slice(1).map(Number);
   return parts.every((p) => p >= 0 && p <= 255) ? (parts as [number, number, number, number]) : null;
@@ -61,7 +62,7 @@ function parseIpv6Hextets(raw: string): number[] | null {
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i]!;
       if (allowIpv4Tail && i === tokens.length - 1 && tok.includes(".")) {
-        const v4 = ipv4Parts(tok);
+        const v4 = parseCanonicalIpv4(tok);
         if (!v4) return null;
         out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
       } else {
@@ -121,33 +122,70 @@ function isPrivateIpv6(h: number[]): boolean {
 }
 
 /**
+ * True for non-canonical IPv4 literals: octal octets (`012.0.0.1`, `172.037.0.1`, `08.0.0.1`),
+ * hexadecimal forms (`0x7f.1`, `0x7f000001`), short dotted forms (`127.1`, `192.168.1`),
+ * single-integer decimal forms (`2130706433`), and IPv6 literals carrying a non-canonical
+ * IPv4 tail (`::ffff:012.0.0.1`, `::ffff:127.1`).
+ */
+export function isNonCanonicalIpv4(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!host) return false;
+  if (host.includes(":")) {
+    return host.includes(".") && parseIpv6Hextets(host) === null;
+  }
+  if (parseCanonicalIpv4(host) !== null) return false;
+  const parts = host.split(".");
+  if (parts.length >= 1 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p))) {
+    return true;
+  }
+  try {
+    const canonical = new URL(`http://${host}/`).hostname.toLowerCase();
+    if (canonical !== host && parseCanonicalIpv4(canonical) !== null) return true;
+  } catch {
+    // Non-URL hostname handled by caller.
+  }
+  return false;
+}
+
+function extractRawUrlHost(raw: string): string | null {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(raw.trim());
+  if (!m) return null;
+  let authority = m[1] ?? "";
+  const at = authority.lastIndexOf("@");
+  if (at >= 0) authority = authority.slice(at + 1);
+  if (!authority) return null;
+  if (authority.startsWith("[")) {
+    const end = authority.indexOf("]");
+    return end > 0 ? authority.slice(1, end) : null;
+  }
+  const colon = authority.indexOf(":");
+  return colon >= 0 ? authority.slice(0, colon) : authority;
+}
+
+/**
  * True for loopback, private, link-local, CGNAT, unspecified, metadata, documentation and
- * other special-purpose addresses that are not globally reachable (IANA registries).
+ * other special-purpose addresses that are not globally reachable (IANA registries), as well
+ * as any non-canonical IPv4 literal (fail closed).
  */
 export function isPrivateAddress(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
     return true;
   }
-  const v4 = ipv4Parts(host);
+  const v4 = parseCanonicalIpv4(host);
   if (v4) {
     return isPrivateIpv4(v4[0], v4[1], v4[2]);
   }
   if (host.includes(":") && !host.includes("://") && !host.includes("/")) {
     const h = parseIpv6Hextets(host);
     if (!h) {
-      // Unparseable colon literal: fail closed for safety.
+      // Unparseable colon literal (including non-canonical IPv4 tails like ::ffff:012.0.0.1): fail closed.
       return true;
     }
     return isPrivateIpv6(h);
   }
-  // Canonicalize non-standard IPv4 forms (decimal 2130706433, octal 0177.0.0.1, hex 0x7f000001, short 127.1)
-  try {
-    const canonical = new URL(`http://${host}/`).hostname.toLowerCase();
-    const canonV4 = ipv4Parts(canonical);
-    if (canonV4) return isPrivateIpv4(canonV4[0], canonV4[1], canonV4[2]);
-  } catch {
-    // Non-URL hostname handled by caller
+  if (isNonCanonicalIpv4(host)) {
+    return true;
   }
   return false;
 }
@@ -158,6 +196,10 @@ export function isPrivateAddress(hostname: string): boolean {
  * `allowHttp` is for local development only (the instance's own ENVIRONMENT decides).
  */
 export function checkOutboundUrl(raw: string, opts: { allowHttp?: boolean; allowPrivate?: boolean } = {}): string | null {
+  const rawHost = extractRawUrlHost(raw);
+  if (rawHost && isNonCanonicalIpv4(rawHost)) {
+    return "The URL host must be a valid hostname or canonical IP address.";
+  }
   let url: URL;
   try {
     url = new URL(raw);
@@ -168,6 +210,9 @@ export function checkOutboundUrl(raw: string, opts: { allowHttp?: boolean; allow
     return "The URL must start with https://.";
   }
   if (url.username || url.password) return "The URL must not contain a user name or password.";
+  if (isNonCanonicalIpv4(url.hostname)) {
+    return "The URL host must be a valid hostname or canonical IP address.";
+  }
   if (!opts.allowPrivate && !isOutboundHostAllowListed(url.hostname) && isPrivateAddress(url.hostname)) {
     return "The URL points to a private, loopback or metadata address.";
   }

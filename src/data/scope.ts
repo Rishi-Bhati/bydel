@@ -5,6 +5,7 @@
  */
 import type { Env } from "../env";
 import { now, uuid } from "../env";
+import { chunkForIn, sqlPlaceholders } from "./sql";
 import type {
   BlockedOriginRow,
   BuildChannel,
@@ -118,34 +119,49 @@ export function scope(env: Env, projectId: string) {
    */
   async function purgeSubscriberData(ids: string[]): Promise<string[]> {
     if (!ids.length) return [];
-    const idPlaceholders = ids.map(() => "?").join(",");
-    const rows = await all<{ id: string; email: string }>(
-      `SELECT id, email FROM subscribers WHERE project_id = ? AND id IN (${idPlaceholders})`,
-      projectId,
-      ...ids,
-    );
+    const rows: Array<{ id: string; email: string }> = [];
+    for (const chunk of chunkForIn(ids, 1)) {
+      rows.push(
+        ...(await all<{ id: string; email: string }>(
+          `SELECT id, email FROM subscribers WHERE project_id = ? AND id IN (${sqlPlaceholders(chunk.length)})`,
+          projectId,
+          ...chunk,
+        )),
+      );
+    }
     if (!rows.length) return [];
     const emails = [...new Set(rows.map((row) => row.email.trim().toLowerCase()).filter(Boolean))];
 
-    const installs = await all<{ install_id: string }>(
-      `SELECT DISTINCT install_id FROM subscriber_installs
-       WHERE project_id = ? AND subscriber_id IN (${idPlaceholders})`,
-      projectId,
-      ...ids,
-    );
-    const installIds = [...new Set(installs.map((row) => row.install_id))];
-
-    const messageClauses = [`subscriber_id IN (${idPlaceholders})`];
-    const messageArgs: unknown[] = [projectId, ...ids];
-    if (emails.length) {
-      messageClauses.push(`lower(to_address) IN (${emails.map(() => "?").join(",")})`);
-      messageArgs.push(...emails);
+    const installIdSet = new Set<string>();
+    for (const chunk of chunkForIn(ids, 1)) {
+      const installs = await all<{ install_id: string }>(
+        `SELECT DISTINCT install_id FROM subscriber_installs
+         WHERE project_id = ? AND subscriber_id IN (${sqlPlaceholders(chunk.length)})`,
+        projectId,
+        ...chunk,
+      );
+      for (const row of installs) installIdSet.add(row.install_id);
     }
-    const messages = await all<{ id: string }>(
-      `SELECT id FROM messages WHERE project_id = ? AND (${messageClauses.join(" OR ")})`,
-      ...messageArgs,
-    );
-    const messageIds = messages.map((row) => row.id);
+    const installIds = [...installIdSet];
+
+    const messageIdSet = new Set<string>();
+    for (const chunk of chunkForIn(ids, 1)) {
+      const rowsBySub = await all<{ id: string }>(
+        `SELECT id FROM messages WHERE project_id = ? AND subscriber_id IN (${sqlPlaceholders(chunk.length)})`,
+        projectId,
+        ...chunk,
+      );
+      for (const row of rowsBySub) messageIdSet.add(row.id);
+    }
+    for (const chunk of chunkForIn(emails, 1)) {
+      const rowsByEmail = await all<{ id: string }>(
+        `SELECT id FROM messages WHERE project_id = ? AND lower(to_address) IN (${sqlPlaceholders(chunk.length)})`,
+        projectId,
+        ...chunk,
+      );
+      for (const row of rowsByEmail) messageIdSet.add(row.id);
+    }
+    const messageIds = [...messageIdSet];
 
     const statements: D1PreparedStatement[] = [];
     const pushIn = (
@@ -154,11 +170,10 @@ export function scope(env: Env, projectId: string) {
       suffix = "",
       prefixArgs: unknown[] = [projectId],
     ) => {
-      for (let i = 0; i < values.length; i += 80) {
-        const chunk = values.slice(i, i + 80);
+      for (const chunk of chunkForIn(values, prefixArgs.length)) {
         statements.push(
           db
-            .prepare(`${prefix} IN (${chunk.map(() => "?").join(",")})${suffix}`)
+            .prepare(`${prefix} IN (${sqlPlaceholders(chunk.length)})${suffix}`)
             .bind(...prefixArgs, ...chunk),
         );
       }
@@ -371,8 +386,8 @@ export function scope(env: Env, projectId: string) {
 
       const ids = rows.map((r) => r.id);
       const emails: string[] = [];
-      for (let i = 0; i < ids.length; i += 80) {
-        emails.push(...(await purgeSubscriberData(ids.slice(i, i + 80))));
+      for (const chunk of chunkForIn(ids, 1)) {
+        emails.push(...(await purgeSubscriberData(chunk)));
       }
       return emails;
     },
@@ -396,29 +411,43 @@ export function scope(env: Env, projectId: string) {
     async decorateSubscribers(rows: SubscriberRow[]): Promise<SubscriberView[]> {
       if (!rows.length) return [];
       const ids = rows.map((r) => r.id);
-      const placeholders = ids.map(() => "?").join(",");
-      const platforms = await all<{
+      const platforms: Array<{
         subscriber_id: string;
         platform: string;
         last_version: string | null;
         last_build_channel: string | null;
         last_seen_at: string | null;
-      }>(
-        `SELECT subscriber_id, platform, last_version, last_build_channel, last_seen_at
-         FROM subscriber_platforms
-         WHERE project_id = ? AND subscriber_id IN (${placeholders})
-         ORDER BY platform`,
-        projectId,
-        ...ids,
-      );
-      const installs = await all<{ subscriber_id: string; n: number }>(
-        `SELECT subscriber_id, COUNT(*) AS n FROM subscriber_installs
-         WHERE project_id = ? AND subscriber_id IN (${placeholders})
-         GROUP BY subscriber_id`,
-        projectId,
-        ...ids,
-      );
-      const installCount = new Map(installs.map((i) => [i.subscriber_id, i.n]));
+      }> = [];
+      const installCount = new Map<string, number>();
+      for (const chunk of chunkForIn(ids, 1)) {
+        const placeholders = sqlPlaceholders(chunk.length);
+        platforms.push(
+          ...(await all<{
+            subscriber_id: string;
+            platform: string;
+            last_version: string | null;
+            last_build_channel: string | null;
+            last_seen_at: string | null;
+          }>(
+            `SELECT subscriber_id, platform, last_version, last_build_channel, last_seen_at
+             FROM subscriber_platforms
+             WHERE project_id = ? AND subscriber_id IN (${placeholders})
+             ORDER BY platform`,
+            projectId,
+            ...chunk,
+          )),
+        );
+        const installs = await all<{ subscriber_id: string; n: number }>(
+          `SELECT subscriber_id, COUNT(*) AS n FROM subscriber_installs
+           WHERE project_id = ? AND subscriber_id IN (${placeholders})
+           GROUP BY subscriber_id`,
+          projectId,
+          ...chunk,
+        );
+        for (const item of installs) {
+          installCount.set(item.subscriber_id, (installCount.get(item.subscriber_id) ?? 0) + item.n);
+        }
+      }
 
       return rows.map(({ confirm_hash: _ignored, ...row }) => ({
         ...row,
@@ -2408,12 +2437,10 @@ export function scope(env: Env, projectId: string) {
 
       const messageIds = messages.map((m) => m.id);
       const deliveryEvents: DeliveryEventRow[] = [];
-      for (let i = 0; i < messageIds.length; i += 80) {
-        const chunk = messageIds.slice(i, i + 80);
-        const placeholders = chunk.map(() => "?").join(",");
+      for (const chunk of chunkForIn(messageIds, 0)) {
         deliveryEvents.push(
           ...(await all<DeliveryEventRow>(
-            `SELECT * FROM delivery_events WHERE message_id IN (${placeholders}) ORDER BY id ASC`,
+            `SELECT * FROM delivery_events WHERE message_id IN (${sqlPlaceholders(chunk.length)}) ORDER BY id ASC`,
             ...chunk,
           )),
         );
@@ -2441,13 +2468,11 @@ export function scope(env: Env, projectId: string) {
 
       const installEvents: PersonInstallEventRow[] = [];
       const installIds = installs.map((r) => r.install_id);
-      for (let i = 0; i < installIds.length; i += 80) {
-        const chunk = installIds.slice(i, i + 80);
-        const placeholders = chunk.map(() => "?").join(",");
+      for (const chunk of chunkForIn(installIds, 1)) {
         installEvents.push(
           ...(await all<PersonInstallEventRow>(
             `SELECT install_id, event, platform, version, build_channel, created_at
-             FROM install_events WHERE project_id = ? AND install_id IN (${placeholders})
+             FROM install_events WHERE project_id = ? AND install_id IN (${sqlPlaceholders(chunk.length)})
              ORDER BY created_at ASC, install_id ASC, event ASC`,
             projectId,
             ...chunk,
@@ -2575,23 +2600,34 @@ export function scope(env: Env, projectId: string) {
         normalized,
       );
       const subscriberIds = subscribers.map((r) => r.id);
-      const subPlaceholders = subscriberIds.map(() => "?").join(",");
 
-      const messageArgs: unknown[] = [projectId, normalized, ...subscriberIds];
-      const messages = await all<{ id: string }>(
-        `SELECT id FROM messages
-         WHERE project_id = ? AND (lower(to_address) = ?${subscriberIds.length ? ` OR subscriber_id IN (${subPlaceholders})` : ""})`,
-        ...messageArgs,
-      );      const messageIds = messages.map((r) => r.id);
+      const messageIdSet = new Set<string>();
+      const messagesByAddr = await all<{ id: string }>(
+        "SELECT id FROM messages WHERE project_id = ? AND lower(to_address) = ?",
+        projectId,
+        normalized,
+      );
+      for (const row of messagesByAddr) messageIdSet.add(row.id);
+      for (const chunk of chunkForIn(subscriberIds, 1)) {
+        const messagesBySub = await all<{ id: string }>(
+          `SELECT id FROM messages WHERE project_id = ? AND subscriber_id IN (${sqlPlaceholders(chunk.length)})`,
+          projectId,
+          ...chunk,
+        );
+        for (const row of messagesBySub) messageIdSet.add(row.id);
+      }
+      const messageIds = [...messageIdSet];
 
-      const installs = subscriberIds.length
-        ? await all<{ install_id: string }>(
-            `SELECT install_id FROM subscriber_installs WHERE project_id = ? AND subscriber_id IN (${subPlaceholders})`,
-            projectId,
-            ...subscriberIds,
-          )
-        : [];
-      const installIds = installs.map((r) => r.install_id);
+      const installIdSet = new Set<string>();
+      for (const chunk of chunkForIn(subscriberIds, 1)) {
+        const installs = await all<{ install_id: string }>(
+          `SELECT install_id FROM subscriber_installs WHERE project_id = ? AND subscriber_id IN (${sqlPlaceholders(chunk.length)})`,
+          projectId,
+          ...chunk,
+        );
+        for (const row of installs) installIdSet.add(row.install_id);
+      }
+      const installIds = [...installIdSet];
 
       const stmts: { label: string; stmt: D1PreparedStatement }[] = [];
       const pushChunked = (
@@ -2601,12 +2637,12 @@ export function scope(env: Env, projectId: string) {
         values: string[],
         prefixArgs: unknown[] = [],
       ) => {
-        for (let i = 0; i < values.length; i += 80) {
-          const chunk = values.slice(i, i + 80);
-          const placeholders = chunk.map(() => "?").join(",");
+        for (const chunk of chunkForIn(values, prefixArgs.length)) {
           stmts.push({
             label,
-            stmt: db.prepare(`${sqlPrefix} IN (${placeholders})${sqlSuffix}`).bind(...prefixArgs, ...chunk),
+            stmt: db
+              .prepare(`${sqlPrefix} IN (${sqlPlaceholders(chunk.length)})${sqlSuffix}`)
+              .bind(...prefixArgs, ...chunk),
           });
         }
       };
@@ -2623,12 +2659,18 @@ export function scope(env: Env, projectId: string) {
       stmts.push({
         label: "reconfirm_recipients",
         stmt: db
-          .prepare(
-            `DELETE FROM reconfirm_recipients
-             WHERE project_id = ? AND (lower(email) = ?${subscriberIds.length ? ` OR subscriber_id IN (${subPlaceholders})` : ""})`,
-          )
-          .bind(projectId, normalized, ...subscriberIds),
+          .prepare("DELETE FROM reconfirm_recipients WHERE project_id = ? AND lower(email) = ?")
+          .bind(projectId, normalized),
       });
+      if (subscriberIds.length) {
+        pushChunked(
+          "reconfirm_recipients",
+          "DELETE FROM reconfirm_recipients WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+      }
       pushChunked(
         "install_events",
         "DELETE FROM install_events WHERE project_id = ? AND install_id",
