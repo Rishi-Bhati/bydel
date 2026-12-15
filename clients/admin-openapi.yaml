@@ -1057,6 +1057,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "409":
+          description: "`subscriber_exists` or `suppressed` (suppressed or erased address cannot be added)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/subscribers.csv:
     get:
       summary: Export project subscribers as CSV
@@ -1080,6 +1086,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "409":
+          description: "`suppressed` (suppressed or erased address cannot be set back to subscribed)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     delete:
       summary: Delete a project subscriber
       x-bydel-scope: admin
