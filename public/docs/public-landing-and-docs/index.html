@@ -68,14 +68,22 @@
 <div class="prose">
 <p class="lead">Every Bydel instance serves two public entry pages at the root of its domain: a short landing page at <code>/</code> and this user guide at <code>/docs</code>. This page explains what visitors see and how admins control what is shown.</p>
 <h2 id="the-root-landing-page-"><a class="heading-anchor" href="#the-root-landing-page-" aria-hidden="true" tabindex="-1">#</a>The root landing page (<code>/</code>)</h2>
-<p>Visiting the root address of your instance (for example <code>https://mail.example.com/</code>) shows a short, static, script-free landing page containing:</p>
+<p>Visiting the root address of your instance (for example <code>https://mail.example.com/</code>) shows a short, static, script-free landing page that matches the hosted subscribe and preferences pages, in light and dark mode. From top to bottom it contains:</p>
 <ul>
-<li>Your instance name (or a custom plain-text title up to 120 characters) and a short line of text (default: &quot;Subscribe for updates or manage your email preferences.&quot;, up to 280 characters).</li>
-<li>A <strong>Subscribe</strong> button linking to the resolved project&#39;s <code>/subscribe</code> page.</li>
-<li>A <strong>Manage</strong> link opening <code>{p}/manage</code> (without a <code>?t=...</code> token, <code>/manage</code> shows an info page explaining how to open the personal preferences link at the bottom of any recent email, plus a link to subscribe).</li>
-<li>A <strong>Docs</strong> link to the built-in user guide at <code>/docs</code>.</li>
-<li>A permanent <strong>&quot;Built with Bydel&quot;</strong> footer (which also appears on hosted <code>/subscribe</code>, <code>/subscribe/confirm</code>, <code>/manage</code> and <code>/unsubscribe</code> pages).</li>
+<li>A header with your instance name.</li>
+<li>A hero with your instance name (or a custom plain-text title up to 120 characters), a short line of text (up to 280 characters) and a <strong>Subscribe</strong> button linking to the resolved project&#39;s <code>/subscribe</code> page.</li>
+<li>A <strong>Start here</strong> row of cards:
+<ul>
+<li><strong>Subscribe</strong>, linking to <code>/subscribe</code>.</li>
+<li><strong>Manage subscription</strong>, opening <code>{p}/manage</code>. Without a <code>?t=...</code> token, <code>/manage</code> shows an info page explaining how to open the personal preferences link at the bottom of any recent email, plus a link to subscribe.</li>
+<li><strong>Docs</strong>, linking to the built-in user guide at <code>/docs</code>.</li>
+</ul></li>
+<li>A short <strong>How it works</strong> strip: Subscribe, Get updates, Stay in control.</li>
+<li><strong>Public lists</strong>, only when at least one project is shown on the landing page (see below). With no listed projects the section is left out.</li>
+<li>A permanent <strong>&quot;Built with Bydel&quot;</strong> footer (which also appears on hosted <code>/subscribe</code>, <code>/subscribe/confirm</code>, <code>/manage</code> and <code>/unsubscribe</code> pages), with a note that the page uses no scripts or tracking.</li>
 </ul>
+<p>The page loads only its own stylesheet and fonts from your instance: no external images, fonts or trackers.</p>
+<p>When you have not set a custom line of text, the default line matches the links you show: &quot;Subscribe for updates or manage your email preferences.&quot; with both Subscribe and Manage on, &quot;Subscribe for updates by email.&quot; with only Subscribe, &quot;Manage your email preferences.&quot; with only Manage, and &quot;Updates by email.&quot; with neither. A custom line of text is always shown exactly as you wrote it.</p>
 <h3 id="project-visibility"><a class="heading-anchor" href="#project-visibility" aria-hidden="true" tabindex="-1">#</a>Project visibility</h3>
 <p>Projects are private by default. A project&#39;s name and subscribe link appear on <code>/</code> <strong>only when an admin enables Show on public landing page</strong> (<code>list_on_home</code>) under <strong>Project → Settings</strong>, and only while the project is active with public signup on. On a custom host mapped to a specific project, other projects are never listed so they stay private.</p>
 <h3 id="turning-it-off-or-customising-it"><a class="heading-anchor" href="#turning-it-off-or-customising-it" aria-hidden="true" tabindex="-1">#</a>Turning it off or customising it</h3>
@@ -83,7 +91,7 @@
 <ul>
 <li>turn <strong>Show public landing page at <code>/</code></strong> off (when off, <code>/</code> returns a <code>302</code> redirect to the resolved project&#39;s <code>/subscribe</code> page),</li>
 <li>set a custom <strong>Title</strong> and <strong>Line of text</strong>, and</li>
-<li>individually toggle the <strong>Subscribe button</strong>, <strong>Manage subscription link</strong> and <strong>Docs link</strong>.</li>
+<li>individually toggle the <strong>Subscribe button</strong>, <strong>Manage subscription link</strong> and <strong>Docs link</strong>. Turning one off removes it everywhere on the page: the hero button, its card and its step in <strong>How it works</strong> (the strip is left out when fewer than two steps remain). With all three off, the page shows only the hero and the footer.</li>
 </ul>
 <p>The <strong>&quot;Built with Bydel&quot;</strong> footer is always shown.</p>
 <h2 id="the-built-in-user-guide-docs"><a class="heading-anchor" href="#the-built-in-user-guide-docs" aria-hidden="true" tabindex="-1">#</a>The built-in user guide (<code>/docs</code>)</h2>

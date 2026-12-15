@@ -200,6 +200,123 @@ describe("Public landing page (Worker)", () => {
     expect(html3).toContain(`<a href="${BYDEL_SOURCE_URL}">Built with Bydel</a>`);
   });
 
+  it("renders the full landing layout on a fresh instance with no listed projects", async () => {
+    await updateInstance(env, { name: "Acme Dispatch" });
+    const html = await (await SELF.fetch("https://bydel.example.com/")).text();
+
+    // Landmarks, skip link and heading order
+    expect(html).toContain('<a class="skip-link" href="#main">Skip to content</a>');
+    expect(html).toContain('<main id="main">');
+    expect(html).toContain('<header class="brand home-top">');
+    expect(html).toMatch(/<span class="wordmark">Acme Dispatch<svg/);
+    expect(html.match(/<h1\b/g)).toHaveLength(1);
+    expect(html).toContain('<section class="panel hero" aria-labelledby="home-title">');
+    expect(html).toContain('<p class="home-lede">Subscribe for updates or manage your email preferences.</p>');
+    expect(html).toContain('<a class="button" href="/subscribe">Subscribe</a>');
+
+    // Three-up feature row, each card a real link
+    expect(html).toContain('<nav class="home-section features" aria-labelledby="features-title">');
+    expect(html).toContain('<ul class="feature-grid count-3">');
+    expect(html).toContain('<a class="feature-link" href="/subscribe">Subscribe</a>');
+    expect(html).toContain('<a class="feature-link" href="/manage">Manage subscription</a>');
+    expect(html).toContain('<a class="feature-link" href="/docs">Docs</a>');
+
+    // How it works strip with all three steps
+    expect(html).toContain('aria-labelledby="steps-title"');
+    expect(html.match(/<li class="step">/g)).toHaveLength(3);
+    expect(html).toContain("Stay in control");
+
+    // No listed projects: no empty "Public lists" shell
+    expect(html).not.toContain("Public lists");
+    expect(html).not.toContain("signup-list");
+
+    // Static and self-contained: inline SVG only, decorative, no external assets
+    expect(html).not.toMatch(/<img\b/i);
+    expect(html).not.toMatch(/<script\b/i);
+    for (const svg of html.match(/<svg\b[^>]*>/g) ?? []) expect(svg).toContain('aria-hidden="true"');
+    const externalRefs = (html.match(/(?:href|src)="https?:[^"]*"/g) ?? []).filter(
+      (ref) => ref !== `href="${BYDEL_SOURCE_URL}"`,
+    );
+    expect(externalRefs).toEqual([]);
+
+    // Footer comes last and stays permanent
+    const footerAt = html.indexOf('<footer class="foot">');
+    expect(footerAt).toBeGreaterThan(html.indexOf("</main>"));
+    expect(html.slice(footerAt)).toContain(`<a href="${BYDEL_SOURCE_URL}">Built with Bydel</a>`);
+    expect(html.slice(footerAt)).toContain("No scripts or tracking on this page.");
+
+    const css = await (await SELF.fetch("https://bydel.example.com/home.css")).text();
+    for (const cls of [".skip-link", ".hero", ".feature-grid", ".step-list", ".signup-list", "prefers-color-scheme: dark"]) {
+      expect(css, cls).toContain(cls);
+    }
+  });
+
+  it("hides every trace of a hidden action, including cards, steps and the default line of text", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const setLinks = async (show_subscribe: boolean, show_manage: boolean, show_docs: boolean) => {
+      const r = await ctx.adminFetch(
+        "/api/admin/instance",
+        jsonPatch({ defaults: { landing_page: { show_subscribe, show_manage, show_docs } } }),
+      );
+      expect(r.status).toBe(200);
+      return (await SELF.fetch("https://bydel.example.com/")).text();
+    };
+
+    // Subscribe only
+    const subOnly = await setLinks(true, false, false);
+    expect(subOnly).toContain('<ul class="feature-grid count-1">');
+    expect(subOnly).toContain('<p class="home-lede">Subscribe for updates by email.</p>');
+    expect(subOnly).not.toMatch(/manage|preferences|unsubscribe|stay in control/i);
+    expect(subOnly).not.toContain('href="/docs"');
+    expect(subOnly.match(/<li class="step">/g)).toHaveLength(2);
+
+    // Manage and Docs, no Subscribe anywhere
+    const noSub = await setLinks(false, true, true);
+    expect(noSub).toContain('<ul class="feature-grid count-2">');
+    expect(noSub).toContain('<p class="home-lede">Manage your email preferences.</p>');
+    expect(noSub).not.toMatch(/(?<!un)subscribe|sign up/i);
+    expect(noSub).not.toContain("hero-actions");
+    expect(noSub.match(/<li class="step">/g)).toHaveLength(2);
+
+    // Docs only: no subscribe or manage wording, and a single step is not a "how it works" strip
+    const docsOnly = await setLinks(false, false, true);
+    expect(docsOnly).toContain('<ul class="feature-grid count-1">');
+    expect(docsOnly).toContain('<p class="home-lede">Updates by email.</p>');
+    expect(docsOnly).not.toMatch(/subscri|manage|preferences/i);
+    expect(docsOnly).not.toContain("How it works");
+
+    // All off: hero and footer only
+    const none = await setLinks(false, false, false);
+    expect(none).not.toContain("<nav ");
+    expect(none).not.toContain("feature-grid");
+    expect(none).not.toContain("How it works");
+    expect(none).not.toMatch(/subscri|manage|preferences|\/docs/i);
+    expect(none).toContain('<h1 id="home-title">');
+    expect(none).toContain(`<a href="${BYDEL_SOURCE_URL}">Built with Bydel</a>`);
+  });
+
+  it("shows a custom title and text exactly as set while the header keeps the instance name", async () => {
+    await updateInstance(env, { name: "Acme Dispatch" });
+    const ctx = await createClashContext({ withAdmin: true });
+    const r = await ctx.adminFetch(
+      "/api/admin/instance",
+      jsonPatch({
+        defaults: {
+          landing_page: { title: "Release notes & news", text: "Short, occasional updates from the team." },
+        },
+      }),
+    );
+    expect(r.status).toBe(200);
+
+    const html = await (await SELF.fetch("https://bydel.example.com/")).text();
+    expect(html).toContain("<title>Release notes &amp; news</title>");
+    expect(html).toContain('<h1 id="home-title">Release notes &amp; news</h1>');
+    expect(html).toContain('<p class="home-lede">Short, occasional updates from the team.</p>');
+    expect(html).toContain('<meta name="description" content="Short, occasional updates from the team." />');
+    expect(html).toMatch(/<span class="wordmark">Acme Dispatch<svg/);
+    expect(html).not.toContain("Subscribe for updates or manage your email preferences.");
+  });
+
   it("never lets any settings key remove or alter the Built with Bydel footer", async () => {
     const ctx = await createClashContext({ withAdmin: true });
 
@@ -282,6 +399,8 @@ describe("Public landing page (Worker)", () => {
     const html = await (await SELF.fetch("https://bydel.example.com/")).text();
     expect(html).toContain("Gamma Dispatch");
     expect(html).toContain('href="/p/public-gamma/subscribe"');
+    expect(html).toContain('<section class="home-section signups" aria-labelledby="signups-title">');
+    expect(html.match(/<span class="signup-name">/g)).toHaveLength(1);
     expect(html).not.toContain("Secret Wordmark");
     expect(html).not.toContain("Top Secret Internal");
     expect(html).not.toContain("secret-proj");
