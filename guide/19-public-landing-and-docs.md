@@ -32,6 +32,7 @@ Every Bydel instance serves this user guide at `/docs`, for example `https://mai
 
 - `/docs` is built from `guide/` into `public/docs/` and served from the running instance, so the documentation matches the version of Bydel you have deployed.
 - `/docs` is included in Cloudflare's `assets.run_worker_first` and `public/_headers` with strict security headers (including `frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`).
+- `/docs` is served with `X-Robots-Tag: noindex, nofollow` by default so search engines do not index self-hosted copies of the guide.
 - `/docs` is a reserved instance path (alongside `/health`, `/admin`, `/setup`, `/admin/cli-auth`, `/home.css` and `/api/webhooks/*`), so it never collides with a project slug or custom host route.
 - On every fresh start, `./install.sh`, `npm run dev`, Node/Docker logs, the `/setup` sign-in step and a one-time notice in `/admin` point to `<your-instance-origin>/docs`, and a permanent **Docs** link stays in the admin sidebar.
 - If you protect your admin paths with Cloudflare Access or a reverse proxy, you can leave `/docs` public or put it behind the same gate as `/admin` depending on whether you want visitors to read it.

@@ -795,9 +795,16 @@ paths:
               schema:
                 $ref: "#/components/schemas/OkResponse"
   /api/admin/people/export:
-    post:
+    get:
       summary: Export all data for an email address across projects
       x-bydel-scope: admin
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+            format: email
       responses:
         "200":
           description: Person data export
@@ -805,10 +812,25 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
-  /api/admin/people/erase:
+  /api/admin/people/delete:
     post:
       summary: Erase an email address across all projects
       x-bydel-scope: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, confirm]
+              properties:
+                email:
+                  type: string
+                  format: email
+                confirm:
+                  type: string
+                  format: email
+                  description: Must repeat the same email address to confirm erasure
       responses:
         "200":
           description: Person erased

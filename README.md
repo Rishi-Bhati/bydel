@@ -19,7 +19,7 @@ Running several apps, sites, or newsletters usually means either paying per-seat
 - **Campaigns, sequences & transactional email**: draft, preview, schedule, and send campaigns; build multi-step drip sequences; or trigger one-to-one transactional emails through scoped per-project send API keys.
 - **Bring your own delivery provider**: built-in adapters for [Unsent](https://github.com/Rishi-Bhati/unsent) (with Cloudflare Service Binding or private Docker network support), Resend, Postmark, Amazon SES, SendGrid, Mailgun, SMTP, and a local Outbox for testing.
 - **Runs anywhere**: deploy serverless on Cloudflare Workers + D1 or run as a single container on Node.js + SQLite with zero external database dependencies.
-- **CLI & OpenAPI**: manage instances, projects, subscribers, and campaigns from the terminal (`@bydel/cli`) or against the documented OpenAPI 3.1 specs.
+- **CLI & OpenAPI**: manage instances, projects, subscribers, and campaigns from the terminal (CLI in [`clients/cli/`](clients/cli/)) or against the documented OpenAPI 3.1 specs.
 
 ## Quick start
 
@@ -89,6 +89,8 @@ npm run dev
 | CLI | [`clients/cli/`](clients/cli/) | `@bydel/cli` (`bydel`) for admin automation and device-code login | AGPL-3.0-only |
 | Contracts & specs | [`clients/`](clients/) | [`SPEC.md`](clients/SPEC.md), [`openapi.yaml`](clients/openapi.yaml), [`admin-openapi.yaml`](clients/admin-openapi.yaml), and conformance fixtures | AGPL-3.0-only |
 
+> Note: The CLI and client SDKs are not yet published to npm, crates.io, or JitPack — see each package's README or [the guide](guide/17-client-sdks.md) to build from a local checkout.
+
 ## Architecture
 
 ```mermaid
@@ -134,4 +136,4 @@ Bydel is free software licensed under the **GNU Affero General Public License v3
 
 - The TypeScript (`clients/typescript/LICENSE`) and Kotlin (`clients/kotlin/LICENSE`) client libraries are **MIT** licensed so apps and websites can embed them regardless of their own license.
 - The Rust client (`clients/rust/`) and CLI (`clients/cli/`) are **AGPL-3.0-only**.
-- Admin fonts are licensed under the SIL Open Font License 1.1 ([details](public/admin/fonts/README.md)).
+- Admin fonts are licensed under the SIL Open Font License 1.1 ([details](public/fonts/README.md)).

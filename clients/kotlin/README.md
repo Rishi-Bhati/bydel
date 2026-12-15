@@ -41,6 +41,12 @@ dependencies {
 }
 ```
 
+> Not yet published to JitPack (no `kotlin-v*` release tag yet) — include it from a local checkout in `settings.gradle.kts`:
+
+```kotlin
+includeBuild("../bydel/clients/kotlin")
+```
+
 Make sure your Android app declares `INTERNET` permission in `AndroidManifest.xml`:
 
 ```xml

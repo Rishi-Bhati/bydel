@@ -10,7 +10,7 @@ Requires Node.js 20 or newer.
 npm install -g @bydel/cli
 ```
 
-Or run it directly from a local checkout of the Bydel repository:
+Not yet published to npm — build from a checkout instead:
 
 ```bash
 npm --prefix clients/cli run build

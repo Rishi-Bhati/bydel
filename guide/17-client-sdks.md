@@ -21,6 +21,13 @@ Zero runtime dependencies (~4.6 KB gzipped core ESM), MIT licensed. Works in bro
 npm install bydel-client
 ```
 
+Not yet published to npm — build from a checkout:
+
+```bash
+npm --prefix clients/typescript run build
+# then depend on it locally, e.g. "bydel-client": "file:../bydel/clients/typescript"
+```
+
 ### Browser usage
 
 ```ts
@@ -95,6 +102,13 @@ Requires Rust 1.75 or newer, AGPL-3.0-only licensed. Has no required HTTP depend
 bydel-client = { version = "0.1", features = ["ureq"] }
 ```
 
+Not yet published to crates.io — use a local path dependency from a checkout:
+
+```toml
+[dependencies]
+bydel-client = { path = "../bydel/clients/rust", features = ["ureq"] }
+```
+
 ### Usage
 
 ```rust
@@ -150,6 +164,12 @@ dependencies {
     // or pure JVM / Desktop Kotlin:
     // implementation("com.github.Rishi-Bhati.bydel:bydel-client:kotlin-v0.1.0")
 }
+```
+
+Not yet published to JitPack (no `kotlin-v*` release tag yet) — include it from a local checkout in `settings.gradle.kts`:
+
+```kotlin
+includeBuild("../bydel/clients/kotlin")
 ```
 
 Ensure `AndroidManifest.xml` declares `<uses-permission android:name="android.permission.INTERNET" />`.

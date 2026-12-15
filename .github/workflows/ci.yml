@@ -18,18 +18,24 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Repo rules
-        run: npm run check:rules
+      - name: Check (typecheck, repo rules, generated assets)
+        run: npm run check
         env:
           # Optional repository secret with names that must never appear in the repo.
           # Forks do not have it, and the rule is skipped there.
           OPERATOR_DENYLIST: ${{ secrets.OPERATOR_DENYLIST }}
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Tests
+      - name: Tests (Worker / D1)
         run: npm test
+      - name: Tests (Node / SQLite)
+        run: npm run test:node
       - name: Installer dry-run test
         run: npm run test:install
+      - name: OpenAPI checks
+        run: |
+          node clients/check-openapi.mjs
+          node clients/check-admin-openapi.mjs
+      - name: CLI tests
+        run: PATH="$PWD/node_modules/.bin:$PATH" npm --prefix clients/cli test
       - name: Build check (bundle without deploying)
         run: |
           cp wrangler.example.jsonc wrangler.jsonc

@@ -61,7 +61,7 @@ const expectedPaths = [
   "/api/admin/history",
   "/api/admin/history/{id}/revert",
   "/api/admin/people/export",
-  "/api/admin/people/erase",
+  "/api/admin/people/delete",
   "/api/admin/email/connections",
   "/api/admin/email/domains",
   "/api/admin/email/events",

@@ -27,6 +27,13 @@ transport:
 bydel-client = { version = "0.1", features = ["ureq"] }
 ```
 
+> Not yet published to crates.io — use a local path dependency from a checkout:
+
+```toml
+[dependencies]
+bydel-client = { path = "../bydel/clients/rust", features = ["ureq"] }
+```
+
 ## Use
 
 ```rust

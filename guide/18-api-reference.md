@@ -74,4 +74,4 @@ curl -s https://mail.example.com/api/admin/projects/news/overview \
   -H "authorization: Bearer $BYDEL_TOKEN"
 ```
 
-For full request schemas, query parameters and response fields, inspect [clients/openapi.yaml](../clients/openapi.yaml) and [clients/admin-openapi.yaml](../clients/admin-openapi.yaml).
+For request schemas, query parameters and response fields, inspect [clients/openapi.yaml](../clients/openapi.yaml) (Public API) and [clients/admin-openapi.yaml](../clients/admin-openapi.yaml) (the CLI and automation subset of the Admin API; interactive browser-only routes such as first-run setup, password changes and TOTP/security configuration are used directly by the web UI).

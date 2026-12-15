@@ -24,6 +24,13 @@ Conforms to [`clients/SPEC.md`](../SPEC.md) (Public API v1) and passes all 50 sh
 npm install bydel-client
 ```
 
+> Not yet published to npm — build from a checkout:
+
+```sh
+npm --prefix clients/typescript run build
+# then reference it locally, e.g. "bydel-client": "file:../bydel/clients/typescript"
+```
+
 ## Quick Start (Web / Browser)
 
 ```ts

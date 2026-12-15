@@ -229,6 +229,7 @@ function renderAuthStep() {
           state.message = "";
           state.busy = true;
           render();
+          let signedIn = false;
           try {
             const res = await api("/login", { method: "POST", body: { password: pw.value } });
             if (!res.data.ok) {
@@ -239,11 +240,15 @@ function renderAuthStep() {
               }
               return;
             }
+            signedIn = true;
+            state.authed = true;
             state.currentPassword = pw.value;
             clearDrafts("login-pw");
             await refreshStatus();
           } catch {
-            state.error = "Could not reach the server. Check that Bydel is running and try again.";
+            state.error = signedIn
+              ? "Signed in, but could not refresh setup status. Reload the page to continue."
+              : "Could not reach the server. Check that Bydel is running and try again.";
           } finally {
             state.busy = false;
             render();
@@ -383,20 +388,25 @@ function renderInstanceStep() {
         state.errorField = null;
         state.busy = true;
         render();
-        const res = await api("/setup/instance", {
-          method: "POST",
-          body: { name: nameIn.value.trim(), public_url: urlIn.value.trim() },
-        });
-        state.busy = false;
-        if (!res.data.ok) {
-          failWith(res.data, "Could not save the instance.", "inst-name");
+        try {
+          const res = await api("/setup/instance", {
+            method: "POST",
+            body: { name: nameIn.value.trim(), public_url: urlIn.value.trim() },
+          });
+          if (!res.data.ok) {
+            failWith(res.data, "Could not save the instance.", "inst-name");
+            return;
+          }
+          clearDrafts("inst-name", "inst-url");
+          state.message = "Instance saved.";
+          state.step = 3;
+          await refreshStatus();
+        } catch {
+          state.error = "Could not reach the server. Check that Bydel is running and try again.";
+        } finally {
+          state.busy = false;
           render();
-          return;
         }
-        clearDrafts("inst-name", "inst-url");
-        state.message = "Instance saved.";
-        state.step = 3;
-        await refreshStatus();
       },
     },
     field("inst-name", "Instance name", nameIn, "Shown in the admin and system emails."),
@@ -452,25 +462,30 @@ function renderConnectionStep() {
         state.errorField = null;
         state.busy = true;
         render();
-        const adapter = adapterSel.value;
-        const settings = baseUrlIn.value.trim() ? { base_url: baseUrlIn.value.trim() } : {};
-        const secrets = apiKeyIn.value.trim() ? { api_key: apiKeyIn.value.trim() } : {};
-        const res = await api("/setup/connection", {
-          method: "POST",
-          body: { adapter, label: labelIn.value.trim() || `${adapter} primary`, settings, secrets, test: true },
-        });
-        state.busy = false;
-        if (!res.data.ok) {
-          failWith(res.data, "Could not save the connection.");
+        try {
+          const adapter = adapterSel.value;
+          const settings = baseUrlIn.value.trim() ? { base_url: baseUrlIn.value.trim() } : {};
+          const secrets = apiKeyIn.value.trim() ? { api_key: apiKeyIn.value.trim() } : {};
+          const res = await api("/setup/connection", {
+            method: "POST",
+            body: { adapter, label: labelIn.value.trim() || `${adapter} primary`, settings, secrets, test: true },
+          });
+          if (!res.data.ok) {
+            failWith(res.data, "Could not save the connection.");
+            return;
+          }
+          clearDrafts("conn-key");
+          state.message = res.data.check?.ok
+            ? `Connection saved and tested (${res.data.connection.adapter}).`
+            : `Connection saved (test note: ${res.data.check?.detail || "unchecked"}).`;
+          state.step = 4;
+          await refreshStatus();
+        } catch {
+          state.error = "Could not reach the server. Check that Bydel is running and try again.";
+        } finally {
+          state.busy = false;
           render();
-          return;
         }
-        clearDrafts("conn-key");
-        state.message = res.data.check?.ok
-          ? `Connection saved and tested (${res.data.connection.adapter}).`
-          : `Connection saved (test note: ${res.data.check?.detail || "unchecked"}).`;
-        state.step = 4;
-        await refreshStatus();
       },
     },
     field("conn-adapter", "Delivery adapter", adapterSel, "Use Outbox to test locally without sending real email."),
@@ -527,28 +542,33 @@ function renderProjectStep() {
         state.errorField = null;
         state.busy = true;
         render();
-        const id = slugIn.value.trim().toLowerCase() || "default";
-        const res = await api("/setup/project", {
-          method: "POST",
-          body: {
-            id,
-            name: nameIn.value.trim(),
-            preset: presetSel.value,
-            from_name: fromNameIn.value.trim(),
-            from_address: fromAddrIn.value.trim(),
-            reply_to: replyToIn.value.trim() || undefined,
-          },
-        });
-        state.busy = false;
-        if (!res.data.ok) {
-          failWith(res.data, "Could not save the project.", "proj-name");
+        try {
+          const id = slugIn.value.trim().toLowerCase() || "default";
+          const res = await api("/setup/project", {
+            method: "POST",
+            body: {
+              id,
+              name: nameIn.value.trim(),
+              preset: presetSel.value,
+              from_name: fromNameIn.value.trim(),
+              from_address: fromAddrIn.value.trim(),
+              reply_to: replyToIn.value.trim() || undefined,
+            },
+          });
+          if (!res.data.ok) {
+            failWith(res.data, "Could not save the project.", "proj-name");
+            return;
+          }
+          state.projectId = id;
+          state.message = `Project "${nameIn.value.trim()}" ready.`;
+          state.step = 5;
+          await refreshStatus();
+        } catch {
+          state.error = "Could not reach the server. Check that Bydel is running and try again.";
+        } finally {
+          state.busy = false;
           render();
-          return;
         }
-        state.projectId = id;
-        state.message = `Project "${nameIn.value.trim()}" ready.`;
-        state.step = 5;
-        await refreshStatus();
       },
     },
     field("proj-slug", "Project slug", slugIn, "Use 'default' or a lowercase slug like 'acme'."),
@@ -585,20 +605,25 @@ function renderTestAndFinishStep() {
         state.errorField = null;
         state.busy = true;
         render();
-        const res = await api("/setup/test-email", {
-          method: "POST",
-          body: { to: toIn.value.trim(), project_id: state.projectId },
-        });
-        state.busy = false;
-        if (!res.data.ok) {
-          state.error = res.data.outcome?.error
-            ? `The test email failed: ${res.data.outcome.error}`
-            : `The test email failed. ${errorMessage(res.data)}`;
-          state.errorField = res.data.error === "invalid_recipient" ? "test-to" : null;
-        } else {
-          state.message = `Test email sent (${res.data.outcome?.status || "ok"}).`;
+        try {
+          const res = await api("/setup/test-email", {
+            method: "POST",
+            body: { to: toIn.value.trim(), project_id: state.projectId },
+          });
+          if (!res.data.ok) {
+            state.error = res.data.outcome?.error
+              ? `The test email failed: ${res.data.outcome.error}`
+              : `The test email failed. ${errorMessage(res.data)}`;
+            state.errorField = res.data.error === "invalid_recipient" ? "test-to" : null;
+          } else {
+            state.message = `Test email sent (${res.data.outcome?.status || "ok"}).`;
+          }
+        } catch {
+          state.error = "Could not reach the server. Check that Bydel is running and try again.";
+        } finally {
+          state.busy = false;
+          render();
         }
-        render();
       },
     },
     field("test-to", "Test recipient email", toIn, "Sends a test email through your default connection."),
@@ -618,15 +643,19 @@ function renderTestAndFinishStep() {
             state.errorField = null;
             state.busy = true;
             render();
-            const res = await api("/setup/complete", { method: "POST", body: {} });
-            state.busy = false;
-            if (!res.data.ok) {
-              failWith(res.data, "Could not finish setup.");
+            try {
+              const res = await api("/setup/complete", { method: "POST", body: {} });
+              if (!res.data.ok) {
+                failWith(res.data, "Could not finish setup.");
+                return;
+              }
+              state.step = 6;
+            } catch {
+              state.error = "Could not reach the server. Check that Bydel is running and try again.";
+            } finally {
+              state.busy = false;
               render();
-              return;
             }
-            state.step = 6;
-            render();
           },
         },
         "Finish setup",

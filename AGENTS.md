@@ -1,7 +1,8 @@
 # Bydel: notes for agents
 
 **Start with `docs/HANDOFF.md`.** It gives the reading order, how to run the code, a code map, how to take
-and finish a task, and the current state. Keep the docs current:
+and finish a task, and the current state. (`docs/` is maintainer-local and gitignored; outside contributors
+should start with `CONTRIBUTING.md`.) Keep the docs current:
 
 - `docs/HANDOFF.md` when a task starts or lands.
 - `docs/roadmap.md` when a task is added, changed or done.

@@ -89,7 +89,11 @@ export async function logSetupCodeOnce(env: Env, generation: number, requestOrig
   const marker = `${generation}:${code}`;
   if (lastLogged === marker) return;
   lastLogged = marker;
-  const origin = normalizePublicOrigin(env.SITE_ORIGIN) ?? normalizePublicOrigin(requestOrigin) ?? null;
+  const configuredOrigin = normalizePublicOrigin(env.SITE_ORIGIN);
+  const origin =
+    (configuredOrigin && configuredOrigin !== "https://example.com" ? configuredOrigin : null) ??
+    normalizePublicOrigin(requestOrigin) ??
+    null;
   const setupPath = origin ? `${origin}/setup` : "/setup";
   const docsPath = origin ? `${origin}/docs` : "/docs";
   console.log(

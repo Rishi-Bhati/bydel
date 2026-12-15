@@ -640,8 +640,11 @@ main() {
     log "Skipping deploy (--skip-deploy). Run 'npm run deploy' when ready."
   elif [ "$DRY_RUN" -eq 1 ]; then
     log "[dry-run] Would deploy Worker: wrangler deploy"
-  elif stack_enabled; then
-    local log_dir="${BYDEL_DATA_DIR:-.bydel-data}/stack"
+  else
+    local log_dir="${BYDEL_DATA_DIR:-.bydel-data}/deploy"
+    if stack_enabled; then
+      log_dir="${BYDEL_DATA_DIR:-.bydel-data}/stack"
+    fi
     local deploy_log="$log_dir/bydel-deploy.log"
     mkdir -p "$log_dir"
     log "Deploying Bydel to Cloudflare Workers..."
@@ -649,9 +652,6 @@ main() {
       die "Deploy failed (log: $deploy_log)."
     fi
     BYDEL_URL="$(extract_workers_dev_url "$deploy_log" || true)"
-  else
-    log "Deploying Bydel to Cloudflare Workers..."
-    run_wrangler deploy
   fi
 
   if [ -n "$CUSTOM_DOMAIN" ]; then

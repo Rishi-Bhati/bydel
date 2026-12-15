@@ -470,7 +470,7 @@ export const instanceScreen = {
         if (advanced) lpErr.textContent = msg;
         else err.textContent = msg;
       } finally {
-        if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); }
+        if (btn && btn.isConnected) { btn.disabled = false; btn.removeAttribute("aria-busy"); }
       }
     };
 

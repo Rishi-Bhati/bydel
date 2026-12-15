@@ -229,6 +229,19 @@ describe("first-run claim with a one-time setup code", () => {
     expect(matching[0]).toContain("/docs");
   });
 
+  it("ignores placeholder https://example.com SITE_ORIGIN in logSetupCodeOnce and falls back to requestOrigin", async () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const placeholderEnv = { ...(env as unknown as Env), SITE_ORIGIN: "https://example.com" };
+    await logSetupCodeOnce(placeholderEnv, 424243, "https://bydel-demo.workers.dev");
+    const lines = spy.mock.calls.map((c) => String(c[0]));
+    const expected = await deriveSetupCode(TEST_SECRET, 424243);
+    const matching = lines.filter((l) => l.includes(expected));
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toContain("https://bydel-demo.workers.dev/setup");
+    expect(matching[0]).toContain("https://bydel-demo.workers.dev/docs");
+    expect(matching[0]).not.toContain("https://example.com");
+  });
+
   it("clash: an unclaimed session reads neither of two projects with the same email and ids", async () => {
     const fx = await seedClashProjects();
     const cookie = cookieOf(await login(await firstRunCode()));

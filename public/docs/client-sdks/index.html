@@ -84,6 +84,10 @@
 <h3 id="install"><a class="heading-anchor" href="#install" aria-hidden="true" tabindex="-1">#</a>Install</h3>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm install bydel-client
 </code></pre></div>
+<p>Not yet published to npm — build from a checkout:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm --prefix clients/typescript run build
+# then depend on it locally, e.g. &quot;bydel-client&quot;: &quot;file:../bydel/clients/typescript&quot;
+</code></pre></div>
 <h3 id="browser-usage"><a class="heading-anchor" href="#browser-usage" aria-hidden="true" tabindex="-1">#</a>Browser usage</h3>
 <div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel, localStorageStorage } from &quot;bydel-client&quot;;
 
@@ -142,6 +146,10 @@ export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
 <div class="code-block"><span class="code-lang">toml</span><pre tabindex="0"><code class="language-toml">[dependencies]
 bydel-client = { version = &quot;0.1&quot;, features = [&quot;ureq&quot;] }
 </code></pre></div>
+<p>Not yet published to crates.io — use a local path dependency from a checkout:</p>
+<div class="code-block"><span class="code-lang">toml</span><pre tabindex="0"><code class="language-toml">[dependencies]
+bydel-client = { path = &quot;../bydel/clients/rust&quot;, features = [&quot;ureq&quot;] }
+</code></pre></div>
 <h3 id="usage"><a class="heading-anchor" href="#usage" aria-hidden="true" tabindex="-1">#</a>Usage</h3>
 <div class="code-block"><span class="code-lang">rust</span><pre tabindex="0"><code class="language-rust">use bydel_client::{BuildChannel, Bydel, FileStorage, SubscribeParams, SubscribeResult, UreqClient};
 
@@ -189,6 +197,9 @@ match bydel.prompt().subscribe(SubscribeParams::new(&quot;reader@example.com&quo
     // or pure JVM / Desktop Kotlin:
     // implementation(&quot;com.github.Rishi-Bhati.bydel:bydel-client:kotlin-v0.1.0&quot;)
 }
+</code></pre></div>
+<p>Not yet published to JitPack (no <code>kotlin-v*</code> release tag yet) — include it from a local checkout in <code>settings.gradle.kts</code>:</p>
+<div class="code-block"><span class="code-lang">kotlin</span><pre tabindex="0"><code class="language-kotlin">includeBuild(&quot;../bydel/clients/kotlin&quot;)
 </code></pre></div>
 <p>Ensure <code>AndroidManifest.xml</code> declares <code>&lt;uses-permission android:name=&quot;android.permission.INTERNET&quot; /&gt;</code>.</p>
 <h3 id="android-usage"><a class="heading-anchor" href="#android-usage" aria-hidden="true" tabindex="-1">#</a>Android usage</h3>
