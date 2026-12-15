@@ -80,7 +80,8 @@
 <li>A place to keep the data file safe and backed up.</li>
 </ul>
 <h2 id="secrets"><a class="heading-anchor" href="#secrets" aria-hidden="true" tabindex="-1">#</a>Secrets</h2>
-<p>Generate three random values and keep them somewhere safe:</p>
+<p>All three instance secrets are optional on Node and Docker: any secret left unset is generated automatically on first start with a CSPRNG and saved to <code>bydel-secrets.json</code> next to your SQLite database (or <code>BYDEL_SECRETS_FILE</code>, mode <code>0600</code>). Back up that file alongside your database.</p>
+<p>If you prefer to manage secrets yourself via environment variables, generate three random values:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">openssl rand -hex 32   # SESSION_SECRET
 openssl rand -hex 32   # MANAGE_SECRET
 openssl rand -hex 32   # SECRETS_KEY
@@ -88,9 +89,9 @@ openssl rand -hex 32   # SECRETS_KEY
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Secret</th><th scope="col">Purpose</th></tr></thead>
 <tbody>
-<tr><td><code>SESSION_SECRET</code></td><td>Signs admin sessions. Required.</td></tr>
-<tr><td><code>MANAGE_SECRET</code></td><td>Signs confirmation, preferences and unsubscribe links. Required.</td></tr>
-<tr><td><code>SECRETS_KEY</code></td><td>Encrypts delivery credentials in the database. Strongly recommended. <code>BYDEL_ENCRYPTION_KEY</code> is accepted as another name.</td></tr>
+<tr><td><code>SESSION_SECRET</code></td><td>Signs admin sessions and derives the one-time first-run setup code. Auto-generated if unset.</td></tr>
+<tr><td><code>MANAGE_SECRET</code></td><td>Signs confirmation, preferences and unsubscribe links. Auto-generated if unset.</td></tr>
+<tr><td><code>SECRETS_KEY</code></td><td>Encrypts delivery credentials in the database. Auto-generated if unset. <code>BYDEL_ENCRYPTION_KEY</code> is accepted as another name.</td></tr>
 </tbody>
 </table></div>
 <h2 id="run-directly-with-node"><a class="heading-anchor" href="#run-directly-with-node" aria-hidden="true" tabindex="-1">#</a>Run directly with Node</h2>
@@ -108,24 +109,35 @@ export BYDEL_DB_PATH=/var/lib/bydel/bydel.sqlite
 export TRUST_PROXY=true
 npm run start:node
 </code></pre></div>
-<p>Bydel creates the SQLite file if it is missing, applies all migrations on start-up, and listens on <code>0.0.0.0:8787</code>. Check <code>http://127.0.0.1:8787/health</code>.</p>
+<p>Bydel creates the SQLite file if it is missing, generates any missing secrets into <code>bydel-secrets.json</code> (mode <code>0600</code>), applies all migrations on start-up, prints your one-time setup code and <code>/docs</code> URL, and listens on <code>0.0.0.0:8787</code>. Check <code>http://127.0.0.1:8787/health</code>.</p>
+<p>While no admin password is set, you can print the setup code again with <code>node dist-node/server.mjs setup-code</code>, or reset a forgotten password with <code>node dist-node/server.mjs reset-password</code>.</p>
 <p>A background job runs every 60 seconds. It sends queued campaign mail and advances sequences. Unlike Cloudflare, you do not need to configure a cron.</p>
 <p>Run it under a process manager (systemd, for example) so it restarts after a crash. Bydel shuts down cleanly on <code>SIGTERM</code> and <code>SIGINT</code>.</p>
 <h2 id="run-with-docker"><a class="heading-anchor" href="#run-with-docker" aria-hidden="true" tabindex="-1">#</a>Run with Docker</h2>
-<p>The repository includes a <code>Dockerfile</code> and a <code>docker-compose.yml</code>. The image uses <code>node:24-alpine</code>, stores data in the <code>/data</code> volume and has a health check.</p>
-<p>Create a <code>.env</code> file next to <code>docker-compose.yml</code>:</p>
-<div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text">SESSION_SECRET=replace-with-64-hex-characters
-MANAGE_SECRET=replace-with-64-hex-characters
-SECRETS_KEY=replace-with-64-hex-characters
-SITE_ORIGIN=https://mail.example.com
-TRUST_PROXY=true
+<p>Published images are available on GitHub Container Registry (<code>ghcr.io/rishi-bhati/bydel:latest</code>). The image uses <code>node:24-alpine</code>, stores data and auto-generated secrets (<code>/data/bydel-secrets.json</code>, mode <code>0600</code>) in the <code>/data</code> volume, and includes a health check.</p>
+<h3 id="quick-start-with-docker-run"><a class="heading-anchor" href="#quick-start-with-docker-run" aria-hidden="true" tabindex="-1">#</a>Quick start with <code>docker run</code></h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker run -d --name bydel -p 8787:8787 -v bydel-data:/data ghcr.io/rishi-bhati/bydel:latest
+docker logs bydel   # prints your one-time setup code and /docs URL
 </code></pre></div>
-<p>Then build and start:</p>
-<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker compose up -d bydel
+<p>To print the setup code again or reset a forgotten admin password inside the container:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker exec bydel node dist-node/server.mjs setup-code
+docker exec bydel node dist-node/server.mjs reset-password
+</code></pre></div>
+<h3 id="run-with-docker-compose"><a class="heading-anchor" href="#run-with-docker-compose" aria-hidden="true" tabindex="-1">#</a>Run with Docker Compose</h3>
+<p>The repository includes a <code>Dockerfile</code> and a <code>docker-compose.yml</code> (using <code>ghcr.io/rishi-bhati/bydel:latest</code> by default). You can start with zero configuration:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker compose up -d
 docker compose logs -f bydel
 </code></pre></div>
-<p>Bydel listens on port 8787 inside the container and the compose file publishes it on <code>${BYDEL_PORT:-8787}</code>. The database lives in the named volume <code>bydel-data</code>. Back it up (see <a href="/docs/operations/">Backups, upgrades and operations</a>).</p>
-<p>To update, pull the new code and rebuild:</p>
+<p>For a public server, create a <code>.env</code> file next to <code>docker-compose.yml</code> to set your public URL and proxy flag (you can also set the three secrets explicitly if you prefer not to auto-generate them):</p>
+<div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text">SITE_ORIGIN=https://mail.example.com
+TRUST_PROXY=true
+</code></pre></div>
+<p>Bydel listens on port 8787 inside the container and the compose file publishes it on <code>${BYDEL_PORT:-8787}</code>. The database and <code>bydel-secrets.json</code> live in the named volume <code>bydel-data</code>. Back it up (see <a href="/docs/operations/">Backups, upgrades and operations</a>).</p>
+<p>To update to a newer published image:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker compose pull
+docker compose up -d
+</code></pre></div>
+<p>Or, if building from a local checkout:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
 docker compose up -d --build bydel
 </code></pre></div>
@@ -140,9 +152,10 @@ docker compose up -d --build bydel
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>SESSION_SECRET</code></td><td>none</td><td>Required. Signs admin sessions.</td></tr>
-<tr><td><code>MANAGE_SECRET</code></td><td>none</td><td>Required. Signs email links.</td></tr>
-<tr><td><code>SECRETS_KEY</code></td><td>none</td><td>Encrypts delivery credentials.</td></tr>
+<tr><td><code>SESSION_SECRET</code></td><td>auto-generated</td><td>Signs admin sessions and derives the setup code. Saved to <code>bydel-secrets.json</code> if unset.</td></tr>
+<tr><td><code>MANAGE_SECRET</code></td><td>auto-generated</td><td>Signs email links. Saved to <code>bydel-secrets.json</code> if unset.</td></tr>
+<tr><td><code>SECRETS_KEY</code></td><td>auto-generated</td><td>Encrypts delivery credentials. Saved to <code>bydel-secrets.json</code> if unset.</td></tr>
+<tr><td><code>BYDEL_SECRETS_FILE</code></td><td><code>bydel-secrets.json</code> next to DB</td><td>Path where auto-generated secrets are stored (mode <code>0600</code>).</td></tr>
 <tr><td><code>SITE_ORIGIN</code></td><td><code>http://127.0.0.1:8787</code> in compose</td><td>The public address of your instance. Used in every link Bydel puts in an email.</td></tr>
 <tr><td><code>HOST</code></td><td><code>0.0.0.0</code></td><td>Address to bind.</td></tr>
 <tr><td><code>PORT</code></td><td><code>8787</code></td><td>Port to listen on.</td></tr>
@@ -167,7 +180,7 @@ docker compose up -d --build bydel
 <ul>
 <li>Migrations run automatically at start-up instead of through <code>wrangler</code>.</li>
 <li>The scheduler runs inside the process every 60 seconds.</li>
-<li>Outgoing connections to private networks are blocked by default, to stop a stolen admin session from using Bydel to probe your internal network. Allow specific hosts with <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>. For Docker deployments, also restrict outbound traffic at the network level where you can.</li>
+<li>Outgoing connections to private and special-purpose networks are blocked and DNS-pinned by default, to stop a stolen admin session from using Bydel to probe your internal network. Outbound HTTP responses are also capped at <strong>10 MiB</strong> with a <strong>30-second</strong> socket timeout. Allow specific internal hosts with <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>. For Docker deployments, also restrict outbound traffic at the network level where you can.</li>
 <li>There is no Cloudflare Access. Protect <code>/admin</code>, <code>/setup</code> and <code>/api/admin/*</code> with your reverse proxy (for example IP allow-lists or single sign-on) if you want a second gate. See <a href="/docs/security/">Security</a>.</li>
 </ul>
 <h2 id="next-step"><a class="heading-anchor" href="#next-step" aria-hidden="true" tabindex="-1">#</a>Next step</h2>

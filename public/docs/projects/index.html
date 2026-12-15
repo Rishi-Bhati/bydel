@@ -112,7 +112,8 @@
 </table></div>
 <p>On an unknown host, <code>/v1/*</code> returns <code>404 unknown_project</code>. It never falls back to the <code>default</code> project, so a typo cannot send signups to the wrong list. The older, un-prefixed pages (<code>/subscribe</code>, <code>/unsubscribe</code>, <code>/manage</code>, <code>/embed/v1.js</code>) do fall back to <code>default</code>, so links in emails sent before you added projects keep working.</p>
 <h3 id="reserved-paths"><a class="heading-anchor" href="#reserved-paths" aria-hidden="true" tabindex="-1">#</a>Reserved paths</h3>
-<p>These belong to the instance, not to a project: <code>/health</code>, <code>/admin</code>, <code>/setup</code>, <code>/docs</code>, <code>/admin/cli-auth</code> and <code>/api/webhooks/&lt;connection_id&gt;</code>.</p>
+<p>These belong to the instance, not to a project: <code>/health</code>, <code>/admin</code>, <code>/setup</code>, <code>/docs</code>, <code>/admin/cli-auth</code>, <code>/home.css</code> and <code>/api/webhooks/&lt;connection_id&gt;</code>.</p>
+<p>Projects are private on the root landing page (<code>/</code>) by default. To list an active project on <code>/</code>, enable <strong>Show on public landing page</strong> (<code>list_on_home</code>) under <strong>Settings</strong>. See <a href="/docs/public-landing-and-docs/">Public landing page and <code>/docs</code></a>.</p>
 <h2 id="project-status"><a class="heading-anchor" href="#project-status" aria-hidden="true" tabindex="-1">#</a>Project status</h2>
 <p>A project is <code>active</code>, <code>paused</code> or <code>archived</code>.</p>
 <ul>

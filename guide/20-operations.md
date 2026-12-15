@@ -29,7 +29,7 @@ wrangler d1 execute DB --remote --file path/to/bydel-YYYY-MM-DD.sql
 
 ### Backing up Node and Docker (SQLite)
 
-On Node, the database is a single SQLite file at `BYDEL_DB_PATH` (default `/data/bydel.sqlite` in Docker). Use SQLite's online backup command rather than copying the file while Bydel is writing to it:
+On Node, the database is a single SQLite file at `BYDEL_DB_PATH` (default `/data/bydel.sqlite` in Docker). If you rely on auto-generated secrets, also back up `bydel-secrets.json` next to the database (or `BYDEL_SECRETS_FILE`). Use SQLite's online backup command rather than copying the file while Bydel is writing to it:
 
 ```bash
 sqlite3 /var/lib/bydel/bydel.sqlite ".backup /var/backups/bydel-$(date +%F).sqlite"
@@ -69,6 +69,16 @@ Then restart your process manager (for example `systemctl restart bydel`). The N
 
 ### Docker Compose
 
+If using the published image:
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f bydel
+```
+
+If building from a local checkout:
+
 ```bash
 git pull
 docker compose up -d --build bydel
@@ -81,7 +91,7 @@ Migrations run automatically when the new container starts.
 
 Bydel can export your instance or project configuration — projects, hosts, senders, categories, layouts, templates, page texts and non-secret connection settings — as JSON so you can version it, review it, or mirror a setup onto a staging instance.
 
-- **Secrets and subscribers are never included** in config exports.
+- **Secrets and subscribers are never included** in config exports. Imports validate every field (including sender and category `reply_to` addresses, rejecting invalid emails or line breaks).
 - In the admin UI, export one project under **Settings → Export**.
 - From the CLI or Admin API:
 
@@ -100,6 +110,7 @@ Bydel records an audit trail of configuration changes at both the project level 
 ## Health checks and monitoring
 
 - **`GET /health`** returns `200` with `{"ok": true, ...}` when the Worker or Node server can reach the database. Point your uptime monitor here.
+- **First-run smoke check**: on a fresh deployment, you can verify `/health`, `/setup`, `/admin`, strict security headers, refusal of `'bydel'` and optional setup-code sign-in with `BASE_URL=https://mail.example.com SETUP_CODE=... node scripts/smoke-first-run.mjs` (read-only; does not set a password).
 - **Email dashboard**: check **Instance → Email → Problems** regularly (or script `bydel email problems --json`) to catch degraded webhooks, high bounce/complaint rates, or stalled campaigns.
 - **Security alert email**: set `alert_email` under **Instance** so Bydel emails you on admin sign-ins and daily signup anomalies.
 
@@ -107,7 +118,7 @@ Bydel records an audit trail of configuration changes at both the project level 
 
 | Secret | Effect of rotating |
 | --- | --- |
-| `SESSION_SECRET` | Signs out all current admin browser sessions and resets rate-limit buckets. Safe to rotate anytime. |
+| `SESSION_SECRET` | Signs out all current admin browser sessions, resets rate-limit buckets, and changes the derived setup code on an unclaimed instance. Safe to rotate anytime. |
 | `MANAGE_SECRET` | **Breaks all existing confirm, manage and unsubscribe links** in previously sent emails. Rotate only in an emergency. |
 | `SECRETS_KEY` | Delivery credentials encrypted with the old key can no longer be decrypted; re-enter each connection's secrets under **Instance → Connections** after rotating. |
 
@@ -117,6 +128,6 @@ If you are locked out of `/admin`:
 
 - **Cloudflare**: run `npm run reset-password:remote` from your Bydel folder.
 - **Local dev**: run `npm run reset-password:local`.
-- **Node / Docker**: run `DELETE FROM settings WHERE key IN ('admin_password_hash','admin_password_set_at');` against your SQLite file.
+- **Node / Docker**: run `node dist-node/server.mjs reset-password` (or `docker exec <container> node dist-node/server.mjs reset-password`).
 
-Then open `/admin`, sign in with `bydel`, and immediately choose a new password of at least 12 characters.
+Each command clears the stored password hash and prints a fresh **one-time setup code**. Open `/setup` (or `/admin`), sign in with that setup code, and immediately choose a new password of at least 12 characters.

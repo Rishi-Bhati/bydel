@@ -93,7 +93,7 @@
 <ol>
 <li>The person submits the form. The API answers <code>{&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code>.</li>
 <li>Bydel sends a <strong>confirm</strong> email with a link. The link is valid for 7 days.</li>
-<li>The link opens a page with a button. Pressing the button confirms. (A button, not a bare link, so mail scanners that open links do not confirm for people.)</li>
+<li>The link opens a page with a button. Pressing the button confirms. (A button, not a bare link, so mail scanners that open links do not confirm for people. Pressing the button also checks the suppression list, so suppressed addresses cannot confirm even with an unexpired link.)</li>
 <li>The person is now subscribed, and any sequence that starts when someone confirms begins.</li>
 </ol>
 <p>Re-submitting the form for a pending address sends a new confirmation, but at most 1 per address per project and 3 per instance in 24 hours, to stop anyone using your server to spam an inbox.</p>
@@ -110,7 +110,7 @@
 <tr><td>Unsubscribe</td><td><code>{p}/unsubscribe?t=...</code></td><td>One-click opt-out.</td></tr>
 </tbody>
 </table></div>
-<p>The <code>t</code> value is a signed token. Bydel puts the right one into every email&#39;s links. Confirmation tokens last 7 days. Preference and unsubscribe tokens never expire, so old emails keep working.</p>
+<p>The <code>t</code> value is a signed token. Bydel puts the right one into every email&#39;s links. Confirmation tokens last 7 days. Preference and unsubscribe tokens never expire, so old emails keep working. Opening <code>{p}/manage</code> without a <code>t</code> token displays an info page (<code>200</code>) explaining how to open the personal preferences link from any recent email, with a link to <code>{p}/subscribe</code>.</p>
 <h2 id="embed-script"><a class="heading-anchor" href="#embed-script" aria-hidden="true" tabindex="-1">#</a>Embed script</h2>
 <p>Add a form to any website with two lines of HTML:</p>
 <div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;script src=&quot;https://mail.example.com/p/news/embed/v1.js&quot; defer&gt;&lt;/script&gt;
@@ -174,8 +174,8 @@
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Response</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>200 {&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code></td><td>Confirmation email sent. Tell the person to check their inbox.</td></tr>
-<tr><td><code>200 {&quot;ok&quot;:true,&quot;next&quot;:&quot;done&quot;}</code></td><td>Subscribed immediately (confirmation is off for this source).</td></tr>
+<tr><td><code>200 {&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code></td><td>Confirmation email sent (always returned when confirmation is on; also returned in single opt-in mode when the address is still <code>pending</code> or previously <code>unsubscribed</code>/<code>complained</code> and must confirm). Tell the person to check their inbox.</td></tr>
+<tr><td><code>200 {&quot;ok&quot;:true,&quot;next&quot;:&quot;done&quot;}</code></td><td>Subscribed immediately (when confirmation is off for this source, for new, already-subscribed or bounced/suppressed addresses).</td></tr>
 <tr><td><code>403 challenge_required</code> with <code>challenge_url</code></td><td>A bot check is needed. Send the person to <code>challenge_url</code>, or add a Turnstile token and try again.</td></tr>
 <tr><td><code>403 origin_not_allowed</code></td><td>The request came from a website that is not in <strong>Allowed websites</strong>.</td></tr>
 <tr><td><code>403 signup_closed</code></td><td>Public signup is switched off for the project.</td></tr>

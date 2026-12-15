@@ -4,13 +4,13 @@ Bydel is designed to sit on the public internet safely out of the box. It protec
 
 ![The Sign-in security screen](images/admin-signin-security.png)
 
-## Admin password
+## Admin password and first-run setup code
 
-A fresh instance starts with the default password `bydel`. When you sign in for the first time, Bydel blocks every other action until you set a new password of at least **12 characters**.
+A fresh instance has **no default password**. First sign-in requires a 64-bit **one-time setup code** derived from `SESSION_SECRET` (`HMAC-SHA256`, four groups of four hex characters), compared in constant time, rate-limited, single-use under concurrent requests, and never returned by any HTTP endpoint. When you sign in with it, Bydel blocks every other action until you set a new password of at least **12 characters** (it cannot be the setup code or `'bydel'`).
 
 - Passwords are stored with **PBKDF2-HMAC-SHA256** (100,000 iterations) and a random salt.
-- Changing the password increments the session generation, immediately signing out all other browser sessions.
-- If you ever forget the admin password, reset it from the server or Cloudflare CLI with `npm run reset-password:remote` (or `npm run reset-password:local` locally). That clears the stored hash so you can sign in with `bydel` and set a new password right away.
+- Changing the password increments the session generation and immediately revokes all active browser sessions, Admin API tokens, and pending CLI auth/device codes.
+- If you ever forget the admin password, reset it with `npm run reset-password:remote` (Cloudflare), `npm run reset-password:local` (local dev), or `node dist-node/server.mjs reset-password` (Node/Docker). That clears the stored hash and prints a fresh one-time setup code so you can sign in and choose a new password right away.
 
 ## Two-factor sign-in
 
@@ -38,14 +38,14 @@ Under **Instance → Sign-in** (or **Instance** settings), set a **Security aler
 
 ## Sessions
 
-Admin browser sessions use `HttpOnly`, `Secure`, `SameSite` cookies signed with `SESSION_SECRET` and tracked in the database.
+Admin browser sessions use `HttpOnly`, `Secure`, `SameSite=Strict` cookies signed with `SESSION_SECRET` and tracked in the database.
 
 | Setting | Default | Allowed range |
 | --- | --- | --- |
 | Idle timeout (`session_idle_sec`) | 24 hours (86,400 s) | 5 minutes to 30 days |
 | Absolute timeout (`session_absolute_sec`) | 7 days (604,800 s) | 15 minutes to 30 days |
 
-Under **Instance → Sign-in**, you can view active sessions, revoke any single session, or press **Log out everywhere** (`POST /api/admin/logout-all`) to invalidate all active sessions at once. Changing security settings (password, TOTP, timeouts, alert email) requires re-entering your current password from a browser session.
+Under **Instance → Sign-in**, you can view active sessions, revoke any single session, or press **Log out everywhere** (`POST /api/admin/logout-all`) to invalidate all active sessions, Admin API tokens, and pending CLI auth/device codes at once. Changing security settings (password, TOTP, timeouts, alert email) requires re-entering your current password from a browser session.
 
 ## Admin API tokens
 
@@ -68,7 +68,7 @@ Send API keys (`bydel_sk_...`) are separate from Admin API tokens; they only cal
 Bydel integrates with [Cloudflare Turnstile](https://www.cloudflare.com/products/turnstile/) per project under **Project → Security**.
 
 1. Create a Turnstile widget in Cloudflare and copy its **Site key** and **Secret key** into your project's **Security** screen (the secret is encrypted with `SECRETS_KEY`).
-2. Choose when Turnstile is required (mode: `off`, `auto` or `always`, plus per-source rules).
+2. Choose when Turnstile is required (mode: `off`, `suspicious` or `always`, plus per-source rules).
 3. Bydel verifies tokens server-side against Turnstile's `siteverify` endpoint, checks that the returned hostname matches your project or allowed website, and rejects replayed tokens for 10 minutes.
 
 When a project disables double opt-in for a signup source, Bydel turns Turnstile checks on for that source to stop bots from subscribing strangers.
@@ -107,5 +107,5 @@ Additional built-in protections:
 
 ## Protecting the admin with a second gate
 
-- On **Cloudflare**, put Cloudflare Access in front of `/admin`, `/setup`, `/api/admin/*` and `/api/newsletter/admin/*` while leaving public paths open. See [Installing on Cloudflare](03-install-cloudflare.md#protect-the-admin-with-cloudflare-access).
-- On **Node and Docker**, terminate TLS in your reverse proxy, set `TRUST_PROXY=true` only when the proxy strips client `X-Forwarded-*` headers, and optionally add IP allow-lists or SSO in front of admin paths. Outbound connections to private networks are blocked by default unless listed in `BYDEL_ALLOW_PRIVATE_HOSTS`.
+- On **Cloudflare**, `/admin`, `/setup` and `/docs` are routed through the Worker (`run_worker_first`) and protected by strict security headers (`public/_headers`, including `frame-ancestors 'none'` and no `unsafe-inline`). Put Cloudflare Access in front of `/admin`, `/setup`, `/api/admin/*` and `/api/newsletter/admin/*` while leaving public paths open. See [Installing on Cloudflare](03-install-cloudflare.md#protect-the-admin-with-cloudflare-access).
+- On **Node and Docker**, terminate TLS in your reverse proxy, set `TRUST_PROXY=true` only when the proxy strips client `X-Forwarded-*` headers, and optionally add IP allow-lists or SSO in front of admin paths. Outbound connections to private and special-purpose networks are blocked and DNS-pinned by default (unless listed in `BYDEL_ALLOW_PRIVATE_HOSTS`), with a 10 MiB response cap and 30-second socket timeout.

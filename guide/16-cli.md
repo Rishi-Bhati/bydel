@@ -38,7 +38,7 @@ Pass `--no-browser` (selected automatically when `SSH_CONNECTION` or `SSH_TTY` i
 bydel login https://mail.example.com --no-browser --label "ci-runner" --scope read
 ```
 
-Open the printed verification URL in any browser, sign in as admin, check the code, label, scope and project, and approve. The CLI polls until approved and stores the token.
+Open the printed verification URL in any browser, sign in as admin, check the code, label, scope and project, and approve. The CLI polls until approved and stores the token. (When `--project` is passed, `device/start` checks slug format without revealing whether a project exists before admin sign-in; pending CLI auth and device codes are revoked automatically if the admin password changes or you log out everywhere.)
 
 ### Non-interactive authentication (CI)
 

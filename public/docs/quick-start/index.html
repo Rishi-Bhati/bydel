@@ -63,12 +63,10 @@
 <ol>
 <li><a href="#what-you-need">What you need</a></li>
 <li><a href="#1-get-the-code-and-install">1. Get the code and install</a></li>
-<li><a href="#2-create-local-settings">2. Create local settings</a></li>
-<li><a href="#3-create-the-local-database">3. Create the local database</a></li>
-<li><a href="#4-start-bydel">4. Start Bydel</a></li>
-<li><a href="#5-sign-in">5. Sign in</a></li>
-<li><a href="#6-try-a-signup">6. Try a signup</a></li>
-<li><a href="#7-send-a-campaign-to-the-outbox">7. Send a campaign to the Outbox</a></li>
+<li><a href="#2-start-bydel">2. Start Bydel</a></li>
+<li><a href="#3-sign-in-with-your-setup-code">3. Sign in with your setup code</a></li>
+<li><a href="#4-try-a-signup">4. Try a signup</a></li>
+<li><a href="#5-send-a-campaign-to-the-outbox">5. Send a campaign to the Outbox</a></li>
 <li><a href="#where-to-go-next">Where to go next</a></li>
 </ol>
 </nav>
@@ -76,7 +74,7 @@
 <p class="lead">This page gets Bydel running on your own computer in about five minutes, so you can look around and send a first test email to the built-in Outbox. Nothing here touches the internet or sends real mail.</p>
 <h2 id="what-you-need"><a class="heading-anchor" href="#what-you-need" aria-hidden="true" tabindex="-1">#</a>What you need</h2>
 <ul>
-<li>Node.js 22 or newer and npm.</li>
+<li>Node.js 20 or newer and npm.</li>
 <li>Git.</li>
 <li>A terminal.</li>
 </ul>
@@ -85,51 +83,42 @@
 cd bydel
 npm install
 </code></pre></div>
-<h2 id="2-create-local-settings"><a class="heading-anchor" href="#2-create-local-settings" aria-hidden="true" tabindex="-1">#</a>2. Create local settings</h2>
-<p>Bydel runs locally with Cloudflare&#39;s <code>wrangler</code> tool, which simulates Workers and D1 on your computer. Copy the example config and create a file of secrets:</p>
-<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">cp wrangler.example.jsonc wrangler.jsonc
-cat &gt; .dev.vars &lt;&lt;EOF
-SESSION_SECRET=$(openssl rand -hex 32)
-MANAGE_SECRET=$(openssl rand -hex 32)
-SECRETS_KEY=$(openssl rand -hex 32)
-MAIL_MODE=outbox
-SITE_ORIGIN=http://127.0.0.1:8787
-EOF
+<h2 id="2-start-bydel"><a class="heading-anchor" href="#2-start-bydel" aria-hidden="true" tabindex="-1">#</a>2. Start Bydel</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run dev
 </code></pre></div>
+<p><code>npm run dev</code> handles local setup automatically before starting Cloudflare&#39;s <code>wrangler</code> simulator:</p>
+<ol>
+<li>Creates <code>wrangler.jsonc</code> from <code>wrangler.example.jsonc</code> if missing.</li>
+<li>Generates <code>.dev.vars</code> (mode <code>0600</code>) with random <code>SESSION_SECRET</code>, <code>MANAGE_SECRET</code> and <code>SECRETS_KEY</code>, plus <code>MAIL_MODE=outbox</code> and <code>SITE_ORIGIN=http://127.0.0.1:8787</code>.</li>
+<li>Creates and migrates the local SQLite-backed D1 database in <code>.bydel-data/wrangler</code>.</li>
+<li>Prints your <strong>one-time setup code</strong> along with your <code>/setup</code> and <code>/docs</code> URLs.</li>
+</ol>
 <ul>
-<li><code>SESSION_SECRET</code> signs admin sessions.</li>
+<li><code>SESSION_SECRET</code> signs admin sessions and derives the one-time setup code.</li>
 <li><code>MANAGE_SECRET</code> signs unsubscribe, preferences and confirmation links.</li>
 <li><code>SECRETS_KEY</code> encrypts delivery credentials stored in the database.</li>
 <li><code>MAIL_MODE=outbox</code> keeps all mail in the Outbox.</li>
 <li><code>SITE_ORIGIN</code> is the address people use to reach Bydel.</li>
 </ul>
 <blockquote>
-<p><strong>Note:</strong> <code>wrangler.jsonc</code> and <code>.dev.vars</code> are specific to your machine and are not committed to git. Keep it that way.</p>
-<p><strong>Shortcut:</strong> <code>./install.sh --local-only</code> does all of this for you, including the database step below. See <a href="/docs/install-cloudflare/#local-only-mode">Installing on Cloudflare</a>.</p>
+<p><strong>Note:</strong> <code>wrangler.jsonc</code> and <code>.dev.vars</code> are specific to your machine and are not committed to git. Keep it that way. You can also run <code>./install.sh --local-only</code> to prepare local config and migrations without starting the server, or <code>npm run migrate:local</code> to apply migrations by hand.</p>
 </blockquote>
-<h2 id="3-create-the-local-database"><a class="heading-anchor" href="#3-create-the-local-database" aria-hidden="true" tabindex="-1">#</a>3. Create the local database</h2>
-<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run migrate:local
-</code></pre></div>
-<p>This creates a local SQLite-backed D1 database and applies all of Bydel&#39;s migrations.</p>
-<h2 id="4-start-bydel"><a class="heading-anchor" href="#4-start-bydel" aria-hidden="true" tabindex="-1">#</a>4. Start Bydel</h2>
-<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run dev
-</code></pre></div>
 <p>Open <code>http://127.0.0.1:8787/health</code>. You should see a small JSON document with <code>&quot;ok&quot;:true</code>.</p>
-<h2 id="5-sign-in"><a class="heading-anchor" href="#5-sign-in" aria-hidden="true" tabindex="-1">#</a>5. Sign in</h2>
+<h2 id="3-sign-in-with-your-setup-code"><a class="heading-anchor" href="#3-sign-in-with-your-setup-code" aria-hidden="true" tabindex="-1">#</a>3. Sign in with your setup code</h2>
 <ol>
-<li>Open <code>http://127.0.0.1:8787/admin</code>.</li>
-<li>Sign in with the default password <code>bydel</code>.</li>
-<li>Bydel immediately asks you to choose a new password of at least 12 characters. Do that. Nothing else works until you do.</li>
+<li>Copy the <strong>one-time setup code</strong> printed by <code>npm run dev</code> (four groups of four hex characters; if it scrolled away, run <code>npm run setup-code</code>).</li>
+<li>Open <code>http://127.0.0.1:8787/setup</code> (or <code>/admin</code>) and sign in with that setup code.</li>
+<li>Choose a new admin password of at least 12 characters. The setup code stops working immediately once your password is set, and nothing else works until you set it.</li>
 </ol>
-<p>After you set a password, a banner says &quot;First-run setup is not finished&quot;. Click it to open the <a href="/docs/first-run-setup/">setup wizard</a>, or carry on below and come back later.</p>
-<h2 id="6-try-a-signup"><a class="heading-anchor" href="#6-try-a-signup" aria-hidden="true" tabindex="-1">#</a>6. Try a signup</h2>
+<p>From <code>/setup</code> you can finish the <a href="/docs/first-run-setup/">setup wizard</a>, or open <code>/admin</code> and carry on below and come back later.</p>
+<h2 id="4-try-a-signup"><a class="heading-anchor" href="#4-try-a-signup" aria-hidden="true" tabindex="-1">#</a>4. Try a signup</h2>
 <p>With the <code>default</code> project in place, send a signup request from the terminal:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -s -X POST http://127.0.0.1:8787/p/default/v1/subscribe \
   -H &#39;content-type: application/json&#39; \
   -d &#39;{&quot;email&quot;:&quot;reader@example.com&quot;,&quot;name&quot;:&quot;Sam Reader&quot;}&#39;
 </code></pre></div>
 <p>The answer is <code>{&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code>. In the admin UI open <strong>Outbox</strong> (under the project) and you will find the confirmation email. Open it and click the confirm link, or copy the link into your browser. A page asks you to press a confirm button. After that the subscriber shows as <strong>subscribed</strong> under <strong>Subscribers</strong>.</p>
-<h2 id="7-send-a-campaign-to-the-outbox"><a class="heading-anchor" href="#7-send-a-campaign-to-the-outbox" aria-hidden="true" tabindex="-1">#</a>7. Send a campaign to the Outbox</h2>
+<h2 id="5-send-a-campaign-to-the-outbox"><a class="heading-anchor" href="#5-send-a-campaign-to-the-outbox" aria-hidden="true" tabindex="-1">#</a>5. Send a campaign to the Outbox</h2>
 <ol>
 <li>In <strong>Subscribers</strong>, add a few addresses at <code>example.com</code> by hand.</li>
 <li>Open <strong>Campaigns</strong> and start a new draft. Give it a subject and write a short Markdown body.</li>
@@ -145,7 +134,7 @@ EOF
 <li><a href="/docs/admin-tour/">Admin tour</a> shows what each screen does.</li>
 <li><a href="/docs/install-cloudflare/">Installing on Cloudflare</a> puts Bydel on the internet.</li>
 <li><a href="/docs/delivery-connections/">Delivery connections</a> explains how to send real mail.</li>
-<li>Reset a forgotten local password with <code>npm run reset-password:local</code>. It clears the stored password so the default <code>bydel</code> works again, and you will be asked to set a new one.</li>
+<li>Reset a forgotten local password with <code>npm run reset-password:local</code>. It clears the stored password and prints a fresh one-time setup code so you can sign in and set a new password.</li>
 </ul>
 </div>
 <nav class="pager" aria-label="Previous and next page">

@@ -88,7 +88,7 @@
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">wrangler d1 execute DB --remote --file path/to/bydel-YYYY-MM-DD.sql
 </code></pre></div>
 <h3 id="backing-up-node-and-docker-sqlite"><a class="heading-anchor" href="#backing-up-node-and-docker-sqlite" aria-hidden="true" tabindex="-1">#</a>Backing up Node and Docker (SQLite)</h3>
-<p>On Node, the database is a single SQLite file at <code>BYDEL_DB_PATH</code> (default <code>/data/bydel.sqlite</code> in Docker). Use SQLite&#39;s online backup command rather than copying the file while Bydel is writing to it:</p>
+<p>On Node, the database is a single SQLite file at <code>BYDEL_DB_PATH</code> (default <code>/data/bydel.sqlite</code> in Docker). If you rely on auto-generated secrets, also back up <code>bydel-secrets.json</code> next to the database (or <code>BYDEL_SECRETS_FILE</code>). Use SQLite&#39;s online backup command rather than copying the file while Bydel is writing to it:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">sqlite3 /var/lib/bydel/bydel.sqlite &quot;.backup /var/backups/bydel-$(date +%F).sqlite&quot;
 </code></pre></div>
 <p>With Docker Compose, run the backup against the <code>bydel-data</code> volume (or stop the container briefly before copying the volume). Test restoring a backup periodically so you know it works before you need it.</p>
@@ -110,6 +110,12 @@ npm run build:node
 </code></pre></div>
 <p>Then restart your process manager (for example <code>systemctl restart bydel</code>). The Node runtime applies any pending SQLite migrations automatically on startup before serving traffic.</p>
 <h3 id="docker-compose"><a class="heading-anchor" href="#docker-compose" aria-hidden="true" tabindex="-1">#</a>Docker Compose</h3>
+<p>If using the published image:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker compose pull
+docker compose up -d
+docker compose logs -f bydel
+</code></pre></div>
+<p>If building from a local checkout:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
 docker compose up -d --build bydel
 docker compose logs -f bydel
@@ -118,7 +124,7 @@ docker compose logs -f bydel
 <h2 id="export-and-import-configuration"><a class="heading-anchor" href="#export-and-import-configuration" aria-hidden="true" tabindex="-1">#</a>Export and import configuration</h2>
 <p>Bydel can export your instance or project configuration — projects, hosts, senders, categories, layouts, templates, page texts and non-secret connection settings — as JSON so you can version it, review it, or mirror a setup onto a staging instance.</p>
 <ul>
-<li><strong>Secrets and subscribers are never included</strong> in config exports.</li>
+<li><strong>Secrets and subscribers are never included</strong> in config exports. Imports validate every field (including sender and category <code>reply_to</code> addresses, rejecting invalid emails or line breaks).</li>
 <li>In the admin UI, export one project under <strong>Settings → Export</strong>.</li>
 <li>From the CLI or Admin API:</li>
 </ul>
@@ -132,6 +138,7 @@ bydel config import news-config.json --apply  # apply changes (admin scope)
 <h2 id="health-checks-and-monitoring"><a class="heading-anchor" href="#health-checks-and-monitoring" aria-hidden="true" tabindex="-1">#</a>Health checks and monitoring</h2>
 <ul>
 <li><strong><code>GET /health</code></strong> returns <code>200</code> with <code>{&quot;ok&quot;: true, ...}</code> when the Worker or Node server can reach the database. Point your uptime monitor here.</li>
+<li><strong>First-run smoke check</strong>: on a fresh deployment, you can verify <code>/health</code>, <code>/setup</code>, <code>/admin</code>, strict security headers, refusal of <code>&#39;bydel&#39;</code> and optional setup-code sign-in with <code>BASE_URL=https://mail.example.com SETUP_CODE=... node scripts/smoke-first-run.mjs</code> (read-only; does not set a password).</li>
 <li><strong>Email dashboard</strong>: check <strong>Instance → Email → Problems</strong> regularly (or script <code>bydel email problems --json</code>) to catch degraded webhooks, high bounce/complaint rates, or stalled campaigns.</li>
 <li><strong>Security alert email</strong>: set <code>alert_email</code> under <strong>Instance</strong> so Bydel emails you on admin sign-ins and daily signup anomalies.</li>
 </ul>
@@ -139,7 +146,7 @@ bydel config import news-config.json --apply  # apply changes (admin scope)
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Secret</th><th scope="col">Effect of rotating</th></tr></thead>
 <tbody>
-<tr><td><code>SESSION_SECRET</code></td><td>Signs out all current admin browser sessions and resets rate-limit buckets. Safe to rotate anytime.</td></tr>
+<tr><td><code>SESSION_SECRET</code></td><td>Signs out all current admin browser sessions, resets rate-limit buckets, and changes the derived setup code on an unclaimed instance. Safe to rotate anytime.</td></tr>
 <tr><td><code>MANAGE_SECRET</code></td><td><strong>Breaks all existing confirm, manage and unsubscribe links</strong> in previously sent emails. Rotate only in an emergency.</td></tr>
 <tr><td><code>SECRETS_KEY</code></td><td>Delivery credentials encrypted with the old key can no longer be decrypted; re-enter each connection&#39;s secrets under <strong>Instance → Connections</strong> after rotating.</td></tr>
 </tbody>
@@ -149,9 +156,9 @@ bydel config import news-config.json --apply  # apply changes (admin scope)
 <ul>
 <li><strong>Cloudflare</strong>: run <code>npm run reset-password:remote</code> from your Bydel folder.</li>
 <li><strong>Local dev</strong>: run <code>npm run reset-password:local</code>.</li>
-<li><strong>Node / Docker</strong>: run <code>DELETE FROM settings WHERE key IN (&#39;admin_password_hash&#39;,&#39;admin_password_set_at&#39;);</code> against your SQLite file.</li>
+<li><strong>Node / Docker</strong>: run <code>node dist-node/server.mjs reset-password</code> (or <code>docker exec &lt;container&gt; node dist-node/server.mjs reset-password</code>).</li>
 </ul>
-<p>Then open <code>/admin</code>, sign in with <code>bydel</code>, and immediately choose a new password of at least 12 characters.</p>
+<p>Each command clears the stored password hash and prints a fresh <strong>one-time setup code</strong>. Open <code>/setup</code> (or <code>/admin</code>), sign in with that setup code, and immediately choose a new password of at least 12 characters.</p>
 </div>
 <nav class="pager" aria-label="Previous and next page">
 <a class="pager-link is-prev" href="/docs/public-landing-and-docs/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Public landing page and /docs</span></a>

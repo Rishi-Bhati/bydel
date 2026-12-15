@@ -70,7 +70,7 @@
 <div class="prose">
 <p class="lead">The admin UI is a single web page at <code>/admin</code>. This page shows what each screen is for and where to find things. The screens are grouped into two levels: those that belong to one <strong>project</strong>, and those that belong to the whole <strong>instance</strong>.</p>
 <h2 id="layout"><a class="heading-anchor" href="#layout" aria-hidden="true" tabindex="-1">#</a>Layout</h2>
-<p>The sidebar has a project switcher at the top and a menu of project screens below it. A second group, <strong>Instance</strong>, holds everything that applies to the whole installation. Screens have addresses of the form <code>#/p/&lt;project&gt;/&lt;section&gt;</code>, for example <code>/admin#/p/default/subscribers</code>, so you can bookmark them.</p>
+<p>The sidebar has a project switcher at the top and a menu of project screens below it. A second group, <strong>Instance</strong>, holds everything that applies to the whole installation. The sidebar footer includes a theme switcher, a persistent <strong>Docs</strong> link (opening <code>/docs</code> in a new tab), password change and sign-out controls. Screens have addresses of the form <code>#/p/&lt;project&gt;/&lt;section&gt;</code>, for example <code>/admin#/p/default/subscribers</code>, so you can bookmark them.</p>
 <p><img src="/docs/images/admin-overview.png" alt="Admin overview for a project" loading="lazy" /></p>
 <h2 id="project-screens"><a class="heading-anchor" href="#project-screens" aria-hidden="true" tabindex="-1">#</a>Project screens</h2>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
@@ -106,6 +106,7 @@
 <ul>
 <li><strong>Brand</strong>: wordmark, accent colour, logo and links used by layouts.</li>
 <li><strong>Public signup</strong>: turn the hosted page and API signup on or off.</li>
+<li><strong>Show on public landing page</strong>: opt in (<code>list_on_home</code>, off by default) to list this project&#39;s name and subscribe link on <code>/</code>. See <a href="/docs/public-landing-and-docs/">Public landing page and <code>/docs</code></a>.</li>
 <li><strong>Confirmation</strong>: whether new subscribers must confirm, set separately for each source (website, hosted page, app, API).</li>
 <li><strong>Send window</strong>: the days and hours when campaigns and sequences may send.</li>
 <li><strong>Defaults</strong>: default sender, layout and connection for the project.</li>
@@ -125,7 +126,7 @@
 <tr><td><strong>Sign-in</strong></td><td>Password, two-factor sign-in, session lengths, sign-in alerts and &quot;log out everywhere&quot;.</td></tr>
 <tr><td><strong>People</strong></td><td>Look up one email address across all projects, export their data or erase them.</td></tr>
 <tr><td><strong>History</strong></td><td>An audit log of instance-level changes.</td></tr>
-<tr><td><strong>Instance</strong></td><td>The daily cap, the immediate-send reserve, default connection, fallback layout, confirmation on or off, data retention, complaint threshold, the alert email address and <a href="/docs/public-landing-and-docs/">Public landing page</a> settings under <strong>Settings → Advanced</strong>.</td></tr>
+<tr><td><strong>Instance</strong></td><td>Instance name, public URL, daily cap, immediate-send reserve, default connection, fallback layout, confirmation on or off, data retention, complaint threshold, alert email address, config export/import, and <a href="/docs/public-landing-and-docs/">Public landing page</a> settings under <strong>Advanced</strong>.</td></tr>
 </tbody>
 </table></div>
 <h3 id="email-dashboard"><a class="heading-anchor" href="#email-dashboard" aria-hidden="true" tabindex="-1">#</a>Email dashboard</h3>

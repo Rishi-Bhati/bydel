@@ -51,11 +51,11 @@ If Bydel runs behind nginx, Caddy or a load balancer and `TRUST_PROXY` is off, e
 
 ### Outbound connection refused on Node or Docker
 
-To prevent SSRF, the Node runtime blocks outbound requests to private and loopback addresses by default. If you intentionally connect to an internal mail relay or local service, list its hostname in `BYDEL_ALLOW_PRIVATE_HOSTS` (or use `UNSENT_URL` for an internal Unsent container).
+To prevent SSRF and DNS rebinding, the Node runtime resolves, DNS-pins and blocks outbound requests to private and special-purpose IP ranges by default, and enforces a 10 MiB response cap and 30-second socket timeout. If you intentionally connect to an internal mail relay or local service, list its hostname in `BYDEL_ALLOW_PRIVATE_HOSTS` (or use `UNSENT_URL` for an internal Unsent container).
 
 ### Forgot the admin password
 
-Run `npm run reset-password:remote` (Cloudflare) or `npm run reset-password:local` (local dev), then sign in with `bydel` and choose a new password. See [Backups, upgrades and operations](20-operations.md#resetting-a-forgotten-admin-password).
+Run `npm run reset-password:remote` (Cloudflare), `npm run reset-password:local` (local dev), or `node dist-node/server.mjs reset-password` (Node/Docker; inside Docker: `docker exec <container> node dist-node/server.mjs reset-password`), then sign in with the printed one-time setup code and choose a new password. See [Backups, upgrades and operations](20-operations.md#resetting-a-forgotten-admin-password).
 
 ## Frequently asked questions
 

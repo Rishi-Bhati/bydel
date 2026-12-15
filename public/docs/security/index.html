@@ -61,7 +61,7 @@
 <nav class="toc" aria-labelledby="toc-label">
 <p class="toc-label" id="toc-label">On this page</p>
 <ol>
-<li><a href="#admin-password">Admin password</a></li>
+<li><a href="#admin-password-and-first-run-setup-code">Admin password and first-run setup code</a></li>
 <li><a href="#two-factor-sign-in">Two-factor sign-in</a></li>
 <li><a href="#sign-in-lockout">Sign-in lockout</a></li>
 <li><a href="#sign-in-alerts">Sign-in alerts</a></li>
@@ -76,12 +76,12 @@
 <div class="prose">
 <p class="lead">Bydel is designed to sit on the public internet safely out of the box. It protects the admin with strong password hashing, optional two-factor sign-in, session controls, lockout and scoped API tokens, and protects public signup endpoints with Cloudflare Turnstile, automatic attack mode, rate limits, honeypots and disposable-email checks.</p>
 <p><img src="/docs/images/admin-signin-security.png" alt="The Sign-in security screen" loading="lazy" /></p>
-<h2 id="admin-password"><a class="heading-anchor" href="#admin-password" aria-hidden="true" tabindex="-1">#</a>Admin password</h2>
-<p>A fresh instance starts with the default password <code>bydel</code>. When you sign in for the first time, Bydel blocks every other action until you set a new password of at least <strong>12 characters</strong>.</p>
+<h2 id="admin-password-and-first-run-setup-code"><a class="heading-anchor" href="#admin-password-and-first-run-setup-code" aria-hidden="true" tabindex="-1">#</a>Admin password and first-run setup code</h2>
+<p>A fresh instance has <strong>no default password</strong>. First sign-in requires a 64-bit <strong>one-time setup code</strong> derived from <code>SESSION_SECRET</code> (<code>HMAC-SHA256</code>, four groups of four hex characters), compared in constant time, rate-limited, single-use under concurrent requests, and never returned by any HTTP endpoint. When you sign in with it, Bydel blocks every other action until you set a new password of at least <strong>12 characters</strong> (it cannot be the setup code or <code>&#39;bydel&#39;</code>).</p>
 <ul>
 <li>Passwords are stored with <strong>PBKDF2-HMAC-SHA256</strong> (100,000 iterations) and a random salt.</li>
-<li>Changing the password increments the session generation, immediately signing out all other browser sessions.</li>
-<li>If you ever forget the admin password, reset it from the server or Cloudflare CLI with <code>npm run reset-password:remote</code> (or <code>npm run reset-password:local</code> locally). That clears the stored hash so you can sign in with <code>bydel</code> and set a new password right away.</li>
+<li>Changing the password increments the session generation and immediately revokes all active browser sessions, Admin API tokens, and pending CLI auth/device codes.</li>
+<li>If you ever forget the admin password, reset it with <code>npm run reset-password:remote</code> (Cloudflare), <code>npm run reset-password:local</code> (local dev), or <code>node dist-node/server.mjs reset-password</code> (Node/Docker). That clears the stored hash and prints a fresh one-time setup code so you can sign in and choose a new password right away.</li>
 </ul>
 <h2 id="two-factor-sign-in"><a class="heading-anchor" href="#two-factor-sign-in" aria-hidden="true" tabindex="-1">#</a>Two-factor sign-in</h2>
 <p>Turn on time-based one-time passwords (TOTP, 6 digits, 30-second period) under <strong>Instance → Sign-in</strong>:</p>
@@ -102,7 +102,7 @@
 <h2 id="sign-in-alerts"><a class="heading-anchor" href="#sign-in-alerts" aria-hidden="true" tabindex="-1">#</a>Sign-in alerts</h2>
 <p>Under <strong>Instance → Sign-in</strong> (or <strong>Instance</strong> settings), set a <strong>Security alert email</strong> (<code>alert_email</code>) and enable <strong>Alert on sign-in</strong>. Bydel emails you whenever someone signs in to the admin, and also sends a daily summary if unusual signup activity or anomalies are detected. Leave <code>alert_email</code> blank to turn alerts off.</p>
 <h2 id="sessions"><a class="heading-anchor" href="#sessions" aria-hidden="true" tabindex="-1">#</a>Sessions</h2>
-<p>Admin browser sessions use <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite</code> cookies signed with <code>SESSION_SECRET</code> and tracked in the database.</p>
+<p>Admin browser sessions use <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Strict</code> cookies signed with <code>SESSION_SECRET</code> and tracked in the database.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Allowed range</th></tr></thead>
 <tbody>
@@ -110,7 +110,7 @@
 <tr><td>Absolute timeout (<code>session_absolute_sec</code>)</td><td>7 days (604,800 s)</td><td>15 minutes to 30 days</td></tr>
 </tbody>
 </table></div>
-<p>Under <strong>Instance → Sign-in</strong>, you can view active sessions, revoke any single session, or press <strong>Log out everywhere</strong> (<code>POST /api/admin/logout-all</code>) to invalidate all active sessions at once. Changing security settings (password, TOTP, timeouts, alert email) requires re-entering your current password from a browser session.</p>
+<p>Under <strong>Instance → Sign-in</strong>, you can view active sessions, revoke any single session, or press <strong>Log out everywhere</strong> (<code>POST /api/admin/logout-all</code>) to invalidate all active sessions, Admin API tokens, and pending CLI auth/device codes at once. Changing security settings (password, TOTP, timeouts, alert email) requires re-entering your current password from a browser session.</p>
 <h2 id="admin-api-tokens"><a class="heading-anchor" href="#admin-api-tokens" aria-hidden="true" tabindex="-1">#</a>Admin API tokens</h2>
 <p>Create personal or automation tokens under <strong>Instance → API tokens</strong> (or with <code>bydel login</code> / <code>bydel tokens create</code>). Tokens start with <code>bydel_at_</code>, are shown once at creation, are stored as SHA-256 hashes, and can have an expiration of up to 1 year.</p>
 <p>Every token has a <strong>scope</strong> and an optional <strong>project restriction</strong>:</p>
@@ -128,7 +128,7 @@
 <p>Bydel integrates with <a href="https://www.cloudflare.com/products/turnstile/" rel="noopener noreferrer">Cloudflare Turnstile</a> per project under <strong>Project → Security</strong>.</p>
 <ol>
 <li>Create a Turnstile widget in Cloudflare and copy its <strong>Site key</strong> and <strong>Secret key</strong> into your project&#39;s <strong>Security</strong> screen (the secret is encrypted with <code>SECRETS_KEY</code>).</li>
-<li>Choose when Turnstile is required (mode: <code>off</code>, <code>auto</code> or <code>always</code>, plus per-source rules).</li>
+<li>Choose when Turnstile is required (mode: <code>off</code>, <code>suspicious</code> or <code>always</code>, plus per-source rules).</li>
 <li>Bydel verifies tokens server-side against Turnstile&#39;s <code>siteverify</code> endpoint, checks that the returned hostname matches your project or allowed website, and rejects replayed tokens for 10 minutes.</li>
 </ol>
 <p>When a project disables double opt-in for a signup source, Bydel turns Turnstile checks on for that source to stop bots from subscribing strangers.</p>
@@ -164,8 +164,8 @@
 </ul>
 <h2 id="protecting-the-admin-with-a-second-gate"><a class="heading-anchor" href="#protecting-the-admin-with-a-second-gate" aria-hidden="true" tabindex="-1">#</a>Protecting the admin with a second gate</h2>
 <ul>
-<li>On <strong>Cloudflare</strong>, put Cloudflare Access in front of <code>/admin</code>, <code>/setup</code>, <code>/api/admin/*</code> and <code>/api/newsletter/admin/*</code> while leaving public paths open. See <a href="/docs/install-cloudflare/#protect-the-admin-with-cloudflare-access">Installing on Cloudflare</a>.</li>
-<li>On <strong>Node and Docker</strong>, terminate TLS in your reverse proxy, set <code>TRUST_PROXY=true</code> only when the proxy strips client <code>X-Forwarded-*</code> headers, and optionally add IP allow-lists or SSO in front of admin paths. Outbound connections to private networks are blocked by default unless listed in <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>.</li>
+<li>On <strong>Cloudflare</strong>, <code>/admin</code>, <code>/setup</code> and <code>/docs</code> are routed through the Worker (<code>run_worker_first</code>) and protected by strict security headers (<code>public/_headers</code>, including <code>frame-ancestors &#39;none&#39;</code> and no <code>unsafe-inline</code>). Put Cloudflare Access in front of <code>/admin</code>, <code>/setup</code>, <code>/api/admin/*</code> and <code>/api/newsletter/admin/*</code> while leaving public paths open. See <a href="/docs/install-cloudflare/#protect-the-admin-with-cloudflare-access">Installing on Cloudflare</a>.</li>
+<li>On <strong>Node and Docker</strong>, terminate TLS in your reverse proxy, set <code>TRUST_PROXY=true</code> only when the proxy strips client <code>X-Forwarded-*</code> headers, and optionally add IP allow-lists or SSO in front of admin paths. Outbound connections to private and special-purpose networks are blocked and DNS-pinned by default (unless listed in <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>), with a 10 MiB response cap and 30-second socket timeout.</li>
 </ul>
 </div>
 <nav class="pager" aria-label="Previous and next page">

@@ -1,12 +1,20 @@
 # Installing on Cloudflare
 
-Cloudflare Workers with a D1 database is the recommended home for Bydel. The `install.sh` script does the whole job: it creates the database, generates secrets, applies migrations and deploys. This page covers the script, the manual steps behind it, a custom domain, and how to protect the admin with Cloudflare Access.
+Cloudflare Workers with a D1 database is the recommended home for Bydel. You can deploy in one click with the **Deploy to Cloudflare** button (using the ID-free `wrangler.toml` in the repository) or from a terminal with `install.sh`. This page covers both paths, what gets set up, custom domains, and protecting the admin with Cloudflare Access.
 
 ## What you need
 
 - A Cloudflare account.
-- Node.js 22 or newer, npm and Git.
+- For the terminal installer: Node.js 20 or newer, npm and Git.
 - Optional: a domain that is on Cloudflare, for a friendly address such as `mail.example.com`.
+
+## Deploy to Cloudflare button
+
+Click the **Deploy to Cloudflare** button in the repository README (`https://deploy.workers.cloudflare.com/?url=https://github.com/Rishi-Bhati/bydel`). Cloudflare reads `wrangler.toml` (which contains defaults only, with no account or database IDs):
+
+1. It clones Bydel to your account, provisions a D1 database named `bydel`, and prompts for `SESSION_SECRET`, `MANAGE_SECRET` and `SECRETS_KEY` (run `openssl rand -hex 32` three times).
+2. `npm run deploy` deploys the Worker and applies all D1 migrations automatically.
+3. Find your **one-time setup code** in **Workers & Pages → your Worker → Logs** (or run `SESSION_SECRET=... npm run setup-code:remote` locally), then open `<your-worker-url>/setup` to set your admin password and finish [First-run setup](05-first-run-setup.md).
 
 ## Run the installer
 
@@ -37,7 +45,7 @@ The script then:
 7. Uploads the secrets with `wrangler secret put`.
 8. Deploys the Worker.
 
-At the end it prints your setup and admin addresses. Open the admin address and sign in with the default password `bydel`. Bydel asks you to choose a new one straight away. Then finish the [setup wizard](05-first-run-setup.md).
+At the end it prints your setup, admin and `/docs` addresses along with your **one-time setup code**. Open `/setup` and sign in with that setup code to choose your admin password (at least 12 characters). You can also print the code again while no password is set with `npm run setup-code:remote`. Then finish the [setup wizard](05-first-run-setup.md).
 
 The script is safe to run again. It reuses an existing database and keeps the secrets it already generated.
 
@@ -102,7 +110,7 @@ These live in `wrangler.jsonc` under `vars`:
 
 ### Static assets
 
-The `assets` block serves the admin UI and sets `run_worker_first` for `/admin` and `/setup`, so that those two paths always go through Bydel's own code, with its security headers and sign-in checks.
+The `assets` block serves the admin UI and `/docs` site, and sets `run_worker_first` for `/admin`, `/admin/*`, `/setup`, `/setup/*`, `/docs` and `/docs/*`, so those paths go through Bydel's own code with its security headers and sign-in checks. `public/_headers` also applies strict security headers to `/admin/*`, `/docs` and `/docs/*` at the static assets layer.
 
 ## Custom domain
 
@@ -137,6 +145,7 @@ Bydel has its own password, optional two-factor sign-in and lockout. For product
 
 Leave the public paths open, because forms, email links, webhooks and the health check need them:
 
+- `/` (if you use the public landing page) and `/docs` (if you want visitors to read the built-in guide)
 - `/v1/*` and `/p/*`
 - `/subscribe*`, `/unsubscribe`, `/manage`
 - `/embed/v1.js`

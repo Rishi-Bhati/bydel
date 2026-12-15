@@ -62,7 +62,7 @@
 <p class="toc-label" id="toc-label">On this page</p>
 <ol>
 <li><a href="#before-you-start">Before you start</a></li>
-<li><a href="#step-1-choose-a-password">Step 1: choose a password</a></li>
+<li><a href="#step-1-claim-the-instance-and-choose-a-password">Step 1: claim the instance and choose a password</a></li>
 <li><a href="#step-2-name-your-instance">Step 2: name your instance</a></li>
 <li><a href="#step-3-connect-a-delivery-provider">Step 3: connect a delivery provider</a></li>
 <li><a href="#step-4-create-your-first-project">Step 4: create your first project</a></li>
@@ -75,12 +75,16 @@
 <p class="lead">A new Bydel instance guides you through a short setup wizard at <code>/setup</code>. In about five minutes you set a password, name the instance, connect a delivery provider, create your first project and send a test email. This page walks through each step.</p>
 <h2 id="before-you-start"><a class="heading-anchor" href="#before-you-start" aria-hidden="true" tabindex="-1">#</a>Before you start</h2>
 <p>You need the address of your instance, for example <code>https://mail.example.com</code> or <code>http://127.0.0.1:8787</code> on your own computer. If you installed on Cloudflare without a custom domain, use the <code>workers.dev</code> address the installer printed.</p>
-<h2 id="step-1-choose-a-password"><a class="heading-anchor" href="#step-1-choose-a-password" aria-hidden="true" tabindex="-1">#</a>Step 1: choose a password</h2>
-<p>Open <code>/admin</code>. Sign in with the default password <code>bydel</code>. Bydel immediately shows <strong>Set your admin password</strong>. Choose a new password of at least 12 characters. A long phrase works well. You cannot use anything else in the admin until you have done this.</p>
-<p>After that, a banner says <strong>First-run setup is not finished</strong>. Click it, or open <code>/setup</code>.</p>
-<blockquote>
-<p><strong>Note:</strong> If you installed on Cloudflare and the default password is still <code>bydel</code>, set your own right away. Anyone who finds your address could sign in with the default until you do.</p>
-</blockquote>
+<h2 id="step-1-claim-the-instance-and-choose-a-password"><a class="heading-anchor" href="#step-1-claim-the-instance-and-choose-a-password" aria-hidden="true" tabindex="-1">#</a>Step 1: claim the instance and choose a password</h2>
+<p>A fresh Bydel instance has <strong>no default password</strong>. First sign-in requires your instance&#39;s <strong>one-time setup code</strong> (four groups of four hex characters derived via HMAC-SHA256 from <code>SESSION_SECRET</code>). Find it in:</p>
+<ul>
+<li>the output of <code>./install.sh</code> or <code>npm run dev</code>,</li>
+<li><code>docker logs &lt;container&gt;</code> (or <code>docker exec &lt;container&gt; node dist-node/server.mjs setup-code</code>),</li>
+<li><strong>Cloudflare Dashboard → Workers &amp; Pages → your Worker → Logs</strong> (or <code>npx wrangler tail</code>), or</li>
+<li><code>npm run setup-code</code> (local) / <code>npm run setup-code:remote</code> (Cloudflare).</li>
+</ul>
+<p>Open <code>/setup</code> (or <code>/admin</code>) and enter that setup code. The sign-in step also links directly to your instance&#39;s <code>/docs</code>. Bydel immediately asks you to <strong>Set your admin password</strong> of at least 12 characters (it cannot be the setup code or <code>&#39;bydel&#39;</code>). A long phrase works well. The setup code is single-use and stops working the moment your password is saved. You cannot use anything else in the admin until you have done this.</p>
+<p>If you signed in at <code>/admin</code> instead of <code>/setup</code>, a banner says <strong>First-run setup is not finished</strong>. Click it, or open <code>/setup</code>.</p>
 <h2 id="step-2-name-your-instance"><a class="heading-anchor" href="#step-2-name-your-instance" aria-hidden="true" tabindex="-1">#</a>Step 2: name your instance</h2>
 <p>Enter an <strong>instance name</strong> (for your own reference) and the <strong>public URL</strong>: the address people use to reach Bydel, with no trailing path, for example <code>https://mail.example.com</code>.</p>
 <p>The public URL goes into every link in every email: confirm, unsubscribe and preferences. Get it right. If the installer wrote <code>https://example.com</code> as a placeholder, replace it here.</p>
@@ -112,7 +116,7 @@
 <h2 id="step-5-send-a-test-email"><a class="heading-anchor" href="#step-5-send-a-test-email" aria-hidden="true" tabindex="-1">#</a>Step 5: send a test email</h2>
 <p>Enter an address and send a test. With Outbox, open the project&#39;s <strong>Outbox</strong> screen to read it. With a real provider, check the inbox. Then press <strong>Finish setup</strong>.</p>
 <h2 id="after-setup"><a class="heading-anchor" href="#after-setup" aria-hidden="true" tabindex="-1">#</a>After setup</h2>
-<p>The wizard closes for good: <code>/setup</code> now shows &quot;Setup complete&quot; and returns HTTP 410. You can still change everything in the admin.</p>
+<p>The wizard closes for good: <code>/setup</code> now shows &quot;Setup complete&quot; and returns HTTP 410. You can still change everything in the admin. The first time you open <code>/admin</code> after finishing setup, a one-time notice points to your instance&#39;s <code>/docs</code> address, and a permanent <strong>Docs</strong> link stays in the admin sidebar.</p>
 <p>Before setup is finished, a signed-in admin can create a one-time link of the form <code>/setup?token=...</code> to hand the wizard to someone else. The link is valid for one hour.</p>
 <h2 id="what-to-do-next"><a class="heading-anchor" href="#what-to-do-next" aria-hidden="true" tabindex="-1">#</a>What to do next</h2>
 <ol>
