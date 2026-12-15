@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ADMIN_SECURITY_HEADERS,
+  DOCS_SECURITY_HEADERS,
   EMAIL_PREVIEW_SECURITY_HEADERS,
 } from "../../src/security-headers";
 import { createAssetsFetcher } from "./assets";
@@ -46,8 +47,15 @@ function lowerKeys(headers: Record<string, string>): Record<string, string> {
 describe("public/_headers matches the code header constants (design 14.3, 17.6)", () => {
   const rules = parseHeadersFile(readFileSync(path.resolve("public", "_headers"), "utf8"));
 
-  it("declares exactly the admin and email-preview rules", () => {
-    expect(rules.map((r) => r.pattern)).toEqual(["/admin/*", "/admin/preview-frame*"]);
+  it("declares exactly the admin, email-preview and docs rules", () => {
+    expect(rules.map((r) => r.pattern)).toEqual(["/admin/*", "/admin/preview-frame*", "/docs", "/docs/*"]);
+  });
+
+  it("applies exactly the docs security headers to /docs and /docs/* (design 14.8)", () => {
+    for (const docs of [rules[2]!, rules[3]!]) {
+      expect(docs.unset).toEqual([]);
+      expect(docs.set).toEqual(lowerKeys(DOCS_SECURITY_HEADERS));
+    }
   });
 
   it("applies the admin security headers to /admin/*", () => {

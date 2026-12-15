@@ -1,6 +1,6 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 
 export default defineConfig(async () => {
@@ -29,6 +29,8 @@ export default defineConfig(async () => {
     ],
     test: {
       include: ["test/**/*.test.ts"],
+      // *.node.test.ts need Node APIs (fs, child_process) and run in `npm run test:node`.
+      exclude: [...configDefaults.exclude, "test/**/*.node.test.ts"],
       // Cap parallel workers: Vitest otherwise defaults to (cpus - 1) workers, and
       // each workerd/Miniflare worker is memory-heavy. On a busy shared machine that
       // makes heavy tests time out (default 5 s) and can exhaust RAM. 4 keeps the

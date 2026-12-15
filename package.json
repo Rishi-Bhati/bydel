@@ -16,11 +16,12 @@
     "build:node": "node platform/node/build.mjs",
     "build:headers": "node scripts/build-headers.mjs",
     "build:setup": "node scripts/build-setup-page.mjs",
+    "build:docs": "node scripts/build-docs.mjs",
     "start:node": "node dist-node/server.mjs",
     "typecheck": "tsc --noEmit && tsc -p embed/tsconfig.json --noEmit && tsc -p platform/node/tsconfig.json --noEmit",
     "build:embed": "node embed/build.mjs",
     "check:rules": "node scripts/check-repo-rules.mjs",
-    "check": "npm run typecheck && npm run check:rules && node embed/build.mjs --check && node scripts/build-headers.mjs --check && node scripts/build-setup-page.mjs --check",
+    "check": "npm run typecheck && npm run check:rules && node embed/build.mjs --check && node scripts/build-headers.mjs --check && node scripts/build-setup-page.mjs --check && node scripts/build-docs.mjs --check",
     "test": "vitest run",
     "test:node": "vitest --config vitest.node.config.ts run",
     "test:install": "node --test test/install-stack.test.mjs",
@@ -40,5 +41,9 @@
     "typescript": "^5.9.3",
     "vitest": "^4.1.12",
     "wrangler": "^4.171.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rishi-Bhati/bydel.git"
   }
 }

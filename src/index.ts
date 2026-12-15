@@ -15,6 +15,7 @@ import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
 import { handleCliAuthPage } from "./routes/cli-auth";
+import { handleDocs } from "./routes/docs";
 import { handlePublic } from "./routes/public";
 import { handleSetupPage } from "./routes/setup";
 import { handleWebhook } from "./routes/webhook";
@@ -72,6 +73,11 @@ export default {
     // First-run setup page and /setup/* static assets (H11, design/14-self-hosting.md 14.3, 17.6).
     if (path === "/setup" || path.startsWith("/setup/")) {
       return handleSetupPage(request, env, url);
+    }
+
+    // The static docs site generated from guide/ (design 14.8). Public, identical on every deployment.
+    if (path === "/docs" || path.startsWith("/docs/")) {
+      return handleDocs(request, env, url, canon.canonical);
     }
 
     if (

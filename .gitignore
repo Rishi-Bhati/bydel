@@ -19,6 +19,8 @@ wrangler.jsonc
 
 # Docs (handoff, roadmap, design, decisions, local notes) stay on the maintainer's machine. Never pushed.
 docs/
+# ...but the generated /docs site (from guide/, scripts/build-docs.mjs) is committed and served.
+!public/docs/
 
 # Kotlin client build outputs
 clients/kotlin/.gradle/
