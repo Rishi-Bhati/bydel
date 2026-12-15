@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="Every Bydel instance serves two public entry pages at the root of its domain: a short landing page at / and this user guide at /docs. This page explains what visitors see and how admins control what is shown." />
+<title>Public landing page and /docs · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Public landing page and /docs</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/" aria-current="page"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 19</p>
+<h1 id="public-landing-page-and-docs">Public landing page and <code>/docs</code></h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#the-root-landing-page-">The root landing page (/)</a></li>
+<li><a href="#the-built-in-user-guide-docs">The built-in user guide (/docs)</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">Every Bydel instance serves two public entry pages at the root of its domain: a short landing page at <code>/</code> and this user guide at <code>/docs</code>. This page explains what visitors see and how admins control what is shown.</p>
+<h2 id="the-root-landing-page-"><a class="heading-anchor" href="#the-root-landing-page-" aria-hidden="true" tabindex="-1">#</a>The root landing page (<code>/</code>)</h2>
+<p>Visiting the root address of your instance (for example <code>https://mail.example.com/</code>) shows a short, clean landing page containing:</p>
+<ul>
+<li><strong>Subscribe</strong> links to join your public newsletters.</li>
+<li><strong>Manage</strong> links so existing subscribers can find their preferences.</li>
+<li>A <strong>Docs</strong> link to the built-in user guide at <code>/docs</code>.</li>
+<li>A <strong>&quot;Built with Bydel&quot;</strong> footer.</li>
+</ul>
+<h3 id="project-visibility"><a class="heading-anchor" href="#project-visibility" aria-hidden="true" tabindex="-1">#</a>Project visibility</h3>
+<p>Project names appear on <code>/</code> <strong>only for projects marked public</strong>. Private or internal projects are never listed on the landing page, so you can host private product lists alongside public newsletters on the same instance without exposing their names.</p>
+<h3 id="turning-it-off-or-customising-it"><a class="heading-anchor" href="#turning-it-off-or-customising-it" aria-hidden="true" tabindex="-1">#</a>Turning it off or customising it</h3>
+<p>In the admin UI, go to <strong>Instance → Settings → Advanced → Public landing page</strong>. From there you can:</p>
+<ul>
+<li>turn the landing page off completely if you prefer <code>/</code> not to show a public directory, or</li>
+<li>customise the wording and details shown on the page.</li>
+</ul>
+<h2 id="the-built-in-user-guide-docs"><a class="heading-anchor" href="#the-built-in-user-guide-docs" aria-hidden="true" tabindex="-1">#</a>The built-in user guide (<code>/docs</code>)</h2>
+<p>Every Bydel instance serves this user guide at <code>/docs</code>, for example <code>https://mail.example.com/docs</code>.</p>
+<ul>
+<li><code>/docs</code> is always served from the running instance, so the documentation matches the version of Bydel you have deployed.</li>
+<li><code>/docs</code> is a reserved instance path (alongside <code>/health</code>, <code>/admin</code>, <code>/setup</code>, <code>/admin/cli-auth</code> and <code>/api/webhooks/*</code>), so it never collides with a project slug or custom host route.</li>
+<li>If you protect your admin paths with Cloudflare Access or a reverse proxy, you can leave <code>/docs</code> public or put it behind the same gate as <code>/admin</code> depending on whether you want visitors to read it.</li>
+</ul>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/api-reference/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">API reference overview</span></a>
+<a class="pager-link is-next" href="/docs/operations/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Backups, upgrades and operations</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/19-public-landing-and-docs.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

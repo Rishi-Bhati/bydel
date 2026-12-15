@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="Bydel is a self-hosted email engine for newsletters, signup forms and transactional mail. One installation (an &quot;instance&quot;) can serve many independent projects. This page explains the words the rest of the guide uses, so read it once before you start clicking." />
+<title>What Bydel is · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">What Bydel is</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/" aria-current="page"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 01</p>
+<h1 id="what-bydel-is">What Bydel is</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#the-big-picture">The big picture</a></li>
+<li><a href="#instance">Instance</a></li>
+<li><a href="#projects">Projects</a></li>
+<li><a href="#subscribers-and-consent">Subscribers and consent</a></li>
+<li><a href="#categories-and-email-types">Categories and email types</a></li>
+<li><a href="#senders-layouts-and-templates">Senders, layouts and templates</a></li>
+<li><a href="#connections-and-delivery-adapters">Connections and delivery adapters</a></li>
+<li><a href="#the-outbox">The Outbox</a></li>
+<li><a href="#sending-rules-bydel-enforces">Sending rules Bydel enforces</a></li>
+<li><a href="#where-things-run">Where things run</a></li>
+<li><a href="#ways-to-use-bydel">Ways to use Bydel</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">Bydel is a self-hosted email engine for newsletters, signup forms and transactional mail. One installation (an &quot;instance&quot;) can serve many independent projects. This page explains the words the rest of the guide uses, so read it once before you start clicking.</p>
+<h2 id="the-big-picture"><a class="heading-anchor" href="#the-big-picture" aria-hidden="true" tabindex="-1">#</a>The big picture</h2>
+<div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text">  Your websites and apps                Bydel instance                     Delivery provider
+  ----------------------        --------------------------------        ----------------------
+  signup form / embed     ---&gt;  project &quot;news&quot;                           Outbox (testing)
+  your server (send API)  ---&gt;    subscribers, categories,      ---&gt;     Resend, Postmark, SES,
+  admin UI, CLI           ---&gt;    senders, layouts, campaigns            SendGrid, Mailgun, SMTP
+                                project &quot;app&quot;                    &lt;---    webhooks: bounces, complaints
+                                  ...
+</code></pre></div>
+<p>Bydel stores subscribers and settings, builds each email, decides who may receive it, and hands the finished message to a delivery provider. The provider does the actual sending. Results come back through webhooks.</p>
+<h2 id="instance"><a class="heading-anchor" href="#instance" aria-hidden="true" tabindex="-1">#</a>Instance</h2>
+<p>The <strong>instance</strong> is the whole installation: one database, one admin sign-in, one set of delivery connections. Instance-wide settings include the daily send cap, the default delivery connection, data retention and the alert email address. Instance settings live under <strong>Instance</strong> in the admin UI.</p>
+<h2 id="projects"><a class="heading-anchor" href="#projects" aria-hidden="true" tabindex="-1">#</a>Projects</h2>
+<p>A <strong>project</strong> is one newsletter, product or brand. Each project has its own:</p>
+<ul>
+<li>subscribers, with their own consent records,</li>
+<li>senders, categories, layouts, templates and hosted pages,</li>
+<li>campaigns and sequences,</li>
+<li>signup forms, allowed websites and Turnstile settings,</li>
+<li>send API keys and send window.</li>
+</ul>
+<p>A new instance has one project called <code>default</code>. See <a href="/docs/projects/">Projects</a>.</p>
+<h2 id="subscribers-and-consent"><a class="heading-anchor" href="#subscribers-and-consent" aria-hidden="true" tabindex="-1">#</a>Subscribers and consent</h2>
+<p>A <strong>subscriber</strong> is one email address inside one project. The same address can be a subscriber in several projects. Each project keeps its own record.</p>
+<p>A subscriber has a status:</p>
+<ul>
+<li><strong>pending</strong>: signed up but has not clicked the confirmation link yet.</li>
+<li><strong>subscribed</strong>: confirmed (or added by an admin) and able to receive mail.</li>
+<li><strong>unsubscribed</strong>: asked to stop. Bydel will not mail them again unless they sign up and confirm again.</li>
+</ul>
+<p>Bydel records where a signup came from (website, hosted page, app or API) and when the subscriber confirmed. See <a href="/docs/subscribers-and-signup/">Subscribers and signup forms</a>.</p>
+<h2 id="categories-and-email-types"><a class="heading-anchor" href="#categories-and-email-types" aria-hidden="true" tabindex="-1">#</a>Categories and email types</h2>
+<p>A <strong>category</strong> describes a kind of email a project sends. Every message belongs to exactly one category. The category decides who can receive it and what rules apply.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Type</th><th scope="col">Who receives it</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>topic</code></td><td>Subscribers who have this topic switched on</td><td>Subscribers can opt out of a topic. Needs an unsubscribe link in the layout. Used for newsletters and campaigns.</td></tr>
+<tr><td><code>important</code></td><td>Every subscribed address</td><td>For things people should not miss. Needs an unsubscribe link too. Bydel pauses it automatically if complaints rise.</td></tr>
+<tr><td><code>transactional</code></td><td>One recipient, sent through the send API</td><td>Receipts, password resets, alerts. Never used for campaigns.</td></tr>
+<tr><td><code>system</code></td><td>The person who just acted</td><td>Bydel&#39;s own messages: confirmation, &quot;already subscribed&quot;, welcome and so on.</td></tr>
+</tbody>
+</table></div>
+<p>Presets give you ready-made categories: <code>updates</code>, <code>promotions</code>, <code>marketing</code>, <code>important</code> and <code>misc</code>, plus <code>release</code> and <code>beta_release</code> for software releases. See <a href="/docs/email-configuration/">Email configuration</a>.</p>
+<h2 id="senders-layouts-and-templates"><a class="heading-anchor" href="#senders-layouts-and-templates" aria-hidden="true" tabindex="-1">#</a>Senders, layouts and templates</h2>
+<ul>
+<li>A <strong>sender</strong> is a From name, a From address and an optional Reply-To address.</li>
+<li>A <strong>layout</strong> is the HTML and text frame around a message: header, footer, unsubscribe links.</li>
+<li>A <strong>template</strong> is the Markdown body used for system and transactional messages.</li>
+<li>A <strong>campaign</strong> has its own subject and Markdown body.</li>
+</ul>
+<p>Bydel picks settings in this order: the campaign, then the category, then the sender, then the project defaults, then the instance default.</p>
+<h2 id="connections-and-delivery-adapters"><a class="heading-anchor" href="#connections-and-delivery-adapters" aria-hidden="true" tabindex="-1">#</a>Connections and delivery adapters</h2>
+<p>A <strong>connection</strong> is a saved login to a delivery provider (for example a Resend API key). An <strong>adapter</strong> is the code that talks to that provider. Bydel ships adapters for Outbox, Unsent, Resend, Postmark, Amazon SES, SendGrid, Mailgun and SMTP. Secrets you enter are encrypted in the database. See <a href="/docs/delivery-connections/">Delivery connections</a>.</p>
+<h2 id="the-outbox"><a class="heading-anchor" href="#the-outbox" aria-hidden="true" tabindex="-1">#</a>The Outbox</h2>
+<p><strong>Outbox</strong> is a built-in adapter that does not send anything. It stores each message so you can read it in the admin UI. It is the default on a fresh install, which means you cannot email real people by accident. Switch to a real adapter when you are ready.</p>
+<h2 id="sending-rules-bydel-enforces"><a class="heading-anchor" href="#sending-rules-bydel-enforces" aria-hidden="true" tabindex="-1">#</a>Sending rules Bydel enforces</h2>
+<p>These rules protect your subscribers and your sender reputation. They cannot be turned off.</p>
+<ul>
+<li>Suppressed addresses (hard bounces, complaints, repeated failures) are never mailed.</li>
+<li>Campaign and topic mail needs an unsubscribe link and a postal footer address in the layout.</li>
+<li>Topic and important mail carry <code>List-Unsubscribe</code> headers, so mail apps can show an unsubscribe button.</li>
+<li>An address that unsubscribed or complained can only come back by confirming through a new confirmation email.</li>
+<li>The send API refuses topic, important and system categories.</li>
+<li>Every sender has to pass a sender check before use.</li>
+<li>A daily cap limits how much one instance, project and connection sends per day.</li>
+</ul>
+<h2 id="where-things-run"><a class="heading-anchor" href="#where-things-run" aria-hidden="true" tabindex="-1">#</a>Where things run</h2>
+<ul>
+<li><strong>Cloudflare Workers with D1.</strong> The recommended setup. See <a href="/docs/install-cloudflare/">Installing on Cloudflare</a>.</li>
+<li><strong>Node 22 or newer with SQLite</strong>, or <strong>Docker</strong>. See <a href="/docs/install-node-docker/">Installing on Node and Docker</a>.</li>
+</ul>
+<h2 id="ways-to-use-bydel"><a class="heading-anchor" href="#ways-to-use-bydel" aria-hidden="true" tabindex="-1">#</a>Ways to use Bydel</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Tool</th><th scope="col">Best for</th></tr></thead>
+<tbody>
+<tr><td><a href="/docs/admin-tour/">Admin UI</a></td><td>Day-to-day work: writing campaigns, looking at subscribers</td></tr>
+<tr><td><a href="/docs/cli/">CLI</a></td><td>Scripts, quick checks, drafting campaigns from files</td></tr>
+<tr><td><a href="/docs/client-sdks/">Client SDKs</a></td><td>Signup forms and send calls from your own code</td></tr>
+<tr><td><a href="/docs/subscribers-and-signup/#embed-script">Embed script</a></td><td>A signup form on any website with two lines of HTML</td></tr>
+<tr><td><a href="/docs/api-reference/">APIs</a></td><td>Anything else</td></tr>
+</tbody>
+</table></div>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Bydel user guide</span></a>
+<a class="pager-link is-next" href="/docs/quick-start/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Quick start</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/01-what-is-bydel.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

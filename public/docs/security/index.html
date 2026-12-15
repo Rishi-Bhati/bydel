@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="Bydel is designed to sit on the public internet safely out of the box. It protects the admin with strong password hashing, optional two-factor sign-in, session controls, lockout and scoped API tokens, and protects public signup endpoints with Cloudflare Turnstile, automatic attack mode, rate limits, honeypots and disposable-email checks." />
+<title>Security · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Security</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/" aria-current="page"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 15</p>
+<h1 id="security">Security</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#admin-password">Admin password</a></li>
+<li><a href="#two-factor-sign-in">Two-factor sign-in</a></li>
+<li><a href="#sign-in-lockout">Sign-in lockout</a></li>
+<li><a href="#sign-in-alerts">Sign-in alerts</a></li>
+<li><a href="#sessions">Sessions</a></li>
+<li><a href="#admin-api-tokens">Admin API tokens</a></li>
+<li><a href="#turnstile">Turnstile</a></li>
+<li><a href="#attack-mode">Attack mode</a></li>
+<li><a href="#rate-limits-and-bot-checks">Rate limits and bot checks</a></li>
+<li><a href="#protecting-the-admin-with-a-second-gate">Protecting the admin with a second gate</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">Bydel is designed to sit on the public internet safely out of the box. It protects the admin with strong password hashing, optional two-factor sign-in, session controls, lockout and scoped API tokens, and protects public signup endpoints with Cloudflare Turnstile, automatic attack mode, rate limits, honeypots and disposable-email checks.</p>
+<p><img src="/docs/images/admin-signin-security.png" alt="The Sign-in security screen" loading="lazy" /></p>
+<h2 id="admin-password"><a class="heading-anchor" href="#admin-password" aria-hidden="true" tabindex="-1">#</a>Admin password</h2>
+<p>A fresh instance starts with the default password <code>bydel</code>. When you sign in for the first time, Bydel blocks every other action until you set a new password of at least <strong>12 characters</strong>.</p>
+<ul>
+<li>Passwords are stored with <strong>PBKDF2-HMAC-SHA256</strong> (100,000 iterations) and a random salt.</li>
+<li>Changing the password increments the session generation, immediately signing out all other browser sessions.</li>
+<li>If you ever forget the admin password, reset it from the server or Cloudflare CLI with <code>npm run reset-password:remote</code> (or <code>npm run reset-password:local</code> locally). That clears the stored hash so you can sign in with <code>bydel</code> and set a new password right away.</li>
+</ul>
+<h2 id="two-factor-sign-in"><a class="heading-anchor" href="#two-factor-sign-in" aria-hidden="true" tabindex="-1">#</a>Two-factor sign-in</h2>
+<p>Turn on time-based one-time passwords (TOTP, 6 digits, 30-second period) under <strong>Instance → Sign-in</strong>:</p>
+<ol>
+<li>Click <strong>Set up two-factor</strong> and scan the QR code (or enter the base32 secret) in any authenticator app.</li>
+<li>Enter a 6-digit code from the app along with your current password to enable it.</li>
+<li>Bydel shows <strong>8 single-use recovery codes</strong> once. Save them somewhere safe offline.</li>
+</ol>
+<h3 id="recovery-codes"><a class="heading-anchor" href="#recovery-codes" aria-hidden="true" tabindex="-1">#</a>Recovery codes</h3>
+<p>If you lose your authenticator app, enter one of your recovery codes on the sign-in screen. Each code works once and is consumed atomically. The <strong>Sign-in</strong> screen shows how many recovery codes remain. To get a fresh set, disable and re-enable two-factor sign-in (requires your current password and a valid TOTP or recovery code).</p>
+<h2 id="sign-in-lockout"><a class="heading-anchor" href="#sign-in-lockout" aria-hidden="true" tabindex="-1">#</a>Sign-in lockout</h2>
+<p>Failed admin sign-in attempts are locked out automatically:</p>
+<ul>
+<li><strong>Per client</strong>: 5 failed attempts within 15 minutes locks that client out for 15 minutes (backing off up to 1 hour on repeated lockouts).</li>
+<li><strong>Instance-wide</strong>: 25 failed attempts within 15 minutes across all clients triggers a global lockout.</li>
+<li>IPv6 clients are grouped by their <code>/64</code> prefix so rotating host addresses cannot bypass lockouts or rate limits.</li>
+</ul>
+<h2 id="sign-in-alerts"><a class="heading-anchor" href="#sign-in-alerts" aria-hidden="true" tabindex="-1">#</a>Sign-in alerts</h2>
+<p>Under <strong>Instance → Sign-in</strong> (or <strong>Instance</strong> settings), set a <strong>Security alert email</strong> (<code>alert_email</code>) and enable <strong>Alert on sign-in</strong>. Bydel emails you whenever someone signs in to the admin, and also sends a daily summary if unusual signup activity or anomalies are detected. Leave <code>alert_email</code> blank to turn alerts off.</p>
+<h2 id="sessions"><a class="heading-anchor" href="#sessions" aria-hidden="true" tabindex="-1">#</a>Sessions</h2>
+<p>Admin browser sessions use <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite</code> cookies signed with <code>SESSION_SECRET</code> and tracked in the database.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Allowed range</th></tr></thead>
+<tbody>
+<tr><td>Idle timeout (<code>session_idle_sec</code>)</td><td>24 hours (86,400 s)</td><td>5 minutes to 30 days</td></tr>
+<tr><td>Absolute timeout (<code>session_absolute_sec</code>)</td><td>7 days (604,800 s)</td><td>15 minutes to 30 days</td></tr>
+</tbody>
+</table></div>
+<p>Under <strong>Instance → Sign-in</strong>, you can view active sessions, revoke any single session, or press <strong>Log out everywhere</strong> (<code>POST /api/admin/logout-all</code>) to invalidate all active sessions at once. Changing security settings (password, TOTP, timeouts, alert email) requires re-entering your current password from a browser session.</p>
+<h2 id="admin-api-tokens"><a class="heading-anchor" href="#admin-api-tokens" aria-hidden="true" tabindex="-1">#</a>Admin API tokens</h2>
+<p>Create personal or automation tokens under <strong>Instance → API tokens</strong> (or with <code>bydel login</code> / <code>bydel tokens create</code>). Tokens start with <code>bydel_at_</code>, are shown once at creation, are stored as SHA-256 hashes, and can have an expiration of up to 1 year.</p>
+<p>Every token has a <strong>scope</strong> and an optional <strong>project restriction</strong>:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Scope</th><th scope="col">What it can do</th></tr></thead>
+<tbody>
+<tr><td><code>read</code></td><td>Read projects, subscribers, campaigns, sequences, senders, categories, email dashboard, monitoring and config export. Cannot see raw unsubscribe/confirm tokens in outbox bodies (they are redacted).</td></tr>
+<tr><td><code>draft</code></td><td>Everything in <code>read</code>, plus create/edit campaign drafts, preview and send tests, create/edit draft sequences and test-run them, manage senders/categories/layouts/templates/pages, and dry-run config import. Cannot queue campaigns, activate sequences, add/delete subscribers, or change security settings.</td></tr>
+<tr><td><code>admin</code></td><td>Full Admin API access: manage tokens, projects, connections, subscribers, queue/cancel campaigns, activate/pause/delete sequences, apply config imports, and manage security settings (interactive password/TOTP/session changes still require a browser session).</td></tr>
+</tbody>
+</table></div>
+<p>Restrict a token to a single project (for example <code>--project news</code>) whenever an automation only needs that project. Instance-level endpoints refuse project-restricted tokens with <code>403 project_forbidden</code>.</p>
+<p>Send API keys (<code>bydel_sk_...</code>) are separate from Admin API tokens; they only call <code>POST {p}/v1/send</code> for listed transactional categories. See <a href="/docs/transactional-send-api/">Transactional send API</a>.</p>
+<h2 id="turnstile"><a class="heading-anchor" href="#turnstile" aria-hidden="true" tabindex="-1">#</a>Turnstile</h2>
+<p>Bydel integrates with <a href="https://www.cloudflare.com/products/turnstile/" rel="noopener noreferrer">Cloudflare Turnstile</a> per project under <strong>Project → Security</strong>.</p>
+<ol>
+<li>Create a Turnstile widget in Cloudflare and copy its <strong>Site key</strong> and <strong>Secret key</strong> into your project&#39;s <strong>Security</strong> screen (the secret is encrypted with <code>SECRETS_KEY</code>).</li>
+<li>Choose when Turnstile is required (mode: <code>off</code>, <code>auto</code> or <code>always</code>, plus per-source rules).</li>
+<li>Bydel verifies tokens server-side against Turnstile&#39;s <code>siteverify</code> endpoint, checks that the returned hostname matches your project or allowed website, and rejects replayed tokens for 10 minutes.</li>
+</ol>
+<p>When a project disables double opt-in for a signup source, Bydel turns Turnstile checks on for that source to stop bots from subscribing strangers.</p>
+<p>When an app or API call hits a Turnstile requirement without a token, Bydel returns <code>403 challenge_required</code> with a <code>challenge_url</code> so the app can open the hosted challenge page in a browser.</p>
+<h2 id="attack-mode"><a class="heading-anchor" href="#attack-mode" aria-hidden="true" tabindex="-1">#</a>Attack mode</h2>
+<p>Each project has <strong>attack mode</strong> under <strong>Project → Security</strong>. While attack mode is active, every public signup (including from apps) requires a Turnstile bot check (<code>403 challenge_required</code>).</p>
+<ul>
+<li><strong>Automatic attack mode</strong> is on by default. Bydel compares each 60-second window&#39;s signup count against a rolling 15-window baseline. It trips automatically when signups reach at least <code>20</code> in a minute <strong>and</strong> <code>5x</code> the baseline. It clears automatically after <code>3</code> consecutive calm windows (at or below <code>max(5, 2x baseline)</code>).</li>
+<li><strong>Manual attack mode</strong> can be flipped on or off anytime in the admin UI or via <code>PUT /api/admin/projects/{project}/security/attack-mode</code>. Automatic cooldown never clears a manual switch.</li>
+</ul>
+<h2 id="rate-limits-and-bot-checks"><a class="heading-anchor" href="#rate-limits-and-bot-checks" aria-hidden="true" tabindex="-1">#</a>Rate limits and bot checks</h2>
+<p>Bydel enforces layered rate limits on every public endpoint without storing raw IP addresses (buckets are keyed with an HMAC using <code>SESSION_SECRET</code>, and IPv6 addresses are grouped by <code>/64</code>).</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Endpoint</th><th scope="col">Default per-IP + project (10 min)</th><th scope="col">Default per-project overall (10 min)</th></tr></thead>
+<tbody>
+<tr><td><code>POST /v1/subscribe</code> (no Turnstile token)</td><td>10</td><td>300</td></tr>
+<tr><td><code>POST /v1/subscribe</code> (with Turnstile token)</td><td>30</td><td>300</td></tr>
+<tr><td><code>POST /v1/events</code>, <code>/v1/status</code>, <code>GET /v1/config</code></td><td>120</td><td>2,000</td></tr>
+<tr><td>Instance-wide per-IP public bucket (<code>global:public</code>)</td><td>300 across all projects</td><td>—</td></tr>
+<tr><td>Hosted <code>/subscribe</code> page</td><td>120</td><td>6,000</td></tr>
+<tr><td>Hosted confirm / manage / unsubscribe <code>GET</code></td><td>60</td><td>6,000</td></tr>
+<tr><td>Hosted confirm / manage <code>POST</code></td><td>30</td><td>3,000</td></tr>
+<tr><td>One-click unsubscribe <code>POST</code> (RFC 8058)</td><td>300</td><td>20,000</td></tr>
+</tbody>
+</table></div>
+<p>Additional built-in protections:</p>
+<ul>
+<li><strong>Confirmation throttle</strong>: at most 1 confirmation email per address per project per 24 hours, and at most 3 per address across the whole instance per 24 hours.</li>
+<li><strong>Honeypot (<code>hp</code>) and timing (<code>started_at</code>)</strong>: submissions that fill the hidden <code>hp</code> field or arrive faster than <code>min_submit_ms</code> (default 1,500 ms) are rejected silently.</li>
+<li><strong>Disposable emails</strong>: known throwaway-address domains are blocked (<code>400 disposable_email</code>). Manage extra domains under <code>Instance</code> security settings (<code>/api/admin/security/disposable-domains</code>).</li>
+<li><strong>Allowed websites (CORS)</strong>: browser signups from unlisted origins are rejected (<code>403 origin_not_allowed</code>) and logged on the project&#39;s <strong>Integrate</strong> screen.</li>
+<li><strong>Monitoring</strong>: <strong>Project → Security</strong> shows hourly signups, confirmations, confirmation rate drops, blocked requests by reason, and plain-English anomaly alerts.</li>
+</ul>
+<h2 id="protecting-the-admin-with-a-second-gate"><a class="heading-anchor" href="#protecting-the-admin-with-a-second-gate" aria-hidden="true" tabindex="-1">#</a>Protecting the admin with a second gate</h2>
+<ul>
+<li>On <strong>Cloudflare</strong>, put Cloudflare Access in front of <code>/admin</code>, <code>/setup</code>, <code>/api/admin/*</code> and <code>/api/newsletter/admin/*</code> while leaving public paths open. See <a href="/docs/install-cloudflare/#protect-the-admin-with-cloudflare-access">Installing on Cloudflare</a>.</li>
+<li>On <strong>Node and Docker</strong>, terminate TLS in your reverse proxy, set <code>TRUST_PROXY=true</code> only when the proxy strips client <code>X-Forwarded-*</code> headers, and optionally add IP allow-lists or SSO in front of admin paths. Outbound connections to private networks are blocked by default unless listed in <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>.</li>
+</ul>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/email-dashboard/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Email dashboard</span></a>
+<a class="pager-link is-next" href="/docs/cli/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Command-line tool</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/15-security.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

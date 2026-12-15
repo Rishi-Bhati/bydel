@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="A new Bydel instance guides you through a short setup wizard at /setup. In about five minutes you set a password, name the instance, connect a delivery provider, create your first project and send a test email. This page walks through each step." />
+<title>First-run setup · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">First-run setup</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/" aria-current="page"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 05</p>
+<h1 id="first-run-setup">First-run setup</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#before-you-start">Before you start</a></li>
+<li><a href="#step-1-choose-a-password">Step 1: choose a password</a></li>
+<li><a href="#step-2-name-your-instance">Step 2: name your instance</a></li>
+<li><a href="#step-3-connect-a-delivery-provider">Step 3: connect a delivery provider</a></li>
+<li><a href="#step-4-create-your-first-project">Step 4: create your first project</a></li>
+<li><a href="#step-5-send-a-test-email">Step 5: send a test email</a></li>
+<li><a href="#after-setup">After setup</a></li>
+<li><a href="#what-to-do-next">What to do next</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">A new Bydel instance guides you through a short setup wizard at <code>/setup</code>. In about five minutes you set a password, name the instance, connect a delivery provider, create your first project and send a test email. This page walks through each step.</p>
+<h2 id="before-you-start"><a class="heading-anchor" href="#before-you-start" aria-hidden="true" tabindex="-1">#</a>Before you start</h2>
+<p>You need the address of your instance, for example <code>https://mail.example.com</code> or <code>http://127.0.0.1:8787</code> on your own computer. If you installed on Cloudflare without a custom domain, use the <code>workers.dev</code> address the installer printed.</p>
+<h2 id="step-1-choose-a-password"><a class="heading-anchor" href="#step-1-choose-a-password" aria-hidden="true" tabindex="-1">#</a>Step 1: choose a password</h2>
+<p>Open <code>/admin</code>. Sign in with the default password <code>bydel</code>. Bydel immediately shows <strong>Set your admin password</strong>. Choose a new password of at least 12 characters. A long phrase works well. You cannot use anything else in the admin until you have done this.</p>
+<p>After that, a banner says <strong>First-run setup is not finished</strong>. Click it, or open <code>/setup</code>.</p>
+<blockquote>
+<p><strong>Note:</strong> If you installed on Cloudflare and the default password is still <code>bydel</code>, set your own right away. Anyone who finds your address could sign in with the default until you do.</p>
+</blockquote>
+<h2 id="step-2-name-your-instance"><a class="heading-anchor" href="#step-2-name-your-instance" aria-hidden="true" tabindex="-1">#</a>Step 2: name your instance</h2>
+<p>Enter an <strong>instance name</strong> (for your own reference) and the <strong>public URL</strong>: the address people use to reach Bydel, with no trailing path, for example <code>https://mail.example.com</code>.</p>
+<p>The public URL goes into every link in every email: confirm, unsubscribe and preferences. Get it right. If the installer wrote <code>https://example.com</code> as a placeholder, replace it here.</p>
+<h2 id="step-3-connect-a-delivery-provider"><a class="heading-anchor" href="#step-3-connect-a-delivery-provider" aria-hidden="true" tabindex="-1">#</a>Step 3: connect a delivery provider</h2>
+<p>Pick where Bydel sends mail:</p>
+<ul>
+<li><strong>Outbox</strong> keeps messages inside Bydel so you can read them in the admin. Nothing leaves your server. It is the best choice while you are exploring.</li>
+<li>A real provider: Resend, Postmark, Amazon SES, SendGrid, Mailgun, SMTP or Unsent.</li>
+</ul>
+<p>Fill in the provider&#39;s fields and press <strong>Save &amp; test</strong>. Bydel saves the connection, encrypts the secrets and runs a quick check against the provider. The fields for each provider are in <a href="/docs/delivery-connections/">Delivery connections</a>.</p>
+<p><img src="/docs/images/setup-connection.png" alt="Setup step 3: choose and test a delivery connection" loading="lazy" /></p>
+<p>You can change this later under <strong>Instance → Connections</strong> and add more connections.</p>
+<h2 id="step-4-create-your-first-project"><a class="heading-anchor" href="#step-4-create-your-first-project" aria-hidden="true" tabindex="-1">#</a>Step 4: create your first project</h2>
+<p>A project is one newsletter or product. Enter:</p>
+<ul>
+<li><strong>Slug</strong>: a short identifier of 2 to 32 characters (lowercase letters, digits and hyphens), for example <code>news</code>. It appears in URLs.</li>
+<li><strong>Name</strong>: the display name, for example &quot;Example Letters&quot;.</li>
+<li><strong>Preset</strong>: what to start with.
+<ul>
+<li><code>newsletter</code> creates categories for a typical newsletter (updates, promotions, important and so on).</li>
+<li><code>release</code> creates categories for software releases (<code>release</code>, <code>beta_release</code>) with stable and beta audiences.</li>
+<li><code>empty</code> creates nothing, so you can build everything yourself.</li>
+</ul></li>
+<li><strong>From name</strong>, <strong>From address</strong> and <strong>Reply-To</strong>: the sender the first emails use, for example <code>news@example.com</code>.</li>
+</ul>
+<blockquote>
+<p><strong>Note:</strong> Presets apply only when the project does not exist yet. A fresh instance already has a project called <code>default</code> with its own seeded categories. If you enter <code>default</code> as the slug, the wizard keeps what is there.</p>
+</blockquote>
+<h2 id="step-5-send-a-test-email"><a class="heading-anchor" href="#step-5-send-a-test-email" aria-hidden="true" tabindex="-1">#</a>Step 5: send a test email</h2>
+<p>Enter an address and send a test. With Outbox, open the project&#39;s <strong>Outbox</strong> screen to read it. With a real provider, check the inbox. Then press <strong>Finish setup</strong>.</p>
+<h2 id="after-setup"><a class="heading-anchor" href="#after-setup" aria-hidden="true" tabindex="-1">#</a>After setup</h2>
+<p>The wizard closes for good: <code>/setup</code> now shows &quot;Setup complete&quot; and returns HTTP 410. You can still change everything in the admin.</p>
+<p>Before setup is finished, a signed-in admin can create a one-time link of the form <code>/setup?token=...</code> to hand the wizard to someone else. The link is valid for one hour.</p>
+<h2 id="what-to-do-next"><a class="heading-anchor" href="#what-to-do-next" aria-hidden="true" tabindex="-1">#</a>What to do next</h2>
+<ol>
+<li>Raise the <strong>daily cap</strong> under <strong>Instance</strong> once your provider and domain are ready. It starts at 90 messages a day.</li>
+<li>Turn on <a href="/docs/security/#two-factor-sign-in">two-factor sign-in</a>.</li>
+<li>Add your website to the project&#39;s <strong>Allowed websites</strong> under <strong>Integrate</strong>, then add a signup form. See <a href="/docs/subscribers-and-signup/">Subscribers and signup forms</a>.</li>
+<li>Check the <a href="/docs/email-configuration/">email configuration</a>: sender, layout footer address and categories.</li>
+<li>Take the <a href="/docs/admin-tour/">Admin tour</a>.</li>
+</ol>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/install-node-docker/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Installing on Node and Docker</span></a>
+<a class="pager-link is-next" href="/docs/admin-tour/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Admin tour</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/05-first-run-setup.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

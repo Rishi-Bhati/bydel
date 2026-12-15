@@ -6,8 +6,8 @@
 <meta name="robots" content="noindex, nofollow" />
 <meta name="referrer" content="no-referrer" />
 <meta name="color-scheme" content="dark light" />
-<meta name="description" content="The Bydel user guide. This placeholder is replaced by the full guide; it exists so the /docs site builds." />
-<title>Bydel guide · Bydel docs</title>
+<meta name="description" content="Bydel is an open-source email engine that you run yourself. It collects subscribers through signup forms, sends newsletters and one-off transactional email, and keeps track of consent, bounces and unsubscribes. This guide takes you from &quot;what is this?&quot; to a running installation, and then through every feature." />
+<title>Bydel user guide · Bydel docs</title>
 <link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
 <link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
@@ -24,10 +24,31 @@
 </header>
 <div class="shell">
 <details class="sidebar" id="docs-nav" open>
-<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Bydel guide</span></summary>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Bydel user guide</span></summary>
 <nav aria-label="Guide pages">
 <ol class="nav-list">
-<li><a href="/docs/" aria-current="page"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel guide</span></a></li>
+<li><a href="/docs/" aria-current="page"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
 </ol>
 </nav>
 </details>
@@ -35,13 +56,76 @@
 <main id="main" tabindex="-1">
 <header class="page-head">
 <p class="eyebrow">Guide</p>
-<h1 id="bydel-guide">Bydel guide</h1>
+<h1 id="bydel-user-guide">Bydel user guide</h1>
 </header>
-
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#what-bydel-does">What Bydel does</a></li>
+<li><a href="#where-to-start">Where to start</a></li>
+<li><a href="#table-of-contents">Table of contents</a></li>
+<li><a href="#conventions-used-in-this-guide">Conventions used in this guide</a></li>
+</ol>
+</nav>
 <div class="prose">
-<p class="lead">The Bydel user guide. This placeholder is replaced by the full guide; it exists so the /docs site builds.</p>
+<p class="lead">Bydel is an open-source email engine that you run yourself. It collects subscribers through signup forms, sends newsletters and one-off transactional email, and keeps track of consent, bounces and unsubscribes. This guide takes you from &quot;what is this?&quot; to a running installation, and then through every feature.</p>
+<p>This guide is also served by every Bydel instance at <code>/docs</code>, for example <code>https://mail.example.com/docs</code>.</p>
+<h2 id="what-bydel-does"><a class="heading-anchor" href="#what-bydel-does" aria-hidden="true" tabindex="-1">#</a>What Bydel does</h2>
+<ul>
+<li><strong>Newsletters and campaigns.</strong> Write a message in Markdown, preview it, send yourself a test, then send it now or schedule it.</li>
+<li><strong>Signup forms.</strong> Use the hosted signup page, drop the embed script into any website, or call the API from your own app.</li>
+<li><strong>Double opt-in.</strong> New subscribers confirm by email before they receive anything. You can turn this off per project.</li>
+<li><strong>Sequences.</strong> Automatic series of emails, such as a welcome series, that start when something happens (for example, a subscriber confirms).</li>
+<li><strong>Transactional send API.</strong> Send receipts, password resets and other one-recipient messages from your own code with an API key.</li>
+<li><strong>Many projects in one instance.</strong> Run several newsletters or products from one installation. Each project has its own subscribers, senders, categories, layouts and settings.</li>
+<li><strong>Delivery adapters.</strong> Send through Outbox (a safe local mailbox for testing), Unsent, Resend, Postmark, Amazon SES, SendGrid, Mailgun or any SMTP server. Bounces and complaints come back through webhooks.</li>
+<li><strong>Consent and suppression built in.</strong> Unsubscribe links, one-click unsubscribe headers, a suppression list and daily send caps are on by default.</li>
+<li><strong>Admin UI, CLI and SDKs.</strong> Manage everything in the browser, from a terminal, or from code (TypeScript, Rust, Kotlin/Android).</li>
+<li><strong>Self-hosted.</strong> Runs on Cloudflare Workers with D1, or on Node with SQLite, or in Docker. Licensed AGPL-3.0.</li>
+</ul>
+<h2 id="where-to-start"><a class="heading-anchor" href="#where-to-start" aria-hidden="true" tabindex="-1">#</a>Where to start</h2>
+<ul>
+<li>New here? Read <a href="/docs/what-is-bydel/">What Bydel is</a>, then follow the <a href="/docs/quick-start/">Quick start</a>.</li>
+<li>Ready to deploy? Pick <a href="/docs/install-cloudflare/">Cloudflare</a> or <a href="/docs/install-node-docker/">Node and Docker</a>, then finish with <a href="/docs/first-run-setup/">First-run setup</a>.</li>
+<li>Looking for something specific? Use the table of contents below.</li>
+</ul>
+<h2 id="table-of-contents"><a class="heading-anchor" href="#table-of-contents" aria-hidden="true" tabindex="-1">#</a>Table of contents</h2>
+<ol>
+<li><a href="/docs/what-is-bydel/">What Bydel is</a>: the main ideas and how the pieces fit together.</li>
+<li><a href="/docs/quick-start/">Quick start</a>: run Bydel on your own computer in about five minutes.</li>
+<li><a href="/docs/install-cloudflare/">Installing on Cloudflare</a>: deploy to Workers and D1 with the install script.</li>
+<li><a href="/docs/install-node-docker/">Installing on Node and Docker</a>: run on a server you control.</li>
+<li><a href="/docs/first-run-setup/">First-run setup</a>: the setup wizard, step by step.</li>
+<li><a href="/docs/admin-tour/">Admin tour</a>: every screen in the admin UI.</li>
+<li><a href="/docs/projects/">Projects</a>: running more than one newsletter or product.</li>
+<li><a href="/docs/subscribers-and-signup/">Subscribers and signup forms</a>: forms, double opt-in, preferences, unsubscribe, export and erase.</li>
+<li><a href="/docs/email-configuration/">Email configuration</a>: senders, categories, layouts, templates and pages.</li>
+<li><a href="/docs/campaigns/">Campaigns</a>: drafts, previews, test sends, scheduling and send windows.</li>
+<li><a href="/docs/sequences/">Sequences</a>: automatic email series.</li>
+<li><a href="/docs/transactional-send-api/">Transactional send API</a>: API keys and the send endpoint.</li>
+<li><a href="/docs/delivery-connections/">Delivery connections</a>: each adapter, its settings and its webhooks.</li>
+<li><a href="/docs/email-dashboard/">Email dashboard</a>: delivery results, problems and suppressions.</li>
+<li><a href="/docs/security/">Security</a>: passwords, two-factor sign-in, tokens, attack mode and rate limits.</li>
+<li><a href="/docs/cli/">Command-line tool</a>: the <code>bydel</code> CLI.</li>
+<li><a href="/docs/client-sdks/">Client SDKs and embed script</a>: TypeScript, Rust and Kotlin libraries, plus the website embed script.</li>
+<li><a href="/docs/api-reference/">API reference overview</a>: the public API and the admin API.</li>
+<li><a href="/docs/public-landing-and-docs/">Public landing page and <code>/docs</code></a>: the root landing page, project visibility and the built-in guide.</li>
+<li><a href="/docs/operations/">Backups, upgrades and operations</a>: keeping an instance healthy.</li>
+<li><a href="/docs/troubleshooting-faq/">Troubleshooting and FAQ</a>: common problems and quick answers.</li>
+</ol>
+<p>The machine-readable API descriptions are <a href="https://github.com/Rishi-Bhati/bydel/blob/main/clients/openapi.yaml" rel="noopener noreferrer">clients/openapi.yaml</a> for the public API and <a href="https://github.com/Rishi-Bhati/bydel/blob/main/clients/admin-openapi.yaml" rel="noopener noreferrer">clients/admin-openapi.yaml</a> for the admin API.</p>
+<h2 id="conventions-used-in-this-guide"><a class="heading-anchor" href="#conventions-used-in-this-guide" aria-hidden="true" tabindex="-1">#</a>Conventions used in this guide</h2>
+<ul>
+<li><code>https://mail.example.com</code> stands for your own Bydel address. Replace it with yours.</li>
+<li><code>example.com</code> addresses are placeholders. Never use them for real mail.</li>
+<li><code>{p}</code> stands for a project&#39;s base URL. See <a href="/docs/projects/#project-urls">Projects</a>.</li>
+<li>Commands starting with <code>npm</code> run from the Bydel folder on your computer.</li>
+</ul>
 </div>
-
+<nav class="pager" aria-label="Previous and next page">
+<span class="pager-gap"></span>
+<a class="pager-link is-next" href="/docs/what-is-bydel/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">What Bydel is</span></a>
+</nav>
 <p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/README.md" rel="noopener noreferrer">View this page on GitHub</a></p>
 </main>
 </div>

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="Cloudflare Workers with a D1 database is the recommended home for Bydel. The install.sh script does the whole job: it creates the database, generates secrets, applies migrations and deploys. This page covers the script, the manual steps behind it, a custom domain, and how to protect the admin with Cloudflare Access." />
+<title>Installing on Cloudflare · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Installing on Cloudflare</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/" aria-current="page"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 03</p>
+<h1 id="installing-on-cloudflare">Installing on Cloudflare</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#what-you-need">What you need</a></li>
+<li><a href="#run-the-installer">Run the installer</a></li>
+<li><a href="#what-the-installer-sets-up">What the installer sets up</a></li>
+<li><a href="#custom-domain">Custom domain</a></li>
+<li><a href="#deploying-updates">Deploying updates</a></li>
+<li><a href="#protect-the-admin-with-cloudflare-access">Protect the admin with Cloudflare Access</a></li>
+<li><a href="#running-unsent-alongside-bydel">Running Unsent alongside Bydel</a></li>
+<li><a href="#next-step">Next step</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">Cloudflare Workers with a D1 database is the recommended home for Bydel. The <code>install.sh</code> script does the whole job: it creates the database, generates secrets, applies migrations and deploys. This page covers the script, the manual steps behind it, a custom domain, and how to protect the admin with Cloudflare Access.</p>
+<h2 id="what-you-need"><a class="heading-anchor" href="#what-you-need" aria-hidden="true" tabindex="-1">#</a>What you need</h2>
+<ul>
+<li>A Cloudflare account.</li>
+<li>Node.js 22 or newer, npm and Git.</li>
+<li>Optional: a domain that is on Cloudflare, for a friendly address such as <code>mail.example.com</code>.</li>
+</ul>
+<h2 id="run-the-installer"><a class="heading-anchor" href="#run-the-installer" aria-hidden="true" tabindex="-1">#</a>Run the installer</h2>
+<p>From any folder:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -fsSLO https://raw.githubusercontent.com/Rishi-Bhati/bydel/main/install.sh
+chmod +x install.sh
+./install.sh
+</code></pre></div>
+<p>Or, from a checkout you already cloned:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">./install.sh
+</code></pre></div>
+<p>If the script is not run from inside a Bydel checkout, it clones the repository first. It asks for a Worker name, a D1 database name and an optional custom domain. Press Enter to accept the defaults (both names default to <code>bydel</code>).</p>
+<p>The script then:</p>
+<ol>
+<li>Checks your Node version and runs <code>npm install</code> if needed.</li>
+<li>Checks that you are logged in to Cloudflare (<code>wrangler whoami</code>) and starts <code>wrangler login</code> if you are not.</li>
+<li>Creates the D1 database, or reuses one with the same name.</li>
+<li>Writes <code>wrangler.jsonc</code> for your deployment.</li>
+<li>Generates three secrets and stores them in <code>.env</code>.</li>
+<li>Applies the database migrations to the remote database.</li>
+<li>Uploads the secrets with <code>wrangler secret put</code>.</li>
+<li>Deploys the Worker.</li>
+</ol>
+<p>At the end it prints your setup and admin addresses. Open the admin address and sign in with the default password <code>bydel</code>. Bydel asks you to choose a new one straight away. Then finish the <a href="/docs/first-run-setup/">setup wizard</a>.</p>
+<p>The script is safe to run again. It reuses an existing database and keeps the secrets it already generated.</p>
+<blockquote>
+<p><strong>Note:</strong> <code>.env</code> holds your secrets. It is ignored by git. Back it up somewhere safe. If you lose <code>SECRETS_KEY</code>, the delivery credentials stored in the database can no longer be decrypted and you must enter them again.</p>
+</blockquote>
+<h3 id="options"><a class="heading-anchor" href="#options" aria-hidden="true" tabindex="-1">#</a>Options</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Option</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td><code>--worker-name &lt;name&gt;</code></td><td>Worker name. Default <code>bydel</code>.</td></tr>
+<tr><td><code>--db-name &lt;name&gt;</code></td><td>D1 database name. Default <code>bydel</code>.</td></tr>
+<tr><td><code>--domain &lt;host&gt;</code></td><td>Serve Bydel on this custom domain, for example <code>mail.example.com</code>.</td></tr>
+<tr><td><code>--ref &lt;git-ref&gt;</code></td><td>Use this branch, tag or commit when the script has to clone.</td></tr>
+<tr><td><code>--skip-deploy</code></td><td>Do everything except the final deploy. Run <code>npm run deploy</code> later.</td></tr>
+<tr><td><code>--local-only</code></td><td>Set up for your own computer only. No Cloudflare calls.</td></tr>
+<tr><td><code>--dry-run</code></td><td>Print every step and change nothing.</td></tr>
+<tr><td><code>--yes</code>, <code>-y</code></td><td>Do not ask questions. Use flags and defaults.</td></tr>
+<tr><td><code>--unsent-service &lt;name&gt;</code></td><td>Bind an Unsent Worker that is on the same Cloudflare account.</td></tr>
+<tr><td><code>--with-unsent &lt;path-or-git-url&gt;</code></td><td>Deploy an Unsent Worker as well and connect it to Bydel. Also takes <code>--unsent-worker-name</code>, <code>--unsent-db-name</code>, <code>--unsent-domain</code>, <code>--unsent-ref</code> and <code>--unsent-url</code>.</td></tr>
+</tbody>
+</table></div>
+<p>To see what the installer would do without touching anything:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">./install.sh --dry-run --yes --worker-name my-bydel --domain mail.example.com
+</code></pre></div>
+<h3 id="local-only-mode"><a class="heading-anchor" href="#local-only-mode" aria-hidden="true" tabindex="-1">#</a>Local-only mode</h3>
+<p><code>./install.sh --local-only</code> prepares a copy for your own computer: it writes <code>wrangler.jsonc</code>, creates <code>.dev.vars</code> with fresh secrets, and applies the local migrations. Then run <code>npm run dev</code> and open <code>http://127.0.0.1:8787/setup</code>.</p>
+<h2 id="what-the-installer-sets-up"><a class="heading-anchor" href="#what-the-installer-sets-up" aria-hidden="true" tabindex="-1">#</a>What the installer sets up</h2>
+<h3 id="secrets"><a class="heading-anchor" href="#secrets" aria-hidden="true" tabindex="-1">#</a>Secrets</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Secret</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>SESSION_SECRET</code></td><td>Signs admin session cookies.</td></tr>
+<tr><td><code>MANAGE_SECRET</code></td><td>Signs confirmation, preferences and unsubscribe links.</td></tr>
+<tr><td><code>SECRETS_KEY</code></td><td>Encrypts delivery credentials in the database (AES-256-GCM).</td></tr>
+</tbody>
+</table></div>
+<p>Each is a random 64-character value (<code>openssl rand -hex 32</code>). Changing <code>MANAGE_SECRET</code> makes every previously sent unsubscribe and preferences link stop working, so do not rotate it casually.</p>
+<h3 id="variables"><a class="heading-anchor" href="#variables" aria-hidden="true" tabindex="-1">#</a>Variables</h3>
+<p>These live in <code>wrangler.jsonc</code> under <code>vars</code>:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Variable</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>SITE_ORIGIN</code></td><td>The public address of your instance. Without <code>--domain</code> the installer writes the placeholder <code>https://example.com</code>. Set the real address in setup step 2.</td></tr>
+<tr><td><code>MAIL_MODE</code></td><td><code>outbox</code> keeps mail in the Outbox. Real sending is configured through connections.</td></tr>
+<tr><td><code>MAIL_FROM</code>, <code>MAIL_REPLY_TO</code></td><td>Fallback sender used before you create your own.</td></tr>
+<tr><td><code>MAIL_FOOTER_ADDRESS</code></td><td>Fallback postal address for email footers.</td></tr>
+<tr><td><code>DAILY_SEND_LIMIT</code></td><td>The instance&#39;s starting daily cap. Default <code>90</code>. You can change it later in the admin under <strong>Instance</strong>.</td></tr>
+<tr><td><code>PUBLIC_SIGNUP</code></td><td><code>on</code> allows public signup forms.</td></tr>
+<tr><td><code>ENVIRONMENT</code></td><td>A label shown by <code>/health</code>.</td></tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>Note:</strong> The default daily cap of 90 is very low on purpose, because new sending domains must warm up slowly. Raise it under <strong>Instance</strong> when your provider and domain are ready.</p>
+</blockquote>
+<h3 id="the-schedule"><a class="heading-anchor" href="#the-schedule" aria-hidden="true" tabindex="-1">#</a>The schedule</h3>
+<p><code>wrangler.jsonc</code> contains a cron trigger, <code>*/5 * * * *</code>: Cloudflare runs Bydel&#39;s background job every five minutes. Each run sends queued campaign mail and advances sequences. Each connection sends at most its <strong>max per minute</strong> setting in a run (default 60). In practice a large campaign on Workers goes out at roughly 60 messages per connection every five minutes, so plan time for big lists.</p>
+<h3 id="static-assets"><a class="heading-anchor" href="#static-assets" aria-hidden="true" tabindex="-1">#</a>Static assets</h3>
+<p>The <code>assets</code> block serves the admin UI and sets <code>run_worker_first</code> for <code>/admin</code> and <code>/setup</code>, so that those two paths always go through Bydel&#39;s own code, with its security headers and sign-in checks.</p>
+<h2 id="custom-domain"><a class="heading-anchor" href="#custom-domain" aria-hidden="true" tabindex="-1">#</a>Custom domain</h2>
+<p>Pass <code>--domain mail.example.com</code> to the installer, or add it by hand to <code>wrangler.jsonc</code>:</p>
+<div class="code-block"><span class="code-lang">jsonc</span><pre tabindex="0"><code class="language-jsonc">&quot;routes&quot;: [{ &quot;pattern&quot;: &quot;mail.example.com&quot;, &quot;custom_domain&quot;: true }]
+</code></pre></div>
+<p>Then run <code>npm run deploy</code>. The domain must be on your Cloudflare account. After the first deploy, open the setup wizard and set the <strong>Public URL</strong> to <code>https://mail.example.com</code>.</p>
+<p>To use a different address for a project&#39;s signup pages, see <a href="/docs/projects/#project-urls">Projects</a>.</p>
+<h2 id="deploying-updates"><a class="heading-anchor" href="#deploying-updates" aria-hidden="true" tabindex="-1">#</a>Deploying updates</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
+npm install
+npm run deploy
+</code></pre></div>
+<p><code>npm run deploy</code> applies new database migrations to the remote database first, then deploys the Worker. See <a href="/docs/operations/">Backups, upgrades and operations</a>.</p>
+<h2 id="protect-the-admin-with-cloudflare-access"><a class="heading-anchor" href="#protect-the-admin-with-cloudflare-access" aria-hidden="true" tabindex="-1">#</a>Protect the admin with Cloudflare Access</h2>
+<p>Bydel has its own password, optional two-factor sign-in and lockout. For production, add a second gate with Cloudflare Access (Zero Trust) in front of the admin paths:</p>
+<ul>
+<li><code>/admin</code> and <code>/admin/*</code></li>
+<li><code>/setup</code> and <code>/setup/*</code></li>
+<li><code>/api/admin/*</code></li>
+<li><code>/api/newsletter/admin/*</code></li>
+</ul>
+<p>Leave the public paths open, because forms, email links, webhooks and the health check need them:</p>
+<ul>
+<li><code>/v1/*</code> and <code>/p/*</code></li>
+<li><code>/subscribe*</code>, <code>/unsubscribe</code>, <code>/manage</code></li>
+<li><code>/embed/v1.js</code></li>
+<li><code>/api/webhooks/*</code></li>
+<li><code>/health</code></li>
+</ul>
+<blockquote>
+<p><strong>Note:</strong> The CLI and API tokens call <code>/api/admin/*</code>. If you put Access in front of that path, create an Access service token and send it with your requests, or allow your own network. Otherwise the CLI cannot sign in.</p>
+</blockquote>
+<h2 id="running-unsent-alongside-bydel"><a class="heading-anchor" href="#running-unsent-alongside-bydel" aria-hidden="true" tabindex="-1">#</a>Running Unsent alongside Bydel</h2>
+<p>Unsent is a sibling open-source sending service. If it runs on the same Cloudflare account, <code>--unsent-service &lt;name&gt;</code> or <code>--with-unsent &lt;path-or-git-url&gt;</code> connect the two through a service binding. This is optional. See <a href="/docs/delivery-connections/#unsent">Delivery connections</a> for the adapter settings.</p>
+<h2 id="next-step"><a class="heading-anchor" href="#next-step" aria-hidden="true" tabindex="-1">#</a>Next step</h2>
+<p><a href="/docs/first-run-setup/">First-run setup</a>.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/quick-start/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Quick start</span></a>
+<a class="pager-link is-next" href="/docs/install-node-docker/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Installing on Node and Docker</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/03-install-cloudflare.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

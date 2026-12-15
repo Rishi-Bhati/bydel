@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="This page gets Bydel running on your own computer in about five minutes, so you can look around and send a first test email to the built-in Outbox. Nothing here touches the internet or sends real mail." />
+<title>Quick start · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Quick start</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/" aria-current="page"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 02</p>
+<h1 id="quick-start">Quick start</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#what-you-need">What you need</a></li>
+<li><a href="#1-get-the-code-and-install">1. Get the code and install</a></li>
+<li><a href="#2-create-local-settings">2. Create local settings</a></li>
+<li><a href="#3-create-the-local-database">3. Create the local database</a></li>
+<li><a href="#4-start-bydel">4. Start Bydel</a></li>
+<li><a href="#5-sign-in">5. Sign in</a></li>
+<li><a href="#6-try-a-signup">6. Try a signup</a></li>
+<li><a href="#7-send-a-campaign-to-the-outbox">7. Send a campaign to the Outbox</a></li>
+<li><a href="#where-to-go-next">Where to go next</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">This page gets Bydel running on your own computer in about five minutes, so you can look around and send a first test email to the built-in Outbox. Nothing here touches the internet or sends real mail.</p>
+<h2 id="what-you-need"><a class="heading-anchor" href="#what-you-need" aria-hidden="true" tabindex="-1">#</a>What you need</h2>
+<ul>
+<li>Node.js 22 or newer and npm.</li>
+<li>Git.</li>
+<li>A terminal.</li>
+</ul>
+<h2 id="1-get-the-code-and-install"><a class="heading-anchor" href="#1-get-the-code-and-install" aria-hidden="true" tabindex="-1">#</a>1. Get the code and install</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git clone https://github.com/Rishi-Bhati/bydel.git
+cd bydel
+npm install
+</code></pre></div>
+<h2 id="2-create-local-settings"><a class="heading-anchor" href="#2-create-local-settings" aria-hidden="true" tabindex="-1">#</a>2. Create local settings</h2>
+<p>Bydel runs locally with Cloudflare&#39;s <code>wrangler</code> tool, which simulates Workers and D1 on your computer. Copy the example config and create a file of secrets:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">cp wrangler.example.jsonc wrangler.jsonc
+cat &gt; .dev.vars &lt;&lt;EOF
+SESSION_SECRET=$(openssl rand -hex 32)
+MANAGE_SECRET=$(openssl rand -hex 32)
+SECRETS_KEY=$(openssl rand -hex 32)
+MAIL_MODE=outbox
+SITE_ORIGIN=http://127.0.0.1:8787
+EOF
+</code></pre></div>
+<ul>
+<li><code>SESSION_SECRET</code> signs admin sessions.</li>
+<li><code>MANAGE_SECRET</code> signs unsubscribe, preferences and confirmation links.</li>
+<li><code>SECRETS_KEY</code> encrypts delivery credentials stored in the database.</li>
+<li><code>MAIL_MODE=outbox</code> keeps all mail in the Outbox.</li>
+<li><code>SITE_ORIGIN</code> is the address people use to reach Bydel.</li>
+</ul>
+<blockquote>
+<p><strong>Note:</strong> <code>wrangler.jsonc</code> and <code>.dev.vars</code> are specific to your machine and are not committed to git. Keep it that way.</p>
+<p><strong>Shortcut:</strong> <code>./install.sh --local-only</code> does all of this for you, including the database step below. See <a href="/docs/install-cloudflare/#local-only-mode">Installing on Cloudflare</a>.</p>
+</blockquote>
+<h2 id="3-create-the-local-database"><a class="heading-anchor" href="#3-create-the-local-database" aria-hidden="true" tabindex="-1">#</a>3. Create the local database</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run migrate:local
+</code></pre></div>
+<p>This creates a local SQLite-backed D1 database and applies all of Bydel&#39;s migrations.</p>
+<h2 id="4-start-bydel"><a class="heading-anchor" href="#4-start-bydel" aria-hidden="true" tabindex="-1">#</a>4. Start Bydel</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run dev
+</code></pre></div>
+<p>Open <code>http://127.0.0.1:8787/health</code>. You should see a small JSON document with <code>&quot;ok&quot;:true</code>.</p>
+<h2 id="5-sign-in"><a class="heading-anchor" href="#5-sign-in" aria-hidden="true" tabindex="-1">#</a>5. Sign in</h2>
+<ol>
+<li>Open <code>http://127.0.0.1:8787/admin</code>.</li>
+<li>Sign in with the default password <code>bydel</code>.</li>
+<li>Bydel immediately asks you to choose a new password of at least 12 characters. Do that. Nothing else works until you do.</li>
+</ol>
+<p>After you set a password, a banner says &quot;First-run setup is not finished&quot;. Click it to open the <a href="/docs/first-run-setup/">setup wizard</a>, or carry on below and come back later.</p>
+<h2 id="6-try-a-signup"><a class="heading-anchor" href="#6-try-a-signup" aria-hidden="true" tabindex="-1">#</a>6. Try a signup</h2>
+<p>With the <code>default</code> project in place, send a signup request from the terminal:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -s -X POST http://127.0.0.1:8787/p/default/v1/subscribe \
+  -H &#39;content-type: application/json&#39; \
+  -d &#39;{&quot;email&quot;:&quot;reader@example.com&quot;,&quot;name&quot;:&quot;Sam Reader&quot;}&#39;
+</code></pre></div>
+<p>The answer is <code>{&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code>. In the admin UI open <strong>Outbox</strong> (under the project) and you will find the confirmation email. Open it and click the confirm link, or copy the link into your browser. A page asks you to press a confirm button. After that the subscriber shows as <strong>subscribed</strong> under <strong>Subscribers</strong>.</p>
+<h2 id="7-send-a-campaign-to-the-outbox"><a class="heading-anchor" href="#7-send-a-campaign-to-the-outbox" aria-hidden="true" tabindex="-1">#</a>7. Send a campaign to the Outbox</h2>
+<ol>
+<li>In <strong>Subscribers</strong>, add a few addresses at <code>example.com</code> by hand.</li>
+<li>Open <strong>Campaigns</strong> and start a new draft. Give it a subject and write a short Markdown body.</li>
+<li>Press <strong>Preview</strong>, then <strong>Send test</strong>, and look in the Outbox.</li>
+<li>Press <strong>Queue</strong>. The campaign becomes <code>queued</code>. A background job (the &quot;cron&quot;) sends queued mail. <code>npm run dev</code> does not run it on a timer, so you start it by hand, as shown next.</li>
+</ol>
+<p>While <code>npm run dev</code> is running, trigger the scheduler:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl http://127.0.0.1:8787/cdn-cgi/handler/scheduled
+</code></pre></div>
+<p>The campaign changes to <code>sent</code> and each message appears in the Outbox. Details are in <a href="/docs/campaigns/">Campaigns</a>.</p>
+<h2 id="where-to-go-next"><a class="heading-anchor" href="#where-to-go-next" aria-hidden="true" tabindex="-1">#</a>Where to go next</h2>
+<ul>
+<li><a href="/docs/admin-tour/">Admin tour</a> shows what each screen does.</li>
+<li><a href="/docs/install-cloudflare/">Installing on Cloudflare</a> puts Bydel on the internet.</li>
+<li><a href="/docs/delivery-connections/">Delivery connections</a> explains how to send real mail.</li>
+<li>Reset a forgotten local password with <code>npm run reset-password:local</code>. It clears the stored password so the default <code>bydel</code> works again, and you will be asked to set a new one.</li>
+</ul>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/what-is-bydel/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">What Bydel is</span></a>
+<a class="pager-link is-next" href="/docs/install-cloudflare/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Installing on Cloudflare</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/02-quick-start.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

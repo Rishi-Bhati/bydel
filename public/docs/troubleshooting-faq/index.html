@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="Quick fixes for the most common problems when running Bydel, followed by answers to frequent questions." />
+<title>Troubleshooting and FAQ · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Troubleshooting and FAQ</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/" aria-current="page"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 21</p>
+<h1 id="troubleshooting-and-faq">Troubleshooting and FAQ</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#common-problems">Common problems</a></li>
+<li><a href="#frequently-asked-questions">Frequently asked questions</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">Quick fixes for the most common problems when running Bydel, followed by answers to frequent questions.</p>
+<h2 id="common-problems"><a class="heading-anchor" href="#common-problems" aria-hidden="true" tabindex="-1">#</a>Common problems</h2>
+<h3 id="campaigns-stay-queued-and-nothing-sends"><a class="heading-anchor" href="#campaigns-stay-queued-and-nothing-sends" aria-hidden="true" tabindex="-1">#</a>Campaigns stay <code>queued</code> and nothing sends</h3>
+<ul>
+<li><strong>Local dev (<code>npm run dev</code>)</strong>: Wrangler does not run cron triggers automatically on a timer. Trigger the scheduler by hand with <code>curl http://127.0.0.1:8787/cdn-cgi/handler/scheduled</code>.</li>
+<li><strong>Send window</strong>: check <strong>Project → Settings → Send window</strong>. Campaigns and sequences wait until the configured days and hours open.</li>
+<li><strong>Daily cap reached</strong>: the default instance daily cap is <code>90</code>. Raise it under <strong>Instance</strong> (and check the connection&#39;s daily cap and the project&#39;s or category&#39;s daily share).</li>
+<li><strong>Queue high water (Unsent)</strong>: if you use Unsent, batches pause while Unsent&#39;s queue depth is above <code>queue_high_water</code> (default <code>500</code>).</li>
+</ul>
+<h3 id="mail-goes-to-outbox-instead-of-real-inboxes"><a class="heading-anchor" href="#mail-goes-to-outbox-instead-of-real-inboxes" aria-hidden="true" tabindex="-1">#</a>Mail goes to Outbox instead of real inboxes</h3>
+<p>New instances default to the built-in <strong>Outbox</strong> connection so you cannot email real people by accident. Add a real delivery connection under <strong>Instance → Connections</strong>, test it, and set it as the default (or assign it to the project or sender).</p>
+<h3 id="sender_not_checked-or-sender_rejected"><a class="heading-anchor" href="#sender_not_checked-or-sender_rejected" aria-hidden="true" tabindex="-1">#</a><code>sender_not_checked</code> or <code>sender_rejected</code></h3>
+<p>Bydel refuses real sends until the sender passes a provider check. Open <strong>Project → Senders</strong> and click <strong>Check</strong> on the sender. If it fails:</p>
+<ul>
+<li>Confirm your sending domain (SPF, DKIM, DMARC) or sender identity is verified at your provider.</li>
+<li>Confirm your provider API key has the read permissions needed for sender checks (for example <code>ses:GetEmailIdentity</code> on SES, Account API token on Postmark, or Sender Verification / Domain Authentication read on SendGrid).</li>
+<li>On Amazon SES, check whether your AWS account is still in the SES sandbox.</li>
+</ul>
+<h3 id="403-origin_not_allowed-on-signup-forms"><a class="heading-anchor" href="#403-origin_not_allowed-on-signup-forms" aria-hidden="true" tabindex="-1">#</a><code>403 origin_not_allowed</code> on signup forms</h3>
+<p>Browser requests to <code>{p}/v1/subscribe</code> or <code>{p}/embed/v1.js</code> must come from an origin listed in <strong>Project → Integrate → Allowed websites</strong>. Add the exact origin including scheme and port if non-standard (for example <code>https://www.example.com</code>, with no trailing slash). Check <strong>Blocked origins</strong> on the <strong>Integrate</strong> screen to see the exact origin Bydel received.</p>
+<h3 id="403-challenge_required-on-signups"><a class="heading-anchor" href="#403-challenge_required-on-signups" aria-hidden="true" tabindex="-1">#</a><code>403 challenge_required</code> on signups</h3>
+<p>Bydel is asking for a Turnstile bot check because:</p>
+<ul>
+<li>Turnstile is enabled for that source,</li>
+<li>confirmation (double opt-in) is turned off for that source, or</li>
+<li><strong>Attack mode</strong> (automatic or manual) is active under <strong>Project → Security</strong>.</li>
+</ul>
+<p>Web forms complete the Turnstile widget inline. Apps using the SDKs open the returned <code>challenge_url</code> in a browser and then call <code>sync()</code> again.</p>
+<h3 id="connection-shows-degraded-on-the-email-dashboard"><a class="heading-anchor" href="#connection-shows-degraded-on-the-email-dashboard" aria-hidden="true" tabindex="-1">#</a>Connection shows <code>degraded</code> on the email dashboard</h3>
+<p>For adapters that support webhooks, Bydel marks a connection <strong>degraded</strong> if no webhook has arrived in 24 hours. Check:</p>
+<ul>
+<li>The webhook URL at your provider matches <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code>.</li>
+<li>The webhook signing secret (or Basic Auth credentials for Postmark, or public key for SendGrid) saved in Bydel matches the provider.</li>
+<li><code>/api/webhooks/*</code> is <strong>not</strong> blocked by Cloudflare Access or a reverse proxy login wall.</li>
+</ul>
+<h3 id="rate-limits-or-lockouts-affect-everyone-on-node-or-docker"><a class="heading-anchor" href="#rate-limits-or-lockouts-affect-everyone-on-node-or-docker" aria-hidden="true" tabindex="-1">#</a>Rate limits or lockouts affect everyone on Node or Docker</h3>
+<p>If Bydel runs behind nginx, Caddy or a load balancer and <code>TRUST_PROXY</code> is off, every visitor appears to come from the proxy&#39;s IP address. Set <code>TRUST_PROXY=true</code> in the environment and ensure your proxy strips any <code>X-Forwarded-For</code> header sent by clients.</p>
+<h3 id="outbound-connection-refused-on-node-or-docker"><a class="heading-anchor" href="#outbound-connection-refused-on-node-or-docker" aria-hidden="true" tabindex="-1">#</a>Outbound connection refused on Node or Docker</h3>
+<p>To prevent SSRF, the Node runtime blocks outbound requests to private and loopback addresses by default. If you intentionally connect to an internal mail relay or local service, list its hostname in <code>BYDEL_ALLOW_PRIVATE_HOSTS</code> (or use <code>UNSENT_URL</code> for an internal Unsent container).</p>
+<h3 id="forgot-the-admin-password"><a class="heading-anchor" href="#forgot-the-admin-password" aria-hidden="true" tabindex="-1">#</a>Forgot the admin password</h3>
+<p>Run <code>npm run reset-password:remote</code> (Cloudflare) or <code>npm run reset-password:local</code> (local dev), then sign in with <code>bydel</code> and choose a new password. See <a href="/docs/operations/#resetting-a-forgotten-admin-password">Backups, upgrades and operations</a>.</p>
+<h2 id="frequently-asked-questions"><a class="heading-anchor" href="#frequently-asked-questions" aria-hidden="true" tabindex="-1">#</a>Frequently asked questions</h2>
+<h3 id="can-i-run-several-newsletters-from-one-installation"><a class="heading-anchor" href="#can-i-run-several-newsletters-from-one-installation" aria-hidden="true" tabindex="-1">#</a>Can I run several newsletters from one installation?</h3>
+<p>Yes. Create one <a href="/docs/projects/">project</a> per newsletter or product. Subscribers, senders, categories, layouts, campaigns, sequences and send API keys are isolated per project, while delivery connections and hard-bounce/complaint suppressions are shared.</p>
+<h3 id="can-i-import-subscribers-from-a-csv"><a class="heading-anchor" href="#can-i-import-subscribers-from-a-csv" aria-hidden="true" tabindex="-1">#</a>Can I import subscribers from a CSV?</h3>
+<p>There is no CSV import button in the admin UI. Add consented subscribers with <code>bydel subscribers add &lt;email&gt; --consented -p &lt;project&gt;</code> or through the Admin API (<code>POST /api/admin/projects/{project}/subscribers</code>). Only add people who consented to hear from you.</p>
+<h3 id="can-i-send-newsletters-through-the-transactional-send-api"><a class="heading-anchor" href="#can-i-send-newsletters-through-the-transactional-send-api" aria-hidden="true" tabindex="-1">#</a>Can I send newsletters through the transactional send API?</h3>
+<p>No. <code>POST {p}/v1/send</code> only accepts <code>transactional</code> categories and a single recipient. Topic and important mail must go through <a href="/docs/campaigns/">Campaigns</a> or <a href="/docs/sequences/">Sequences</a> so unsubscribe links, <code>List-Unsubscribe</code> headers and topic preferences are enforced.</p>
+<h3 id="why-does-confirmation-open-a-page-with-a-button-instead-of-confirming-immediately"><a class="heading-anchor" href="#why-does-confirmation-open-a-page-with-a-button-instead-of-confirming-immediately" aria-hidden="true" tabindex="-1">#</a>Why does confirmation open a page with a button instead of confirming immediately?</h3>
+<p>Corporate mail filters and link scanners often fetch every URL in an incoming email automatically. Requiring a button press on the confirmation page stops scanners from confirming subscriptions without the person&#39;s consent.</p>
+<h3 id="can-i-use-bydel-without-buying-a-sending-domain"><a class="heading-anchor" href="#can-i-use-bydel-without-buying-a-sending-domain" aria-hidden="true" tabindex="-1">#</a>Can I use Bydel without buying a sending domain?</h3>
+<p>Yes, for small personal lists you can use the <a href="/docs/delivery-connections/#smtp">SMTP adapter</a> with an existing mailbox such as Gmail (using an App Password). Because SMTP has no bounce or complaint webhooks, move to a dedicated domain and provider once your list grows.</p>
+<h3 id="does-bydel-track-opens-and-clicks-by-default"><a class="heading-anchor" href="#does-bydel-track-opens-and-clicks-by-default" aria-hidden="true" tabindex="-1">#</a>Does Bydel track opens and clicks by default?</h3>
+<p>Bydel does not inject tracking pixels or rewrite links in your emails. If your delivery provider reports open or click events via webhooks, Bydel records them, and you can turn provider-side tracking off at your provider.</p>
+<h3 id="what-license-is-bydel-under"><a class="heading-anchor" href="#what-license-is-bydel-under" aria-hidden="true" tabindex="-1">#</a>What license is Bydel under?</h3>
+<p>The Bydel server and Rust client are licensed under <strong>AGPL-3.0-only</strong>. The TypeScript (<code>bydel-client</code>) and Kotlin/Android (<code>bydel-client</code>, <code>bydel-client-android</code>) client libraries are licensed under <strong>MIT</strong> so apps can embed them freely.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/operations/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Backups, upgrades and operations</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/21-troubleshooting-faq.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

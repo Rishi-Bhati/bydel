@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="A campaign is a one-off message that goes to many subscribers, such as a newsletter issue or a release announcement. You write it in Markdown, preview it, send yourself a test, then send it now or schedule it. This page walks through the whole life of a campaign and explains the limits that decide how fast it goes out." />
+<title>Campaigns · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Campaigns</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/" aria-current="page"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 10</p>
+<h1 id="campaigns">Campaigns</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#create-a-draft">Create a draft</a></li>
+<li><a href="#preview">Preview</a></li>
+<li><a href="#test-sends">Test sends</a></li>
+<li><a href="#queue-and-send">Queue and send</a></li>
+<li><a href="#scheduling">Scheduling</a></li>
+<li><a href="#re-confirmation-campaigns">Re-confirmation campaigns</a></li>
+<li><a href="#campaigns-from-the-command-line">Campaigns from the command line</a></li>
+<li><a href="#checklist-before-you-press-queue">Checklist before you press Queue</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">A campaign is a one-off message that goes to many subscribers, such as a newsletter issue or a release announcement. You write it in Markdown, preview it, send yourself a test, then send it now or schedule it. This page walks through the whole life of a campaign and explains the limits that decide how fast it goes out.</p>
+<h2 id="create-a-draft"><a class="heading-anchor" href="#create-a-draft" aria-hidden="true" tabindex="-1">#</a>Create a draft</h2>
+<p>Open <strong>Campaigns</strong> in a project and start a new campaign. Fill in:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><strong>Subject</strong></td><td>The subject line.</td></tr>
+<tr><td><strong>Preview text</strong></td><td>The short text many inboxes show after the subject.</td></tr>
+<tr><td><strong>Category</strong></td><td>Which kind of mail this is. Only <code>topic</code> and <code>important</code> categories can be used for campaigns. This decides who receives it.</td></tr>
+<tr><td><strong>Layout</strong></td><td>The frame around the message. Leave it to use the category&#39;s or the project&#39;s layout.</td></tr>
+<tr><td><strong>Body</strong></td><td>The message, in <a href="/docs/email-configuration/#writing-in-markdown">Markdown</a>.</td></tr>
+<tr><td><strong>Schedule</strong></td><td>Optional. A date and time in UTC (ISO-8601, for example <code>2027-01-15T09:00:00Z</code>). It must be in the future and at most one year ahead. Leave it blank to send as soon as you queue it.</td></tr>
+<tr><td><strong>Audience</strong></td><td><code>all</code>, <code>stable</code> or <code>beta</code>. Only shown for projects that have release categories.</td></tr>
+<tr><td><strong>Platform</strong></td><td>Limits the campaign to subscribers of one platform. Only shown for projects with release categories.</td></tr>
+</tbody>
+</table></div>
+<p><img src="/docs/images/admin-campaign.png" alt="The campaign editor with a draft" loading="lazy" /></p>
+<p><strong>Save draft</strong> keeps your work. Nothing is sent. A draft can be edited and deleted freely.</p>
+<h3 id="who-receives-it"><a class="heading-anchor" href="#who-receives-it" aria-hidden="true" tabindex="-1">#</a>Who receives it</h3>
+<p>A campaign goes to subscribers who are <strong>subscribed</strong>, are not suppressed, and:</p>
+<ul>
+<li>for a <code>topic</code> category: have that topic switched on,</li>
+<li>for an <code>important</code> category: every subscribed address,</li>
+<li>optionally narrowed by audience and platform.</li>
+</ul>
+<p>Addresses on the suppression list are skipped.</p>
+<h2 id="preview"><a class="heading-anchor" href="#preview" aria-hidden="true" tabindex="-1">#</a>Preview</h2>
+<p><strong>Preview</strong> renders the message with the chosen layout and shows both the HTML and the text version, plus the final values Bydel resolved for sender, layout and category. Check that the unsubscribe and footer lines are present and that links work.</p>
+<h2 id="test-sends"><a class="heading-anchor" href="#test-sends" aria-hidden="true" tabindex="-1">#</a>Test sends</h2>
+<p><strong>Send test</strong> delivers the message to an address you choose with a banner marking it as a test. Test sends do not need the sender to have passed its check. If you use an Outbox connection, find the result on the project&#39;s <strong>Outbox</strong> screen.</p>
+<p>Always send yourself a test before you queue a campaign.</p>
+<h2 id="queue-and-send"><a class="heading-anchor" href="#queue-and-send" aria-hidden="true" tabindex="-1">#</a>Queue and send</h2>
+<p><strong>Queue</strong> locks in the audience and puts the campaign in line. Its status moves through:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Status</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>draft</code></td><td>Being written. Nothing sent.</td></tr>
+<tr><td><code>queued</code></td><td>Accepted. Waiting for its turn or for its scheduled time.</td></tr>
+<tr><td><code>sending</code></td><td>Messages are going out.</td></tr>
+<tr><td><code>sent</code></td><td>Every recipient has been handled.</td></tr>
+<tr><td><code>cancelled</code></td><td>Stopped before it finished.</td></tr>
+</tbody>
+</table></div>
+<p>If the audience turns out to be empty, Bydel refuses to queue the campaign (<code>409 no_recipients</code>). The API accepts <code>allow_empty</code> if you really want that.</p>
+<p>You can <strong>cancel</strong> a campaign that has not finished. Messages already handed to the provider cannot be recalled. A campaign that is already <code>sent</code> cannot be cancelled.</p>
+<h3 id="how-fast-it-goes-out"><a class="heading-anchor" href="#how-fast-it-goes-out" aria-hidden="true" tabindex="-1">#</a>How fast it goes out</h3>
+<p>Bydel does not send everything at once. A background job runs and sends a batch each time it runs. How much goes out is limited by:</p>
+<ul>
+<li><strong>The connection&#39;s pace.</strong> Each connection has a <code>max_per_minute</code> setting, 60 by default. The job sends up to that many through each connection per run. On Cloudflare the job runs every five minutes, so expect roughly 60 messages per connection every five minutes. On Node and Docker it runs every minute.</li>
+<li><strong>The daily cap.</strong> The instance has a daily limit (default 90 messages, raised under <strong>Instance</strong>). Each connection has its own daily cap, and each project and category can have a share of it. Part of the cap is held back for immediate mail (confirmations and transactional messages), so a big campaign cannot starve them.</li>
+<li><strong>The send window</strong>, described next.</li>
+</ul>
+<p>When a limit stops a campaign, it carries on as soon as the limit allows again.</p>
+<blockquote>
+<p><strong>Note:</strong> The default daily cap of 90 is a deliberately cautious starting point. If you have a list of a few thousand people, raise <strong>Instance → daily cap</strong> and the connection&#39;s own daily cap first, and warm up gradually with your provider.</p>
+</blockquote>
+<h3 id="send-windows"><a class="heading-anchor" href="#send-windows" aria-hidden="true" tabindex="-1">#</a>Send windows</h3>
+<p>A <strong>send window</strong> says when campaigns and sequences may go out, so that mail does not land at 3 a.m. Set it in <strong>Settings → Send window</strong>:</p>
+<ul>
+<li>the days of the week (0 is Sunday through 6 is Saturday),</li>
+<li>a start hour and an end hour,</li>
+<li>a time zone, such as <code>Europe/Oslo</code> (an IANA name).</li>
+</ul>
+<p>Outside the window, campaigns and sequence steps wait. They continue when the window opens. The window does <strong>not</strong> delay transactional mail, confirmations or test sends.</p>
+<h2 id="scheduling"><a class="heading-anchor" href="#scheduling" aria-hidden="true" tabindex="-1">#</a>Scheduling</h2>
+<p>Set <strong>Schedule</strong> before you queue. The campaign stays <code>queued</code> until that time. If a send window is on, sending waits for the window to open.</p>
+<h2 id="re-confirmation-campaigns"><a class="heading-anchor" href="#re-confirmation-campaigns" aria-hidden="true" tabindex="-1">#</a>Re-confirmation campaigns</h2>
+<p>If some of your subscribers joined without double opt-in (added by hand, or through a source where confirmation was off), you can ask those people to confirm that they still want your mail. A <strong>re-confirm campaign</strong> sends each such subscriber a personal confirmation link and a deadline. People who confirm are kept. When the deadline passes, whoever has not confirmed can be unsubscribed.</p>
+<p>Re-confirm campaigns are available through the admin API:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Request</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>POST /api/admin/projects/{project}/reconfirm</code></td><td>Start one. Body fields: <code>subject</code>, <code>body_md</code>, <code>deadline_days</code> (1 to 90, default 14) and <code>auto_unsubscribe</code> (true or false).</td></tr>
+<tr><td><code>GET /api/admin/projects/{project}/reconfirm</code></td><td>List them.</td></tr>
+<tr><td><code>GET /api/admin/projects/{project}/reconfirm/{id}</code></td><td>See progress.</td></tr>
+<tr><td><code>POST /api/admin/projects/{project}/reconfirm/{id}/finalize</code></td><td>Unsubscribe everyone who did not confirm. Refused before the deadline unless the body says <code>{&quot;force&quot;:true}</code>.</td></tr>
+<tr><td><code>POST /api/admin/projects/{project}/reconfirm/{id}/cancel</code></td><td>Cancel it.</td></tr>
+</tbody>
+</table></div>
+<p>It targets subscribers who joined without double opt-in, up to 5,000 per run. With <code>auto_unsubscribe</code> on, Bydel finalizes it for you after the deadline.</p>
+<h2 id="campaigns-from-the-command-line"><a class="heading-anchor" href="#campaigns-from-the-command-line" aria-hidden="true" tabindex="-1">#</a>Campaigns from the command line</h2>
+<p>You can write campaign files and push them from a terminal or a script. See <a href="/docs/cli/#campaigns">Command-line tool</a>.</p>
+<h2 id="checklist-before-you-press-queue"><a class="heading-anchor" href="#checklist-before-you-press-queue" aria-hidden="true" tabindex="-1">#</a>Checklist before you press Queue</h2>
+<ol>
+<li>The sender has passed its check.</li>
+<li>The layout shows an unsubscribe link and your postal address.</li>
+<li>You read the preview and the test email.</li>
+<li>The daily cap is high enough for the audience.</li>
+<li>The connection is a real provider, not Outbox, unless you are testing.</li>
+</ol>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/email-configuration/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Email configuration</span></a>
+<a class="pager-link is-next" href="/docs/sequences/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Sequences</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/10-campaigns.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

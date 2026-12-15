@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="Bydel ships official client libraries for TypeScript/JavaScript, Rust and Kotlin/Android, plus a drop-in embed script for any website. All three SDKs implement the same state machine, storage format, offline queue and privacy rules, so your app only has to draw its own UI." />
+<title>Client SDKs and embed script · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Client SDKs and embed script</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/" aria-current="page"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 17</p>
+<h1 id="client-sdks-and-embed-script">Client SDKs and embed script</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#what-every-sdk-handles-for-you">What every SDK handles for you</a></li>
+<li><a href="#typescript-and-javascript-bydel-client">TypeScript and JavaScript (bydel-client)</a></li>
+<li><a href="#rust-bydel-client">Rust (bydel-client)</a></li>
+<li><a href="#kotlin-and-android-bydel-client">Kotlin and Android (bydel-client)</a></li>
+<li><a href="#embed-script">Embed script</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">Bydel ships official client libraries for TypeScript/JavaScript, Rust and Kotlin/Android, plus a drop-in embed script for any website. All three SDKs implement the same state machine, storage format, offline queue and privacy rules, so your app only has to draw its own UI.</p>
+<h2 id="what-every-sdk-handles-for-you"><a class="heading-anchor" href="#what-every-sdk-handles-for-you" aria-hidden="true" tabindex="-1">#</a>What every SDK handles for you</h2>
+<ul>
+<li><strong>Prompt state machine</strong>: <code>not_asked</code>, <code>later</code>, <code>never</code>, <code>pending</code> and <code>subscribed</code>.</li>
+<li><strong>Server-driven timing</strong>: honours the project&#39;s <code>prompt_policy</code> (<code>first_ask_after_days</code>, <code>reask_after_days</code>, <code>max_asks</code>) and public signup switch.</li>
+<li><strong>Daily config sync</strong>: <code>sync()</code> refreshes <code>GET /v1/config</code> (and <code>POST /v1/status</code> while pending or subscribed) at most once every 24 hours using <code>ETag</code>, with clock-skew safety.</li>
+<li><strong>Offline queue and backoff</strong>: queues failed signups and events (up to 50 items) and retries with exponential backoff (<code>min(24h, 60s * 2^(attempt-1))</code>), <code>Retry-After</code> and jitter, dropping after 10 attempts.</li>
+<li><strong>Bot-check handoff</strong>: when the server returns <code>403 challenge_required</code>, opens <code>challenge_url</code> in a browser so the user can complete Turnstile.</li>
+<li><strong>Privacy by design</strong>: generates a random local UUID v4 <code>install_id</code> (never a hardware or account id), lets you disable anonymous funnel events (<code>prompt_shown</code>, <code>prompt_deferred</code>, <code>prompt_never</code>, <code>settings_opened</code>), and drops email addresses from local storage as soon as the server accepts the signup.</li>
+</ul>
+<h2 id="typescript-and-javascript-bydel-client"><a class="heading-anchor" href="#typescript-and-javascript-bydel-client" aria-hidden="true" tabindex="-1">#</a>TypeScript and JavaScript (<code>bydel-client</code>)</h2>
+<p>Zero runtime dependencies (~4.6 KB gzipped core ESM), MIT licensed. Works in browsers, Electron and Node.js, with an optional React component.</p>
+<h3 id="install"><a class="heading-anchor" href="#install" aria-hidden="true" tabindex="-1">#</a>Install</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm install bydel-client
+</code></pre></div>
+<h3 id="browser-usage"><a class="heading-anchor" href="#browser-usage" aria-hidden="true" tabindex="-1">#</a>Browser usage</h3>
+<div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel, localStorageStorage } from &quot;bydel-client&quot;;
+
+const bydel = new Bydel({
+  projectUrl: &quot;https://mail.example.com/p/news&quot;,
+  platform: &quot;website&quot;,
+  storage: localStorageStorage(),
+});
+
+await bydel.sync();
+
+if (bydel.prompt.shouldAsk({ goodMoment: true })) {
+  bydel.prompt.shown();
+}
+
+const result = await bydel.prompt.subscribe({
+  email: &quot;reader@example.com&quot;,
+  name: &quot;Sam&quot;,
+});
+</code></pre></div>
+<h3 id="nodejs-and-electron"><a class="heading-anchor" href="#nodejs-and-electron" aria-hidden="true" tabindex="-1">#</a>Node.js and Electron</h3>
+<p>Use <code>fileStorage(path)</code> from <code>bydel-client/node</code> and pass <code>openUrl</code> (for example Electron&#39;s <code>shell.openExternal</code>) to handle <code>challenge_required</code>:</p>
+<div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel } from &quot;bydel-client&quot;;
+import { fileStorage } from &quot;bydel-client/node&quot;;
+
+const bydel = new Bydel({
+  projectUrl: &quot;https://mail.example.com/p/news&quot;,
+  platform: &quot;linux&quot;,
+  version: &quot;1.4.0&quot;,
+  buildChannel: &quot;stable&quot;,
+  storage: fileStorage(&quot;bydel-state.json&quot;),
+  openUrl: (url) =&gt; {
+    // Open url in the user&#39;s browser
+  },
+});
+
+await bydel.sync();
+</code></pre></div>
+<h3 id="react-bydel-clientreact"><a class="heading-anchor" href="#react-bydel-clientreact" aria-hidden="true" tabindex="-1">#</a>React (<code>bydel-client/react</code>)</h3>
+<p><code>&lt;BydelPrompt&gt;</code> renders an accessible, keyboard-usable prompt (or accepts a <code>children</code> render prop for headless styling):</p>
+<div class="code-block"><span class="code-lang">tsx</span><pre tabindex="0"><code class="language-tsx">import { BydelPrompt } from &quot;bydel-client/react&quot;;
+
+export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
+  return (
+    &lt;BydelPrompt
+      client={bydel}
+      goodMoment={true}
+      onSubscribe={(res) =&gt; console.log(res)}
+    /&gt;
+  );
+}
+</code></pre></div>
+<h2 id="rust-bydel-client"><a class="heading-anchor" href="#rust-bydel-client" aria-hidden="true" tabindex="-1">#</a>Rust (<code>bydel-client</code>)</h2>
+<p>Requires Rust 1.75 or newer, AGPL-3.0-only licensed. Has no required HTTP dependency; enable the optional <code>ureq</code> feature for a built-in blocking transport, or implement the single-method <code>HttpClient</code> trait for your own stack (such as <code>reqwest</code>).</p>
+<h3 id="install-1"><a class="heading-anchor" href="#install-1" aria-hidden="true" tabindex="-1">#</a>Install</h3>
+<div class="code-block"><span class="code-lang">toml</span><pre tabindex="0"><code class="language-toml">[dependencies]
+bydel-client = { version = &quot;0.1&quot;, features = [&quot;ureq&quot;] }
+</code></pre></div>
+<h3 id="usage"><a class="heading-anchor" href="#usage" aria-hidden="true" tabindex="-1">#</a>Usage</h3>
+<div class="code-block"><span class="code-lang">rust</span><pre tabindex="0"><code class="language-rust">use bydel_client::{BuildChannel, Bydel, FileStorage, SubscribeParams, SubscribeResult, UreqClient};
+
+let mut bydel = Bydel::builder()
+    .project_url(&quot;https://mail.example.com/p/news&quot;)
+    .platform(&quot;linux&quot;)
+    .version(&quot;1.4.0&quot;)
+    .build_channel(BuildChannel::Stable)
+    .storage(FileStorage::new(app_data_dir.join(&quot;bydel.json&quot;)))
+    .http(UreqClient::new())
+    .build();
+
+bydel.sync();
+
+if bydel.prompt().should_ask(true) {
+    bydel.prompt().shown();
+}
+
+match bydel.prompt().subscribe(SubscribeParams::new(&quot;reader@example.com&quot;)) {
+    SubscribeResult::Success { next } =&gt; {
+        // CheckEmail or Done
+    }
+    SubscribeResult::Queued =&gt; {
+        // Offline or retryable error; flushed on next sync()
+    }
+    SubscribeResult::ChallengeRequired { challenge_url } =&gt; {
+        // Open challenge_url in a browser, then call bydel.sync_force()
+    }
+    SubscribeResult::Error { error, .. } =&gt; {
+        // Permanent rejection (for example invalid_email or signup_closed)
+    }
+}
+</code></pre></div>
+<p>Disable anonymous funnel events with <code>.events(false)</code> on the builder.</p>
+<h2 id="kotlin-and-android-bydel-client"><a class="heading-anchor" href="#kotlin-and-android-bydel-client" aria-hidden="true" tabindex="-1">#</a>Kotlin and Android (<code>bydel-client</code>)</h2>
+<p>Zero external runtime dependencies, MIT licensed. Ships two modules via JitPack:</p>
+<ul>
+<li><code>bydel-client</code> (<code>:core</code>): pure JVM / Kotlin stdlib (<code>Bydel</code>, <code>HttpUrlConnectionClient</code>, <code>FileStorage</code>, <code>MemoryStorage</code>).</li>
+<li><code>bydel-client-android</code> (<code>:android</code>, <code>minSdk 21</code>): adds <code>SharedPreferencesStorage</code>, <code>BydelAndroid.create</code>, and browser handoff for <code>challenge_required</code>.</li>
+</ul>
+<h3 id="install-gradle--jitpack"><a class="heading-anchor" href="#install-gradle--jitpack" aria-hidden="true" tabindex="-1">#</a>Install (Gradle / JitPack)</h3>
+<p>Add JitPack to <code>settings.gradle.kts</code>, then add the dependency using a <code>kotlin-v&lt;semver&gt;</code> tag:</p>
+<div class="code-block"><span class="code-lang">kotlin</span><pre tabindex="0"><code class="language-kotlin">dependencies {
+    implementation(&quot;com.github.Rishi-Bhati.bydel:bydel-client-android:kotlin-v0.1.0&quot;)
+    // or pure JVM / Desktop Kotlin:
+    // implementation(&quot;com.github.Rishi-Bhati.bydel:bydel-client:kotlin-v0.1.0&quot;)
+}
+</code></pre></div>
+<p>Ensure <code>AndroidManifest.xml</code> declares <code>&lt;uses-permission android:name=&quot;android.permission.INTERNET&quot; /&gt;</code>.</p>
+<h3 id="android-usage"><a class="heading-anchor" href="#android-usage" aria-hidden="true" tabindex="-1">#</a>Android usage</h3>
+<div class="code-block"><span class="code-lang">kotlin</span><pre tabindex="0"><code class="language-kotlin">import com.bydel.client.BuildChannel
+import com.bydel.client.BydelAndroid
+import com.bydel.client.SubscribeParams
+import com.bydel.client.SubscribeResult
+
+val bydel = BydelAndroid.create(
+    context = applicationContext,
+    projectUrl = &quot;https://mail.example.com/p/news&quot;,
+    buildChannel = BuildChannel.STABLE,
+)
+
+// Run sync() and subscribe() off the main thread (for example Dispatchers.IO):
+bydel.sync()
+
+if (bydel.prompt.shouldAsk(goodMoment = true)) {
+    bydel.prompt.shown()
+}
+
+when (val result = bydel.prompt.subscribe(SubscribeParams(email = &quot;reader@example.com&quot;))) {
+    is SubscribeResult.Success -&gt; { /* CHECK_EMAIL or DONE */ }
+    SubscribeResult.Queued -&gt; { /* Retried on next sync() */ }
+    is SubscribeResult.ChallengeRequired -&gt; { /* Browser opens automatically; call sync(force = true) on resume */ }
+    is SubscribeResult.Error -&gt; { /* Permanent error */ }
+}
+</code></pre></div>
+<h2 id="embed-script"><a class="heading-anchor" href="#embed-script" aria-hidden="true" tabindex="-1">#</a>Embed script</h2>
+<p>For any website where you want a signup form without installing a package, add the embed script hosted by your Bydel instance:</p>
+<div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;script src=&quot;https://mail.example.com/p/news/embed/v1.js&quot; defer&gt;&lt;/script&gt;
+&lt;div data-bydel-form&gt;&lt;/div&gt;
+</code></pre></div>
+<p>The script renders inside a Shadow DOM (so your site&#39;s CSS cannot break it), supports <code>data-theme</code>, <code>data-name=&quot;off&quot;</code>, <code>data-topics=&quot;off&quot;</code>, <code>data-channel=&quot;off&quot;</code>, <code>data-brand=&quot;off&quot;</code>, <code>data-platform</code>, <code>data-source</code> and <code>data-project-url</code>, and can be styled with <code>--bydel-accent</code>, <code>--bydel-radius</code> and <code>--bydel-font</code>. You can also enhance your own <code>&lt;form data-bydel&gt;</code> with progressive enhancement.</p>
+<p>Remember to add your website&#39;s origin (for example <code>https://www.example.com</code>) under <strong>Project → Integrate → Allowed websites</strong>. Full embed options and examples are in <a href="/docs/subscribers-and-signup/#embed-script">Subscribers and signup forms</a>.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/cli/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Command-line tool</span></a>
+<a class="pager-link is-next" href="/docs/api-reference/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">API reference overview</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/17-client-sdks.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

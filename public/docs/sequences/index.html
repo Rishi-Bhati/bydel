@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="A sequence is an automatic series of emails sent over time, such as a welcome series after someone confirms or a short onboarding series when someone joins the beta channel. You define a trigger, a list of steps with delays, and optional exit rules, and Bydel&#39;s background job sends each step when it comes due." />
+<title>Sequences · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Sequences</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/" aria-current="page"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 11</p>
+<h1 id="sequences">Sequences</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#how-a-sequence-works">How a sequence works</a></li>
+<li><a href="#triggers">Triggers</a></li>
+<li><a href="#built-in-presets">Built-in presets</a></li>
+<li><a href="#steps-categories-and-conditions">Steps, categories and conditions</a></li>
+<li><a href="#sequence-status-and-lifecycle">Sequence status and lifecycle</a></li>
+<li><a href="#exiting-and-re-entry">Exiting and re-entry</a></li>
+<li><a href="#preview-and-test-run">Preview and test-run</a></li>
+<li><a href="#manual-enrollment">Manual enrollment</a></li>
+<li><a href="#send-windows-and-limits">Send windows and limits</a></li>
+<li><a href="#managing-sequences-from-the-cli">Managing sequences from the CLI</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">A sequence is an automatic series of emails sent over time, such as a welcome series after someone confirms or a short onboarding series when someone joins the beta channel. You define a trigger, a list of steps with delays, and optional exit rules, and Bydel&#39;s background job sends each step when it comes due.</p>
+<h2 id="how-a-sequence-works"><a class="heading-anchor" href="#how-a-sequence-works" aria-hidden="true" tabindex="-1">#</a>How a sequence works</h2>
+<p>Every sequence belongs to one project and has:</p>
+<ul>
+<li>A <strong>trigger</strong> that enrolls a subscriber.</li>
+<li>Up to 50 ordered <strong>steps</strong>, each with a delay in minutes, a category, a subject, optional preview text, a Markdown body and optional conditions.</li>
+<li>Optional <strong>exit channels</strong> and a <strong>re-entry</strong> setting.</li>
+</ul>
+<p>When a subscriber is enrolled, Bydel records an <strong>enrollment</strong> starting at step 1 and calculates when that step is due. On each scheduled run, Bydel checks due enrollments, evaluates any step conditions, and sends the message through the same delivery pipeline as campaigns.</p>
+<p>Each step&#39;s delay is measured from the previous step (or from enrollment for step 1), from <code>0</code> minutes up to <code>525600</code> minutes (one year).</p>
+<h2 id="triggers"><a class="heading-anchor" href="#triggers" aria-hidden="true" tabindex="-1">#</a>Triggers</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Trigger</th><th scope="col">When a subscriber is enrolled</th></tr></thead>
+<tbody>
+<tr><td><code>confirmed</code></td><td>When a subscriber confirms their subscription (or subscribes directly if confirmation is off).</td></tr>
+<tr><td><code>channel_changed</code></td><td>When a subscriber switches release channel (for example from <code>stable</code> to <code>beta</code>).</td></tr>
+<tr><td><code>topic_on</code></td><td>When a subscriber switches a topic on.</td></tr>
+<tr><td><code>platform_seen</code></td><td>When a subscriber&#39;s platform is first recorded.</td></tr>
+<tr><td><code>manual</code></td><td>Only when an admin enrolls subscribers by hand or through the API.</td></tr>
+</tbody>
+</table></div>
+<p>You can narrow a trigger with a <strong>trigger filter</strong> containing any combination of <code>channel</code>, <code>topic</code> and <code>platform</code>. For example, a <code>channel_changed</code> trigger with <code>{&quot;channel&quot;:&quot;beta&quot;}</code> only enrolls people who move to <code>beta</code>.</p>
+<h2 id="built-in-presets"><a class="heading-anchor" href="#built-in-presets" aria-hidden="true" tabindex="-1">#</a>Built-in presets</h2>
+<p>New projects can copy three ready-made sequences from <strong>Sequences</strong> in the admin UI (or via <code>POST /api/admin/projects/{project}/sequences/presets/{preset}/copy</code>):</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Preset</th><th scope="col">Trigger</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td><code>welcome</code></td><td><code>confirmed</code></td><td>Four steps: day 0 welcome, day 2 tip, day 7 other devices, day 30 check-in.</td></tr>
+<tr><td><code>beta_onboarding</code></td><td><code>channel_changed</code> (<code>beta</code>)</td><td>Two steps: day 0 beta welcome, day 3 bug-reporting guide. Exits if the subscriber returns to <code>stable</code>.</td></tr>
+<tr><td><code>reconfirm</code></td><td><code>manual</code></td><td>One-step sequence for single opt-in subscribers asking them to review or confirm their subscription.</td></tr>
+</tbody>
+</table></div>
+<p>Copying a preset creates a draft in your project that you can edit freely before activating it.</p>
+<h2 id="steps-categories-and-conditions"><a class="heading-anchor" href="#steps-categories-and-conditions" aria-hidden="true" tabindex="-1">#</a>Steps, categories and conditions</h2>
+<p>Every step must use a <code>topic</code> or <code>important</code> category. System and transactional categories are not allowed in sequences, because sequence mail is list mail and must carry an unsubscribe link and respect topic preferences.</p>
+<p>Each step can carry optional <strong>conditions</strong> checked right before sending:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Condition</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>subscribed</code></td><td>Must still be subscribed (<code>true</code>).</td></tr>
+<tr><td><code>channel</code> / <code>channel_not</code></td><td>Subscriber&#39;s channel must equal (or not equal) this value.</td></tr>
+<tr><td><code>platform</code> / <code>platform_not</code></td><td>Subscriber&#39;s platform must equal (or not equal) this value.</td></tr>
+<tr><td><code>topic</code></td><td>Subscriber must have this topic switched on.</td></tr>
+</tbody>
+</table></div>
+<p>If a step&#39;s conditions are not met when it comes due, that step is skipped and the enrollment moves on.</p>
+<h2 id="sequence-status-and-lifecycle"><a class="heading-anchor" href="#sequence-status-and-lifecycle" aria-hidden="true" tabindex="-1">#</a>Sequence status and lifecycle</h2>
+<p>A sequence moves through four states:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Status</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>draft</code></td><td>Being edited. Nobody is enrolled and nothing is sent.</td></tr>
+<tr><td><code>active</code></td><td>Enrolling matching subscribers and sending due steps.</td></tr>
+<tr><td><code>paused</code></td><td>No new enrollments; active enrollments are paused until you resume.</td></tr>
+<tr><td><code>archived</code></td><td>Permanently stopped.</td></tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Activate</strong> moves a <code>draft</code> sequence to <code>active</code>.</li>
+<li><strong>Pause</strong> pauses the sequence and its active enrollments. <strong>Resume</strong> picks them back up.</li>
+<li><strong>Delete</strong> archives the sequence in one of two modes: <code>stop</code> (default, exits all active enrollments immediately) or <code>finish</code> (stops new enrollments while letting current ones finish).</li>
+</ul>
+<p>Editing a <code>draft</code> sequence works with a <code>draft</code> API token. Editing an already-active or paused sequence, activating, pausing, resuming, deleting or managing enrollments requires <code>admin</code> scope.</p>
+<h2 id="exiting-and-re-entry"><a class="heading-anchor" href="#exiting-and-re-entry" aria-hidden="true" tabindex="-1">#</a>Exiting and re-entry</h2>
+<p>An enrollment ends automatically when:</p>
+<ul>
+<li>the subscriber finishes the last step (<code>finished</code>),</li>
+<li>the subscriber unsubscribes, bounces or complains (<code>exited</code>),</li>
+<li>the subscriber switches to one of the sequence&#39;s <strong>exit channels</strong> (for example leaving <code>beta</code> for <code>stable</code>), or</li>
+<li>an admin removes the enrollment manually.</li>
+</ul>
+<p>By default, <strong>allow re-entry</strong> is off: a subscriber goes through a sequence at most once. Turning <code>allow_reentry</code> on lets the same subscriber be enrolled again later if the trigger fires again.</p>
+<h2 id="preview-and-test-run"><a class="heading-anchor" href="#preview-and-test-run" aria-hidden="true" tabindex="-1">#</a>Preview and test-run</h2>
+<p>Before activating a sequence:</p>
+<ol>
+<li>Use <strong>Preview</strong> on any step to check the rendered HTML, plain text and resolved sender and layout.</li>
+<li>Use <strong>Test run</strong> (or <code>bydel sequences test-run &lt;id&gt; --to you@example.com</code>) to send every step to a test address right away, ignoring delays, with the test banner attached.</li>
+</ol>
+<h2 id="manual-enrollment"><a class="heading-anchor" href="#manual-enrollment" aria-hidden="true" tabindex="-1">#</a>Manual enrollment</h2>
+<p>For <code>manual</code> sequences (or to add existing people to any active sequence), enroll subscribers from the sequence&#39;s <strong>Enrollments</strong> screen or via <code>POST /api/admin/projects/{project}/sequences/{id}/enrollments</code>. You can pass specific <code>subscriber_ids</code> or a <code>filter</code> (<code>channel</code>, <code>platform</code>, <code>consent_method</code>).</p>
+<h2 id="send-windows-and-limits"><a class="heading-anchor" href="#send-windows-and-limits" aria-hidden="true" tabindex="-1">#</a>Send windows and limits</h2>
+<p>Sequence steps follow the same pacing rules as <a href="/docs/campaigns/#how-fast-it-goes-out">Campaigns</a>:</p>
+<ul>
+<li>They wait for the project&#39;s <strong>send window</strong> if one is set.</li>
+<li>They respect the instance, connection, project and category daily caps, leaving the immediate-send reserve untouched.</li>
+<li>Each step carries a deterministic idempotency key (<code>bydel:{instance}:{project}:seq:{sequence}:{step}:{subscriber}</code>), so retries never send the same step twice.</li>
+</ul>
+<h2 id="managing-sequences-from-the-cli"><a class="heading-anchor" href="#managing-sequences-from-the-cli" aria-hidden="true" tabindex="-1">#</a>Managing sequences from the CLI</h2>
+<p>See <a href="/docs/cli/#sequences">Command-line tool</a> for creating, activating, pausing, resuming and test-running sequences from a terminal.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/campaigns/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Campaigns</span></a>
+<a class="pager-link is-next" href="/docs/transactional-send-api/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Transactional send API</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/11-sequences.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

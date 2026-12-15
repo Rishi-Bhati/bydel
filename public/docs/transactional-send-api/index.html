@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="The transactional send API lets your own backend send one-recipient emails — receipts, password resets, login alerts or notifications — through Bydel using a project-scoped API key. Messages go out immediately using a template you manage in Bydel, and every send shows up in the email dashboard." />
+<title>Transactional send API · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Transactional send API</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/" aria-current="page"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 12</p>
+<h1 id="transactional-send-api">Transactional send API</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#before-you-start">Before you start</a></li>
+<li><a href="#layouts-for-transactional-mail">Layouts for transactional mail</a></li>
+<li><a href="#create-a-send-api-key">Create a send API key</a></li>
+<li><a href="#send-a-message">Send a message</a></li>
+<li><a href="#rules-enforced-by-the-send-api">Rules enforced by the send API</a></li>
+<li><a href="#error-responses">Error responses</a></li>
+<li><a href="#rotating-keys-safely">Rotating keys safely</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">The transactional send API lets your own backend send one-recipient emails — receipts, password resets, login alerts or notifications — through Bydel using a project-scoped API key. Messages go out immediately using a template you manage in Bydel, and every send shows up in the email dashboard.</p>
+<h2 id="before-you-start"><a class="heading-anchor" href="#before-you-start" aria-hidden="true" tabindex="-1">#</a>Before you start</h2>
+<p>You need four things inside your project:</p>
+<ol>
+<li>A verified <strong>sender</strong> (see <a href="/docs/email-configuration/#senders">Email configuration</a>).</li>
+<li>A <strong>transactional</strong> category (type <code>transactional</code>, switched on).</li>
+<li>A <strong>template</strong> for that category, written in Markdown with any <code>{{vars.*}}</code> placeholders you need.</li>
+<li>A <strong>send API key</strong> that allows that category.</li>
+</ol>
+<h2 id="layouts-for-transactional-mail"><a class="heading-anchor" href="#layouts-for-transactional-mail" aria-hidden="true" tabindex="-1">#</a>Layouts for transactional mail</h2>
+<p>The built-in <code>default</code> layout includes <strong>Manage preferences</strong> and <strong>Unsubscribe</strong> links for newsletter subscribers. Transactional messages go to a single recipient who may not be a subscriber, so those links are blank and out of place.</p>
+<p>Create a clean layout under <strong>Layouts</strong> without <code>{{manage_url}}</code> or <code>{{unsubscribe_url}}</code>:</p>
+<div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;!doctype html&gt;
+&lt;html lang=&quot;en&quot;&gt;
+  &lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;{{subject}}&lt;/title&gt;&lt;/head&gt;
+  &lt;body style=&quot;font-family: sans-serif; max-width: 600px; margin: 0 auto;&quot;&gt;
+    {{test_banner}}
+    &lt;h1 style=&quot;color: {{brand.accent}};&quot;&gt;{{brand.wordmark}}&lt;/h1&gt;
+    {{content}}
+    &lt;hr&gt;
+    &lt;p style=&quot;font-size: 12px; color: #666;&quot;&gt;{{footer_address}}&lt;/p&gt;
+  &lt;/body&gt;
+&lt;/html&gt;
+</code></pre></div>
+<p>Assign this layout to your transactional categories.</p>
+<h2 id="create-a-send-api-key"><a class="heading-anchor" href="#create-a-send-api-key" aria-hidden="true" tabindex="-1">#</a>Create a send API key</h2>
+<p>In the admin UI, open your project and go to <strong>Settings → Send API keys</strong>. Click <strong>Create key</strong>, give it a label (for example <code>billing-backend</code>), and choose the <strong>transactional categories</strong> this key is allowed to send.</p>
+<p>Bydel generates a key starting with <code>bydel_sk_</code> and shows it <strong>once</strong>. Copy it to your server&#39;s secret store immediately. Bydel stores only a SHA-256 hash of the key and cannot show the full value again.</p>
+<p>You can also manage send API keys through the Admin API (requires <code>admin</code> scope for writes):</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Request</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>GET /api/admin/projects/{project}/send-keys</code></td><td>List keys (prefix, label, categories, last used, active/revoked).</td></tr>
+<tr><td><code>POST /api/admin/projects/{project}/send-keys</code></td><td>Create a key. Body: <code>{&quot;label&quot;:&quot;...&quot;,&quot;categories&quot;:[&quot;receipt&quot;]}</code>.</td></tr>
+<tr><td><code>GET /api/admin/projects/{project}/send-keys/{id}</code></td><td>Inspect one key.</td></tr>
+<tr><td><code>PATCH /api/admin/projects/{project}/send-keys/{id}</code></td><td>Change <code>label</code> or <code>categories</code>.</td></tr>
+<tr><td><code>POST /api/admin/projects/{project}/send-keys/{id}/revoke</code></td><td>Revoke a key immediately without deleting its record.</td></tr>
+<tr><td><code>DELETE /api/admin/projects/{project}/send-keys/{id}</code></td><td>Delete a key record.</td></tr>
+</tbody>
+</table></div>
+<p>A key must list at least one <code>transactional</code> category (up to 100). Bydel refuses <code>topic</code>, <code>important</code> and <code>system</code> categories when creating or updating a key.</p>
+<h2 id="send-a-message"><a class="heading-anchor" href="#send-a-message" aria-hidden="true" tabindex="-1">#</a>Send a message</h2>
+<p>Send a <code>POST</code> request to <code>{p}/v1/send</code> with your key in <code>Authorization: Bearer &lt;key&gt;</code> (or <code>X-Api-Key: &lt;key&gt;</code>):</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -X POST https://mail.example.com/p/app/v1/send \
+  -H &#39;authorization: Bearer bydel_sk_replace_with_your_key&#39; \
+  -H &#39;content-type: application/json&#39; \
+  -d &#39;{
+    &quot;to&quot;: &quot;buyer@example.com&quot;,
+    &quot;category&quot;: &quot;receipt&quot;,
+    &quot;idempotency_key&quot;: &quot;order-1042&quot;,
+    &quot;vars&quot;: {
+      &quot;order_id&quot;: &quot;1042&quot;,
+      &quot;amount&quot;: &quot;$19.00&quot;,
+      &quot;customer&quot;: {
+        &quot;name&quot;: &quot;Sam&quot;
+      }
+    }
+  }&#39;
+</code></pre></div>
+<h3 id="request-fields"><a class="heading-anchor" href="#request-fields" aria-hidden="true" tabindex="-1">#</a>Request fields</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Required</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>to</code></td><td>yes</td><td>A single email address. Arrays and comma-separated lists are rejected.</td></tr>
+<tr><td><code>category</code></td><td>yes</td><td>The id of an enabled <code>transactional</code> category allowed by this key.</td></tr>
+<tr><td><code>vars</code></td><td>no</td><td>JSON object of template variables. Values may be strings, numbers, booleans, null or nested objects (up to 3 levels deep, 50 values total, 4,000 characters per value). Reference them in the template as <code>{{vars.order_id}}</code> or <code>{{vars.customer.name}}</code>.</td></tr>
+<tr><td><code>idempotency_key</code></td><td>no</td><td>Printable ASCII string (1 to 128 characters). Prevents duplicate sends when your server retries a timed-out request.</td></tr>
+</tbody>
+</table></div>
+<h3 id="success-response"><a class="heading-anchor" href="#success-response" aria-hidden="true" tabindex="-1">#</a>Success response</h3>
+<div class="code-block"><span class="code-lang">json</span><pre tabindex="0"><code class="language-json">{
+  &quot;ok&quot;: true,
+  &quot;message_id&quot;: &quot;msg_01...&quot;,
+  &quot;status&quot;: &quot;handed&quot;,
+  &quot;idempotent&quot;: false
+}
+</code></pre></div>
+<p>If you repeat the same <code>idempotency_key</code> for the same project and category, Bydel returns the earlier result with <code>&quot;idempotent&quot;: true</code> instead of sending a second email.</p>
+<h2 id="rules-enforced-by-the-send-api"><a class="heading-anchor" href="#rules-enforced-by-the-send-api" aria-hidden="true" tabindex="-1">#</a>Rules enforced by the send API</h2>
+<ul>
+<li><strong>Single recipient only.</strong> Every call sends to exactly one <code>to</code> address.</li>
+<li><strong>Transactional categories only.</strong> Passing a <code>topic</code>, <code>important</code> or <code>system</code> category returns <code>403 category_not_transactional</code>.</li>
+<li><strong>Per-key category allowlist.</strong> Passing a category not listed on the key returns <code>403 category_not_allowed</code>.</li>
+<li><strong>Suppression still applies.</strong> Hard-bounced and complained addresses are never mailed (<code>422 suppressed</code>).</li>
+<li><strong>Immediate reserve.</strong> Transactional mail uses the immediate-send path and can still go out after campaigns have used the rest of the day&#39;s cap, up to the instance&#39;s daily cap. It is not delayed by a project&#39;s send window.</li>
+<li><strong>Auth failure rate limit.</strong> More than 30 failed key checks from one IP within 10 minutes returns <code>429 rate_limited</code>.</li>
+</ul>
+<h2 id="error-responses"><a class="heading-anchor" href="#error-responses" aria-hidden="true" tabindex="-1">#</a>Error responses</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Status</th><th scope="col">Error code</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>400</code></td><td><code>invalid_body</code>, <code>invalid_category</code>, <code>invalid_email</code>, <code>transactional_single_recipient_only</code>, <code>invalid_vars</code>, <code>invalid_idempotency_key</code>, <code>template_not_configured</code></td><td>Fix the request or create the category&#39;s template.</td></tr>
+<tr><td><code>401</code></td><td><code>unauthorized</code>, <code>invalid_api_key</code>, <code>api_key_revoked</code></td><td>Missing, wrong or revoked key.</td></tr>
+<tr><td><code>403</code></td><td><code>category_not_transactional</code>, <code>category_disabled</code>, <code>category_not_allowed</code></td><td>Category type, state or key permission does not allow sending.</td></tr>
+<tr><td><code>404</code></td><td><code>category_not_found</code>, <code>unknown_project</code></td><td>Unknown category or project.</td></tr>
+<tr><td><code>409</code></td><td><code>in_flight</code>, <code>unknown_not_resent</code></td><td>A request with this <code>idempotency_key</code> is still running or ended in an unknown state.</td></tr>
+<tr><td><code>422</code></td><td><code>suppressed</code>, <code>sender_missing</code>, <code>sender_not_checked</code>, <code>sender_rejected</code>, <code>message_too_large</code></td><td>Recipient is suppressed, sender needs checking, or message exceeds the adapter&#39;s size limit.</td></tr>
+<tr><td><code>429</code></td><td><code>daily_limit_reached</code>, <code>rate_limited</code></td><td>Daily send cap hit or too many failed auth attempts.</td></tr>
+<tr><td><code>502</code></td><td><code>send_failed</code></td><td>The delivery provider rejected or could not be reached.</td></tr>
+</tbody>
+</table></div>
+<h2 id="rotating-keys-safely"><a class="heading-anchor" href="#rotating-keys-safely" aria-hidden="true" tabindex="-1">#</a>Rotating keys safely</h2>
+<ol>
+<li>Create a new send API key with the same categories.</li>
+<li>Deploy the new key to your backend and verify sends succeed.</li>
+<li>Revoke the old key under <strong>Settings → Send API keys</strong>.</li>
+</ol>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/sequences/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Sequences</span></a>
+<a class="pager-link is-next" href="/docs/delivery-connections/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Delivery connections</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/12-transactional-send-api.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers three ways to collect signups: a hosted page, an embed script for any website, and an API for your own forms or apps." />
+<title>Subscribers and signup forms · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Subscribers and signup forms</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/" aria-current="page"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 08</p>
+<h1 id="subscribers-and-signup-forms">Subscribers and signup forms</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#the-subscriber-lifecycle">The subscriber lifecycle</a></li>
+<li><a href="#double-opt-in">Double opt-in</a></li>
+<li><a href="#hosted-signup-page">Hosted signup page</a></li>
+<li><a href="#embed-script">Embed script</a></li>
+<li><a href="#signup-api">Signup API</a></li>
+<li><a href="#channels-and-topics">Channels and topics</a></li>
+<li><a href="#preferences-and-unsubscribing">Preferences and unsubscribing</a></li>
+<li><a href="#adding-and-editing-subscribers-by-hand">Adding and editing subscribers by hand</a></li>
+<li><a href="#suppression">Suppression</a></li>
+<li><a href="#exporting-and-erasing-data">Exporting and erasing data</a></li>
+<li><a href="#tips">Tips</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers three ways to collect signups: a hosted page, an embed script for any website, and an API for your own forms or apps.</p>
+<h2 id="the-subscriber-lifecycle"><a class="heading-anchor" href="#the-subscriber-lifecycle" aria-hidden="true" tabindex="-1">#</a>The subscriber lifecycle</h2>
+<div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text"> signs up --&gt; pending --(clicks confirm link)--&gt; subscribed --(unsubscribes)--&gt; unsubscribed
+                                                    ^                            |
+                                                    +---(confirms again)---------+
+</code></pre></div>
+<ul>
+<li><strong>pending</strong>: the person asked to subscribe and Bydel emailed them a confirmation link. A pending subscriber receives no campaigns.</li>
+<li><strong>subscribed</strong>: confirmed. Receives campaign and sequence mail for the topics they have on.</li>
+<li><strong>unsubscribed</strong>: opted out. Bydel will not mail them. They can come back only by signing up again and confirming through a new confirmation email.</li>
+<li><strong>bounced</strong> and <strong>complained</strong>: the mailbox rejected mail permanently, or the person marked a message as spam. Bydel will not mail these addresses either.</li>
+</ul>
+<p>If confirmation is turned off for a signup source, new subscribers from that source become subscribed at once.</p>
+<h2 id="double-opt-in"><a class="heading-anchor" href="#double-opt-in" aria-hidden="true" tabindex="-1">#</a>Double opt-in</h2>
+<p>By default every signup must be confirmed. The flow is:</p>
+<ol>
+<li>The person submits the form. The API answers <code>{&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code>.</li>
+<li>Bydel sends a <strong>confirm</strong> email with a link. The link is valid for 7 days.</li>
+<li>The link opens a page with a button. Pressing the button confirms. (A button, not a bare link, so mail scanners that open links do not confirm for people.)</li>
+<li>The person is now subscribed, and any sequence that starts when someone confirms begins.</li>
+</ol>
+<p>Re-submitting the form for a pending address sends a new confirmation, but at most 1 per address per project and 3 per instance in 24 hours, to stop anyone using your server to spam an inbox.</p>
+<p>Turning confirmation off is possible per source (website, hosted page, app, API) under <strong>Settings</strong>, and for the whole instance under <strong>Instance</strong>. Think carefully before you do: without confirmation anyone can subscribe anyone else&#39;s address. Bydel responds by switching on <a href="/docs/security/#turnstile">Turnstile</a> bot checks for those sources and starts to send a welcome email. If an address previously unsubscribed or complained, Bydel always asks it to confirm, whatever the setting.</p>
+<h2 id="hosted-signup-page"><a class="heading-anchor" href="#hosted-signup-page" aria-hidden="true" tabindex="-1">#</a>Hosted signup page</h2>
+<p>Every project has a ready-made page at <code>{p}/subscribe</code>. It asks for an email address and an optional name, and shows channel and topic choices when the project has them. Link to it from anywhere. You can change its wording under <strong>Pages</strong> and its colours under <strong>Settings → Brand</strong>.</p>
+<p>Related hosted pages:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Page</th><th scope="col">Address</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td>Signup</td><td><code>{p}/subscribe</code></td><td>Join the list.</td></tr>
+<tr><td>Confirm</td><td><code>{p}/subscribe/confirm?t=...</code></td><td>The target of the confirmation link.</td></tr>
+<tr><td>Preferences</td><td><code>{p}/manage?t=...</code></td><td>Change name and topics, or unsubscribe.</td></tr>
+<tr><td>Unsubscribe</td><td><code>{p}/unsubscribe?t=...</code></td><td>One-click opt-out.</td></tr>
+</tbody>
+</table></div>
+<p>The <code>t</code> value is a signed token. Bydel puts the right one into every email&#39;s links. Confirmation tokens last 7 days. Preference and unsubscribe tokens never expire, so old emails keep working.</p>
+<h2 id="embed-script"><a class="heading-anchor" href="#embed-script" aria-hidden="true" tabindex="-1">#</a>Embed script</h2>
+<p>Add a form to any website with two lines of HTML:</p>
+<div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;script src=&quot;https://mail.example.com/p/news/embed/v1.js&quot; defer&gt;&lt;/script&gt;
+&lt;div data-bydel-form&gt;&lt;/div&gt;
+</code></pre></div>
+<p>The script draws the form inside a Shadow DOM, so your site&#39;s CSS cannot break it and it cannot break yours.</p>
+<p>Before it works on your site, add the site&#39;s address to the project&#39;s <strong>Allowed websites</strong> under <strong>Integrate</strong>. Use the full origin, for example <code>https://www.example.com</code>. The Integrate page also shows requests that were blocked and has a live check.</p>
+<p>Customise it with attributes on the <code>div</code>:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Attribute</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><td><code>data-theme</code></td><td>Colour scheme: <code>auto</code> (the default), <code>light</code> or <code>dark</code>.</td></tr>
+<tr><td><code>data-name=&quot;off&quot;</code></td><td>Hide the name field.</td></tr>
+<tr><td><code>data-topics=&quot;off&quot;</code></td><td>Hide topic choices.</td></tr>
+<tr><td><code>data-channel=&quot;off&quot;</code></td><td>Hide the stable and beta choice.</td></tr>
+<tr><td><code>data-brand=&quot;off&quot;</code></td><td>Hide the brand line.</td></tr>
+<tr><td><code>data-platform</code></td><td>Record which platform the signup came from.</td></tr>
+<tr><td><code>data-source</code></td><td>Record a source label for the signup.</td></tr>
+<tr><td><code>data-project-url</code></td><td>Override the project address the form talks to.</td></tr>
+</tbody>
+</table></div>
+<p>Style it with CSS variables on the page or the <code>div</code>:</p>
+<div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;style&gt;
+  [data-bydel-form] {
+    --bydel-accent: #0b7285;
+    --bydel-radius: 8px;
+    --bydel-font: system-ui, sans-serif;
+  }
+&lt;/style&gt;
+</code></pre></div>
+<h3 id="use-your-own-form"><a class="heading-anchor" href="#use-your-own-form" aria-hidden="true" tabindex="-1">#</a>Use your own form</h3>
+<p>If you already have a styled form, mark it and let Bydel handle the submit:</p>
+<div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;form data-bydel action=&quot;https://mail.example.com/p/news/v1/subscribe&quot; method=&quot;post&quot;&gt;
+  &lt;input type=&quot;email&quot; name=&quot;email&quot; required&gt;
+  &lt;input type=&quot;text&quot; name=&quot;name&quot;&gt;
+  &lt;button type=&quot;submit&quot;&gt;Subscribe&lt;/button&gt;
+&lt;/form&gt;
+&lt;script src=&quot;https://mail.example.com/p/news/embed/v1.js&quot; defer&gt;&lt;/script&gt;
+</code></pre></div>
+<p>With JavaScript the form submits in place. Without JavaScript the browser posts the form normally. Bydel then sends the person back to your site if its origin is in your allowed list, or shows the hosted result page.</p>
+<h2 id="signup-api"><a class="heading-anchor" href="#signup-api" aria-hidden="true" tabindex="-1">#</a>Signup API</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -X POST https://mail.example.com/p/news/v1/subscribe \
+  -H &#39;content-type: application/json&#39; \
+  -d &#39;{&quot;email&quot;:&quot;reader@example.com&quot;,&quot;name&quot;:&quot;Sam Reader&quot;,&quot;topics&quot;:[&quot;updates&quot;]}&#39;
+</code></pre></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>email</code></td><td>Required. Up to 254 characters. Some throwaway-address domains are refused.</td></tr>
+<tr><td><code>name</code></td><td>Optional, up to 100 characters.</td></tr>
+<tr><td><code>channel</code></td><td><code>stable</code> or <code>beta</code>, for projects with release categories.</td></tr>
+<tr><td><code>topics</code></td><td>Topic category ids to switch on.</td></tr>
+<tr><td><code>install_id</code></td><td>A random id (8 to 64 letters, digits or hyphens) for app signups.</td></tr>
+<tr><td><code>platform</code>, <code>source</code>, <code>version</code>, <code>build_channel</code></td><td>Optional labels for where the signup came from.</td></tr>
+<tr><td><code>turnstile_token</code></td><td>The token from a Turnstile widget, when the project uses one.</td></tr>
+<tr><td><code>hp</code></td><td>A hidden &quot;honeypot&quot; field. Leave it empty. Real users never fill it in. Bots do.</td></tr>
+<tr><td><code>started_at</code></td><td>When the form was shown, in milliseconds since 1970. Forms submitted faster than <code>min_submit_ms</code> (default 1500) are treated as bots.</td></tr>
+</tbody>
+</table></div>
+<p>Answers:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Response</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>200 {&quot;ok&quot;:true,&quot;next&quot;:&quot;check_email&quot;}</code></td><td>Confirmation email sent. Tell the person to check their inbox.</td></tr>
+<tr><td><code>200 {&quot;ok&quot;:true,&quot;next&quot;:&quot;done&quot;}</code></td><td>Subscribed immediately (confirmation is off for this source).</td></tr>
+<tr><td><code>403 challenge_required</code> with <code>challenge_url</code></td><td>A bot check is needed. Send the person to <code>challenge_url</code>, or add a Turnstile token and try again.</td></tr>
+<tr><td><code>403 origin_not_allowed</code></td><td>The request came from a website that is not in <strong>Allowed websites</strong>.</td></tr>
+<tr><td><code>403 signup_closed</code></td><td>Public signup is switched off for the project.</td></tr>
+<tr><td><code>400 invalid_email</code>, <code>disposable_email</code>, <code>invalid_channel</code>, <code>invalid_topics</code> and so on</td><td>Fix the input.</td></tr>
+<tr><td><code>429 rate_limited</code></td><td>Too many requests. See the <code>Retry-After</code> header.</td></tr>
+</tbody>
+</table></div>
+<p>If an address is already subscribed, Bydel sends it an &quot;already subscribed&quot; email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list.</p>
+<p>Other public endpoints:</p>
+<ul>
+<li><code>GET {p}/v1/config</code> returns what a form needs to know: channels, topics, confirmation and Turnstile settings, wording and the hosted signup address.</li>
+<li><code>POST {p}/v1/events</code> records an anonymous prompt event from an app install, such as <code>prompt_shown</code>, <code>prompt_deferred</code>, <code>prompt_never</code>, <code>settings_opened</code> or <code>subscribed</code>. It uses a random <code>install_id</code>, never an email.</li>
+<li><code>POST {p}/v1/status</code> tells an app whether its <code>install_id</code> is subscribed. It never returns an email address.</li>
+</ul>
+<p>See the <a href="/docs/api-reference/">API reference</a> and the <a href="/docs/client-sdks/">client SDKs</a>.</p>
+<h2 id="channels-and-topics"><a class="heading-anchor" href="#channels-and-topics" aria-hidden="true" tabindex="-1">#</a>Channels and topics</h2>
+<p>A <strong>channel</strong> says which release track a subscriber follows: <code>stable</code> or <code>beta</code>. It matters only for projects made with the <code>release</code> preset or with release categories, where a campaign&#39;s audience can be <code>all</code>, <code>stable</code> or <code>beta</code>. A <strong>topic</strong> is a category subscribers can switch on or off for themselves on the preferences page.</p>
+<h2 id="preferences-and-unsubscribing"><a class="heading-anchor" href="#preferences-and-unsubscribing" aria-hidden="true" tabindex="-1">#</a>Preferences and unsubscribing</h2>
+<p>Every campaign email has a <strong>Manage preferences</strong> link and an <strong>Unsubscribe</strong> link, and the mail carries <code>List-Unsubscribe</code> headers so Gmail, Apple Mail and others show their own unsubscribe button.</p>
+<p>On the preferences page a subscriber can change their name, switch topics on or off, or unsubscribe. Switching one topic off keeps the person subscribed to the rest. <strong>Unsubscribe</strong> opts them out of the project completely.</p>
+<h2 id="adding-and-editing-subscribers-by-hand"><a class="heading-anchor" href="#adding-and-editing-subscribers-by-hand" aria-hidden="true" tabindex="-1">#</a>Adding and editing subscribers by hand</h2>
+<p>On <strong>Subscribers</strong>, add a person with an email address, an optional name, a channel (<code>stable</code> or <code>beta</code>) and a status. Bydel refuses an address that is on the suppression list. You can also edit names and statuses or delete a subscriber from the same screen.</p>
+<p>There is no CSV import in the admin. To load a list, use <code>bydel subscribers add --consented</code> from the <a href="/docs/cli/#subscribers">CLI</a>, call the admin API once per address (see <a href="/docs/api-reference/">API reference overview</a>), or have people sign up themselves. You should only import people who consented to hear from you.</p>
+<h2 id="suppression"><a class="heading-anchor" href="#suppression" aria-hidden="true" tabindex="-1">#</a>Suppression</h2>
+<p>A suppressed address is never mailed. An address becomes suppressed when:</p>
+<ul>
+<li>its mailbox bounces permanently (a hard bounce), or</li>
+<li>the person marks a message as spam (a complaint), or</li>
+<li>three delivery attempts in a row fail.</li>
+</ul>
+<p>Those three are instance-wide. An <strong>unsubscribe</strong> only blocks the address in the project it came from. You can also add an address to the suppression list by hand. See the <a href="/docs/email-dashboard/#suppressions">email dashboard</a>.</p>
+<h2 id="exporting-and-erasing-data"><a class="heading-anchor" href="#exporting-and-erasing-data" aria-hidden="true" tabindex="-1">#</a>Exporting and erasing data</h2>
+<h3 id="export-a-projects-subscribers"><a class="heading-anchor" href="#export-a-projects-subscribers" aria-hidden="true" tabindex="-1">#</a>Export a project&#39;s subscribers</h3>
+<p>On <strong>Subscribers</strong> choose <strong>Export CSV</strong>. You get a CSV of the project&#39;s subscribers, following the filters you have set.</p>
+<h3 id="everything-about-one-person"><a class="heading-anchor" href="#everything-about-one-person" aria-hidden="true" tabindex="-1">#</a>Everything about one person</h3>
+<p>Under <strong>Instance → People</strong>, enter an email address to look up everything Bydel holds about it across all projects. You can <strong>export</strong> it as a JSON file in the format <code>bydel-person-export-v1</code>, or <strong>erase</strong> it.</p>
+<p>Erasing removes the person from every project. Bydel keeps only a keyed hash of the address, so it can still stop itself from mailing that address if it was suppressed. The hash cannot be turned back into the address.</p>
+<p>To remove someone from just one project, delete them on that project&#39;s <strong>Subscribers</strong> screen.</p>
+<h2 id="tips"><a class="heading-anchor" href="#tips" aria-hidden="true" tabindex="-1">#</a>Tips</h2>
+<ul>
+<li>Always send a test signup through your real form before launching.</li>
+<li>Keep <strong>Allowed websites</strong> as short as possible.</li>
+<li>Leave confirmation on unless you have a strong reason and Turnstile in place.</li>
+</ul>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/projects/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Projects</span></a>
+<a class="pager-link is-next" href="/docs/email-configuration/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Email configuration</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/08-subscribers-and-signup.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

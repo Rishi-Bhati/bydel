@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="This page covers keeping a Bydel instance healthy over time: backing up your database and secrets, upgrading safely, running migrations, exporting and importing configuration, and rotating secrets." />
+<title>Backups, upgrades and operations · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Backups, upgrades and operations</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/" aria-current="page"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 20</p>
+<h1 id="backups-upgrades-and-operations">Backups, upgrades and operations</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#backups">Backups</a></li>
+<li><a href="#upgrades-and-migrations">Upgrades and migrations</a></li>
+<li><a href="#export-and-import-configuration">Export and import configuration</a></li>
+<li><a href="#configuration-history-and-revert">Configuration history and revert</a></li>
+<li><a href="#health-checks-and-monitoring">Health checks and monitoring</a></li>
+<li><a href="#rotating-secrets">Rotating secrets</a></li>
+<li><a href="#resetting-a-forgotten-admin-password">Resetting a forgotten admin password</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">This page covers keeping a Bydel instance healthy over time: backing up your database and secrets, upgrading safely, running migrations, exporting and importing configuration, and rotating secrets.</p>
+<h2 id="backups"><a class="heading-anchor" href="#backups" aria-hidden="true" tabindex="-1">#</a>Backups</h2>
+<p>A complete backup of a Bydel instance has two parts:</p>
+<ol>
+<li><strong>The database</strong> (subscribers, consent records, campaigns, sequences, settings, encrypted connection secrets and delivery logs).</li>
+<li><strong>Your secrets</strong> (<code>SESSION_SECRET</code>, <code>MANAGE_SECRET</code> and <code>SECRETS_KEY</code>).</li>
+</ol>
+<p>Keep them backed up separately and securely. Without <code>SECRETS_KEY</code>, delivery credentials in the database cannot be decrypted and must be re-entered. Without <code>MANAGE_SECRET</code>, unsubscribe and preference links in previously sent emails stop working.</p>
+<h3 id="backing-up-cloudflare-d1"><a class="heading-anchor" href="#backing-up-cloudflare-d1" aria-hidden="true" tabindex="-1">#</a>Backing up Cloudflare D1</h3>
+<p>Run the built-in export script from your Bydel folder:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run export:remote
+</code></pre></div>
+<p>This writes a dated SQL dump into <code>${BYDEL_DATA_DIR:-.bydel-data}/backups/bydel-YYYY-MM-DD.sql</code>. Store copies off your local machine.</p>
+<p>To restore a dump into a D1 database, use Wrangler:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">wrangler d1 execute DB --remote --file path/to/bydel-YYYY-MM-DD.sql
+</code></pre></div>
+<h3 id="backing-up-node-and-docker-sqlite"><a class="heading-anchor" href="#backing-up-node-and-docker-sqlite" aria-hidden="true" tabindex="-1">#</a>Backing up Node and Docker (SQLite)</h3>
+<p>On Node, the database is a single SQLite file at <code>BYDEL_DB_PATH</code> (default <code>/data/bydel.sqlite</code> in Docker). Use SQLite&#39;s online backup command rather than copying the file while Bydel is writing to it:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">sqlite3 /var/lib/bydel/bydel.sqlite &quot;.backup /var/backups/bydel-$(date +%F).sqlite&quot;
+</code></pre></div>
+<p>With Docker Compose, run the backup against the <code>bydel-data</code> volume (or stop the container briefly before copying the volume). Test restoring a backup periodically so you know it works before you need it.</p>
+<h2 id="upgrades-and-migrations"><a class="heading-anchor" href="#upgrades-and-migrations" aria-hidden="true" tabindex="-1">#</a>Upgrades and migrations</h2>
+<p>Bydel tracks schema changes as numbered SQL files in <code>migrations/</code>. Migrations are forward-only and idempotent, so always take a backup before upgrading.</p>
+<h3 id="cloudflare-workers"><a class="heading-anchor" href="#cloudflare-workers" aria-hidden="true" tabindex="-1">#</a>Cloudflare Workers</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
+npm install
+npm run deploy
+</code></pre></div>
+<p><code>npm run deploy</code> runs <code>wrangler d1 migrations apply DB --remote</code> first and then deploys the updated Worker. To apply migrations separately without deploying yet:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run migrate:remote
+</code></pre></div>
+<p>Locally, apply migrations with <code>npm run migrate:local</code>.</p>
+<h3 id="node"><a class="heading-anchor" href="#node" aria-hidden="true" tabindex="-1">#</a>Node</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
+npm install
+npm run build:node
+</code></pre></div>
+<p>Then restart your process manager (for example <code>systemctl restart bydel</code>). The Node runtime applies any pending SQLite migrations automatically on startup before serving traffic.</p>
+<h3 id="docker-compose"><a class="heading-anchor" href="#docker-compose" aria-hidden="true" tabindex="-1">#</a>Docker Compose</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
+docker compose up -d --build bydel
+docker compose logs -f bydel
+</code></pre></div>
+<p>Migrations run automatically when the new container starts.</p>
+<h2 id="export-and-import-configuration"><a class="heading-anchor" href="#export-and-import-configuration" aria-hidden="true" tabindex="-1">#</a>Export and import configuration</h2>
+<p>Bydel can export your instance or project configuration — projects, hosts, senders, categories, layouts, templates, page texts and non-secret connection settings — as JSON so you can version it, review it, or mirror a setup onto a staging instance.</p>
+<ul>
+<li><strong>Secrets and subscribers are never included</strong> in config exports.</li>
+<li>In the admin UI, export one project under <strong>Settings → Export</strong>.</li>
+<li>From the CLI or Admin API:</li>
+</ul>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel config export -p news --out news-config.json
+bydel config import news-config.json          # dry run (default)
+bydel config import news-config.json --apply  # apply changes (admin scope)
+</code></pre></div>
+<p>You can also export the whole instance by omitting <code>-p</code>. After importing into a fresh instance, enter your delivery provider secrets under <strong>Instance → Connections</strong> and run <strong>Test</strong> on each connection.</p>
+<h2 id="configuration-history-and-revert"><a class="heading-anchor" href="#configuration-history-and-revert" aria-hidden="true" tabindex="-1">#</a>Configuration history and revert</h2>
+<p>Bydel records an audit trail of configuration changes at both the project level (<strong>Project → History</strong>) and instance level (<strong>Instance → History</strong>). If a change breaks a layout, template or setting, you can inspect the before/after values and revert it via <code>POST /api/admin/history/{id}/revert</code> (requires <code>admin</code> scope).</p>
+<h2 id="health-checks-and-monitoring"><a class="heading-anchor" href="#health-checks-and-monitoring" aria-hidden="true" tabindex="-1">#</a>Health checks and monitoring</h2>
+<ul>
+<li><strong><code>GET /health</code></strong> returns <code>200</code> with <code>{&quot;ok&quot;: true, ...}</code> when the Worker or Node server can reach the database. Point your uptime monitor here.</li>
+<li><strong>Email dashboard</strong>: check <strong>Instance → Email → Problems</strong> regularly (or script <code>bydel email problems --json</code>) to catch degraded webhooks, high bounce/complaint rates, or stalled campaigns.</li>
+<li><strong>Security alert email</strong>: set <code>alert_email</code> under <strong>Instance</strong> so Bydel emails you on admin sign-ins and daily signup anomalies.</li>
+</ul>
+<h2 id="rotating-secrets"><a class="heading-anchor" href="#rotating-secrets" aria-hidden="true" tabindex="-1">#</a>Rotating secrets</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Secret</th><th scope="col">Effect of rotating</th></tr></thead>
+<tbody>
+<tr><td><code>SESSION_SECRET</code></td><td>Signs out all current admin browser sessions and resets rate-limit buckets. Safe to rotate anytime.</td></tr>
+<tr><td><code>MANAGE_SECRET</code></td><td><strong>Breaks all existing confirm, manage and unsubscribe links</strong> in previously sent emails. Rotate only in an emergency.</td></tr>
+<tr><td><code>SECRETS_KEY</code></td><td>Delivery credentials encrypted with the old key can no longer be decrypted; re-enter each connection&#39;s secrets under <strong>Instance → Connections</strong> after rotating.</td></tr>
+</tbody>
+</table></div>
+<h2 id="resetting-a-forgotten-admin-password"><a class="heading-anchor" href="#resetting-a-forgotten-admin-password" aria-hidden="true" tabindex="-1">#</a>Resetting a forgotten admin password</h2>
+<p>If you are locked out of <code>/admin</code>:</p>
+<ul>
+<li><strong>Cloudflare</strong>: run <code>npm run reset-password:remote</code> from your Bydel folder.</li>
+<li><strong>Local dev</strong>: run <code>npm run reset-password:local</code>.</li>
+<li><strong>Node / Docker</strong>: run <code>DELETE FROM settings WHERE key IN (&#39;admin_password_hash&#39;,&#39;admin_password_set_at&#39;);</code> against your SQLite file.</li>
+</ul>
+<p>Then open <code>/admin</code>, sign in with <code>bydel</code>, and immediately choose a new password of at least 12 characters.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/public-landing-and-docs/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Public landing page and /docs</span></a>
+<a class="pager-link is-next" href="/docs/troubleshooting-faq/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Troubleshooting and FAQ</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/20-operations.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="The email dashboard shows what Bydel sent, what actually landed, where mail is failing, and how healthy each delivery connection and domain is. It is available both for the whole instance (Instance → Email) and narrowed to one project (Project → Email)." />
+<title>Email dashboard · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Email dashboard</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/" aria-current="page"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 14</p>
+<h1 id="email-dashboard">Email dashboard</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#filtering-and-time-periods">Filtering and time periods</a></li>
+<li><a href="#overview">Overview</a></li>
+<li><a href="#messages-and-resend">Messages and resend</a></li>
+<li><a href="#problems">Problems</a></li>
+<li><a href="#connections-health">Connections health</a></li>
+<li><a href="#domains">Domains</a></li>
+<li><a href="#live-events">Live events</a></li>
+<li><a href="#suppressions">Suppressions</a></li>
+<li><a href="#retention">Retention</a></li>
+<li><a href="#checking-the-dashboard-from-the-cli">Checking the dashboard from the CLI</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">The email dashboard shows what Bydel sent, what actually landed, where mail is failing, and how healthy each delivery connection and domain is. It is available both for the whole instance (<strong>Instance → Email</strong>) and narrowed to one project (<strong>Project → Email</strong>).</p>
+<p><img src="/docs/images/admin-email-dashboard.png" alt="The email dashboard" loading="lazy" /></p>
+<h2 id="filtering-and-time-periods"><a class="heading-anchor" href="#filtering-and-time-periods" aria-hidden="true" tabindex="-1">#</a>Filtering and time periods</h2>
+<p>Every view on the dashboard accepts:</p>
+<ul>
+<li><strong>Period</strong>: <code>24h</code>, <code>7d</code> (default), <code>30d</code> or <code>90d</code>, or a custom <code>from</code> / <code>to</code> range.</li>
+<li><strong>Filters</strong>: project (on the instance view), category, category type, connection and campaign.</li>
+</ul>
+<p>Time-series charts use hourly buckets for windows up to 7 days and daily buckets for longer windows. Summary figures compare the selected period against the immediately preceding window of the same length.</p>
+<h2 id="overview"><a class="heading-anchor" href="#overview" aria-hidden="true" tabindex="-1">#</a>Overview</h2>
+<p>The overview tab (<code>GET /api/admin/email/overview</code>) summarizes:</p>
+<ul>
+<li><strong>Totals and rates</strong>: messages handed off, delivered, bounced (hard and soft), complained, failed and still in flight or unknown.</li>
+<li><strong>Volume over time</strong>: hourly or daily trend of sends, deliveries and failures.</li>
+<li><strong>Delivery latency</strong>: how long providers take to confirm delivery.</li>
+<li><strong>Breakdowns</strong>: counts grouped by project, category and connection.</li>
+</ul>
+<h2 id="messages-and-resend"><a class="heading-anchor" href="#messages-and-resend" aria-hidden="true" tabindex="-1">#</a>Messages and resend</h2>
+<p>The <strong>Messages</strong> tab (<code>GET /api/admin/email/messages</code>) lists individual messages with search (<code>q</code>), state filter (<code>state</code>) and cursor pagination. You can download the filtered list as a CSV (<code>GET /api/admin/email/messages.csv</code>).</p>
+<p>Clicking a message opens its detail view:</p>
+<ul>
+<li>Every recorded <strong>delivery event</strong> in order (handed, delivered, delayed, bounced, complained, failed).</li>
+<li>The <strong>message body</strong>, when available (for Outbox messages). For real providers Bydel does not store full bodies; preview the template or campaign instead.</li>
+</ul>
+<h3 id="resending-a-failed-message"><a class="heading-anchor" href="#resending-a-failed-message" aria-hidden="true" tabindex="-1">#</a>Resending a failed message</h3>
+<p>Messages in <code>failed</code> or <code>unknown</code> state can be resent (<code>POST /api/admin/email/messages/{id}/resend</code>):</p>
+<ul>
+<li>For a <strong>campaign</strong> message, Bydel resets that recipient so the next batch tries again. If the message is in <code>unknown</code> state, Bydel warns that the provider may have already accepted it and asks you to confirm before resending.</li>
+<li>For an <strong>immediate</strong> message, resending works only when Bydel has the stored body; otherwise render and send a new message from the template.</li>
+</ul>
+<h2 id="problems"><a class="heading-anchor" href="#problems" aria-hidden="true" tabindex="-1">#</a>Problems</h2>
+<p>The <strong>Problems</strong> tab (<code>GET /api/admin/email/problems</code>) highlights issues that need attention, with a live badge count:</p>
+<ul>
+<li><strong>Stuck unknown messages</strong>: sends that neither confirmed nor failed.</li>
+<li><strong>Unhealthy connections</strong>: connections that are failing or degraded.</li>
+<li><strong>High bounce rate</strong>: projects or categories whose bounce rate is climbing.</li>
+<li><strong>High complaint rate</strong>: projects or categories approaching or over the complaint threshold.</li>
+<li><strong>Stalled campaigns</strong>: campaigns stuck in <code>queued</code> or <code>sending</code> without making progress.</li>
+</ul>
+<h2 id="connections-health"><a class="heading-anchor" href="#connections-health" aria-hidden="true" tabindex="-1">#</a>Connections health</h2>
+<p>The <strong>Connections</strong> tab (<code>GET /api/admin/email/connections</code>) shows each connection&#39;s state, recent sends and errors, last webhook received, and queue depth (for adapters that report it, such as Unsent).</p>
+<ul>
+<li>If an adapter supports webhooks and no webhook has arrived in 24 hours, Bydel marks the connection <strong>degraded</strong> so you notice broken webhook URLs or expired secrets quickly.</li>
+<li>For adapters without webhooks (such as SMTP), Bydel notes that bounce data is unavailable.</li>
+</ul>
+<h2 id="domains"><a class="heading-anchor" href="#domains" aria-hidden="true" tabindex="-1">#</a>Domains</h2>
+<p>The <strong>Domains</strong> tab (<code>GET /api/admin/email/domains</code>) splits delivery stats two ways:</p>
+<ul>
+<li><strong>Recipient domains</strong>: delivery, bounce and complaint rates per receiving domain (for example seeing whether one mail host is deferring or rejecting your mail).</li>
+<li><strong>Sending domains</strong>: status of your own verified senders and domains.</li>
+</ul>
+<h2 id="live-events"><a class="heading-anchor" href="#live-events" aria-hidden="true" tabindex="-1">#</a>Live events</h2>
+<p>The <strong>Events</strong> feed (<code>GET /api/admin/email/events</code>) streams recent delivery events in order, useful while watching a campaign go out or verifying a newly configured webhook.</p>
+<h2 id="suppressions"><a class="heading-anchor" href="#suppressions" aria-hidden="true" tabindex="-1">#</a>Suppressions</h2>
+<p>The suppression list blocks addresses that must never be mailed again. An address is added automatically when:</p>
+<ul>
+<li>a provider reports a <strong>hard bounce</strong>,</li>
+<li>a recipient reports a message as <strong>spam</strong> (complaint), or</li>
+<li>three consecutive delivery attempts fail.</li>
+</ul>
+<p>Hard-bounce and complaint suppressions are <strong>instance-wide</strong>: they protect every project in the installation.</p>
+<p>You can also manage suppressions by hand in the admin UI or through the Admin API (<code>admin</code> scope for changes):</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Request</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>GET /api/admin/suppressions</code></td><td>List suppressed addresses.</td></tr>
+<tr><td><code>GET /api/admin/suppressions.csv</code></td><td>Download the suppression list as CSV.</td></tr>
+<tr><td><code>POST /api/admin/suppressions</code></td><td>Add an address by hand with a reason.</td></tr>
+<tr><td><code>DELETE /api/admin/suppressions/{email}</code></td><td>Remove an address (only if you are sure the bounce was resolved or added by mistake).</td></tr>
+</tbody>
+</table></div>
+<h2 id="retention"><a class="heading-anchor" href="#retention" aria-hidden="true" tabindex="-1">#</a>Retention</h2>
+<p>Individual message records and events are kept for <code>retention_days</code> (default <code>90</code> days, configurable under <strong>Instance</strong>). Daily summary totals are kept longer so long-term trends stay visible without growing the database indefinitely.</p>
+<h2 id="checking-the-dashboard-from-the-cli"><a class="heading-anchor" href="#checking-the-dashboard-from-the-cli" aria-hidden="true" tabindex="-1">#</a>Checking the dashboard from the CLI</h2>
+<p>See <a href="/docs/cli/#email-dashboard">Command-line tool</a> for <code>bydel email overview</code>, <code>bydel email problems</code> and <code>bydel email logs</code>.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/delivery-connections/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Delivery connections</span></a>
+<a class="pager-link is-next" href="/docs/security/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Security</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/14-email-dashboard.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

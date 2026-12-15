@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="The bydel CLI (@bydel/cli) lets you manage projects, subscribers, campaigns, sequences, senders, categories, connections, email health and configuration from your terminal or CI scripts. It talks to the Admin API using scoped API tokens." />
+<title>Command-line tool · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Command-line tool</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/" aria-current="page"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 16</p>
+<h1 id="command-line-tool">Command-line tool</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#install">Install</a></li>
+<li><a href="#login">Login</a></li>
+<li><a href="#global-flags">Global flags</a></li>
+<li><a href="#token-scopes">Token scopes</a></li>
+<li><a href="#commands">Commands</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">The <code>bydel</code> CLI (<code>@bydel/cli</code>) lets you manage projects, subscribers, campaigns, sequences, senders, categories, connections, email health and configuration from your terminal or CI scripts. It talks to the Admin API using scoped API tokens.</p>
+<h2 id="install"><a class="heading-anchor" href="#install" aria-hidden="true" tabindex="-1">#</a>Install</h2>
+<p>Requires Node.js 20 or newer.</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm install -g @bydel/cli
+</code></pre></div>
+<p>Or run it directly from a local checkout of the Bydel repository:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm --prefix clients/cli run build
+node clients/cli/dist/src/bin.js --help
+</code></pre></div>
+<h2 id="login"><a class="heading-anchor" href="#login" aria-hidden="true" tabindex="-1">#</a>Login</h2>
+<p>Sign in once with <code>bydel login</code>. Bydel saves your token in <code>$XDG_CONFIG_HOME/bydel/credentials.json</code> (default <code>~/.config/bydel/credentials.json</code>) with <code>0600</code> file permissions inside a <code>0700</code> directory.</p>
+<h3 id="browser-pkce-flow-desktop-default"><a class="heading-anchor" href="#browser-pkce-flow-desktop-default" aria-hidden="true" tabindex="-1">#</a>Browser PKCE flow (desktop default)</h3>
+<p>Starts a temporary local callback on <code>127.0.0.1</code>, opens <code>/admin/cli-auth</code> in your browser, and exchanges a one-time PKCE code for a scoped token:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel login https://mail.example.com --label &quot;laptop&quot; --scope draft
+bydel login https://mail.example.com --label &quot;news-bot&quot; --scope draft --project news
+</code></pre></div>
+<h3 id="device-code-flow-ssh-and-headless-machines"><a class="heading-anchor" href="#device-code-flow-ssh-and-headless-machines" aria-hidden="true" tabindex="-1">#</a>Device-code flow (SSH and headless machines)</h3>
+<p>Pass <code>--no-browser</code> (selected automatically when <code>SSH_CONNECTION</code> or <code>SSH_TTY</code> is set; force the browser flow with <code>--browser</code>):</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel login https://mail.example.com --no-browser --label &quot;ci-runner&quot; --scope read
+</code></pre></div>
+<p>Open the printed verification URL in any browser, sign in as admin, check the code, label, scope and project, and approve. The CLI polls until approved and stores the token.</p>
+<h3 id="non-interactive-authentication-ci"><a class="heading-anchor" href="#non-interactive-authentication-ci" aria-hidden="true" tabindex="-1">#</a>Non-interactive authentication (CI)</h3>
+<p>In CI or scripts, skip <code>bydel login</code> and set environment variables instead:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">export BYDEL_URL=&quot;https://mail.example.com&quot;
+export BYDEL_TOKEN=&quot;bydel_at_replace_with_your_token&quot;
+</code></pre></div>
+<h3 id="sign-out"><a class="heading-anchor" href="#sign-out" aria-hidden="true" tabindex="-1">#</a>Sign out</h3>
+<p>Revokes the active token on the server (when reachable) and removes the local credential:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel logout
+</code></pre></div>
+<h2 id="global-flags"><a class="heading-anchor" href="#global-flags" aria-hidden="true" tabindex="-1">#</a>Global flags</h2>
+<p>Every command accepts:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Flag</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--json</code></td><td>Print machine-readable JSON output.</td></tr>
+<tr><td><code>-p &lt;project&gt;</code>, <code>--project &lt;project&gt;</code></td><td>Target project slug (default <code>default</code>).</td></tr>
+<tr><td><code>--url &lt;url&gt;</code></td><td>Override the instance URL.</td></tr>
+<tr><td><code>--token &lt;token&gt;</code></td><td>Override the token (prefer <code>BYDEL_TOKEN</code> or <code>bydel login</code>).</td></tr>
+<tr><td><code>--insecure</code></td><td>Allow plain <code>http://</code> on non-loopback hosts (for private test setups only).</td></tr>
+</tbody>
+</table></div>
+<h2 id="token-scopes"><a class="heading-anchor" href="#token-scopes" aria-hidden="true" tabindex="-1">#</a>Token scopes</h2>
+<p>Pick the lowest scope your task needs:</p>
+<ul>
+<li><strong><code>read</code></strong>: inspect projects, connections, senders, categories, subscribers, campaigns, sequences, email dashboard and export config.</li>
+<li><strong><code>draft</code></strong>: everything in <code>read</code>, plus create senders/categories, draft/preview/test campaigns, create/test-run sequences, and dry-run <code>config import</code>.</li>
+<li><strong><code>admin</code></strong>: everything, including managing tokens, creating/archiving projects, changing default or deleting connections, adding/removing subscribers, queueing/cancelling campaigns, activating/pausing/resuming sequences, and <code>config import --apply</code>.</li>
+</ul>
+<p>See <a href="/docs/security/#admin-api-tokens">Security</a> for the full scope rules.</p>
+<h2 id="commands"><a class="heading-anchor" href="#commands" aria-hidden="true" tabindex="-1">#</a>Commands</h2>
+<h3 id="auth-and-tokens"><a class="heading-anchor" href="#auth-and-tokens" aria-hidden="true" tabindex="-1">#</a>Auth and tokens</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel whoami
+bydel tokens list
+bydel tokens create --label &quot;release-ci&quot; --scope draft --project news
+bydel tokens revoke &lt;token-id&gt;
+</code></pre></div>
+<h3 id="projects"><a class="heading-anchor" href="#projects" aria-hidden="true" tabindex="-1">#</a>Projects</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel projects list
+bydel projects get news
+bydel projects create news --name &quot;Example Letters&quot; --preset newsletter
+bydel projects archive news
+</code></pre></div>
+<h3 id="connections"><a class="heading-anchor" href="#connections" aria-hidden="true" tabindex="-1">#</a>Connections</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel connections list
+bydel connections get outbox-1
+bydel connections test outbox-1
+bydel connections default outbox-1
+bydel connections delete outbox-1
+</code></pre></div>
+<h3 id="senders"><a class="heading-anchor" href="#senders" aria-hidden="true" tabindex="-1">#</a>Senders</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel senders list -p news
+bydel senders create main --from-address news@example.com --from-name &quot;Example Letters&quot; --label &quot;Main&quot; -p news
+bydel senders check main -p news
+bydel senders delete main -p news
+</code></pre></div>
+<h3 id="categories"><a class="heading-anchor" href="#categories" aria-hidden="true" tabindex="-1">#</a>Categories</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel categories list -p news
+bydel categories create receipts --type transactional --label &quot;Receipts&quot; -p news
+bydel categories delete receipts -p news
+</code></pre></div>
+<h3 id="subscribers"><a class="heading-anchor" href="#subscribers" aria-hidden="true" tabindex="-1">#</a>Subscribers</h3>
+<p><code>subscribers list</code> works with a <code>read</code> token. <code>subscribers add</code> and <code>subscribers remove</code> require an <code>admin</code> token. Adding a subscriber requires <code>--consented</code> to confirm the person agreed to receive mail from the project.</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel subscribers list -p news --status subscribed --search reader --limit 25
+bydel subscribers list -p news --json
+bydel subscribers add reader@example.com --consented --name &quot;Sam Reader&quot; -p news
+bydel subscribers remove &lt;subscriber-id&gt; -p news
+</code></pre></div>
+<h3 id="campaigns"><a class="heading-anchor" href="#campaigns" aria-hidden="true" tabindex="-1">#</a>Campaigns</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel campaigns list -p news
+bydel campaigns get &lt;campaign-id&gt; -p news
+bydel campaigns draft --subject &quot;Release 1.0&quot; --body &quot;Hello world&quot; -p news --idempotency-key rel-1-0
+bydel campaigns draft --subject &quot;Release 1.0&quot; --from-file release.md --source-url https://example.com/rel-1-0 -p news
+bydel campaigns preview &lt;campaign-id&gt; -p news
+bydel campaigns test &lt;campaign-id&gt; --to editor@example.com -p news
+bydel campaigns queue &lt;campaign-id&gt; -p news
+bydel campaigns queue &lt;campaign-id&gt; --allow-empty -p news
+bydel campaigns cancel &lt;campaign-id&gt; -p news
+</code></pre></div>
+<p>Drafting from a Markdown file with <code>--idempotency-key</code> works well in release pipelines: a CI job with a <code>draft</code> token creates the draft safely without being able to send it until a human reviews and queues it.</p>
+<h3 id="sequences"><a class="heading-anchor" href="#sequences" aria-hidden="true" tabindex="-1">#</a>Sequences</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel sequences list -p news
+bydel sequences get &lt;sequence-id&gt; -p news
+bydel sequences create --name &quot;Welcome&quot; --trigger confirmed --subject &quot;Welcome!&quot; --body &quot;Thanks for joining.&quot; -p news
+bydel sequences activate &lt;sequence-id&gt; -p news
+bydel sequences pause &lt;sequence-id&gt; -p news
+bydel sequences resume &lt;sequence-id&gt; -p news
+bydel sequences test-run &lt;sequence-id&gt; --to editor@example.com -p news
+</code></pre></div>
+<h3 id="email-dashboard"><a class="heading-anchor" href="#email-dashboard" aria-hidden="true" tabindex="-1">#</a>Email dashboard</h3>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel email overview -p news --period 7d
+bydel email problems -p news
+bydel email logs -p news --state bounced --limit 20
+</code></pre></div>
+<h3 id="config-export-and-import"><a class="heading-anchor" href="#config-export-and-import" aria-hidden="true" tabindex="-1">#</a>Config export and import</h3>
+<p><code>config import</code> runs a dry run by default and prints what would change. Pass <code>--apply</code> (requires <code>admin</code> scope) to commit the changes. Secrets and subscribers are never included in config exports.</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel config export -p news --out news-config.json
+bydel config import news-config.json
+bydel config import news-config.json --apply
+</code></pre></div>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/security/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Security</span></a>
+<a class="pager-link is-next" href="/docs/client-sdks/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Client SDKs and embed script</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/16-cli.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

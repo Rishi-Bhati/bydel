@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="A project is one newsletter, product or brand inside a Bydel instance. Use several projects to keep audiences, senders and settings separate while sharing one installation, one admin and one delivery provider. This page explains how to create projects, how people reach them, and what is shared." />
+<title>Projects · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Projects</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/" aria-current="page"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 07</p>
+<h1 id="projects">Projects</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#when-to-use-more-than-one-project">When to use more than one project</a></li>
+<li><a href="#create-a-project">Create a project</a></li>
+<li><a href="#project-urls">Project URLs</a></li>
+<li><a href="#project-status">Project status</a></li>
+<li><a href="#what-a-project-owns">What a project owns</a></li>
+<li><a href="#sharing-a-delivery-connection">Sharing a delivery connection</a></li>
+<li><a href="#limiting-what-a-project-can-send">Limiting what a project can send</a></li>
+<li><a href="#moving-settings-between-instances">Moving settings between instances</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">A project is one newsletter, product or brand inside a Bydel instance. Use several projects to keep audiences, senders and settings separate while sharing one installation, one admin and one delivery provider. This page explains how to create projects, how people reach them, and what is shared.</p>
+<h2 id="when-to-use-more-than-one-project"><a class="heading-anchor" href="#when-to-use-more-than-one-project" aria-hidden="true" tabindex="-1">#</a>When to use more than one project</h2>
+<p>Create a separate project when audiences should never mix. Examples:</p>
+<ul>
+<li>Two products, each with its own mailing list.</li>
+<li>A public newsletter and an internal product-updates list.</li>
+<li>A client&#39;s list that you manage for them.</li>
+</ul>
+<p>Use <strong>categories</strong> inside one project instead when it is the same audience that wants different kinds of mail (for example &quot;release notes&quot; and &quot;promotions&quot;). See <a href="/docs/email-configuration/#categories">Email configuration</a>.</p>
+<p>The same email address can subscribe to several projects. Each project keeps its own record, consent and unsubscribe status. An unsubscribe in one project does not touch another.</p>
+<h2 id="create-a-project"><a class="heading-anchor" href="#create-a-project" aria-hidden="true" tabindex="-1">#</a>Create a project</h2>
+<p>In the admin choose <strong>Instance → New project</strong>. Enter a slug, a name and a preset. The first-run wizard uses the same fields. See <a href="/docs/first-run-setup/#step-4-create-your-first-project">First-run setup</a>.</p>
+<ul>
+<li>The <strong>slug</strong> is 2 to 32 characters long, using lowercase letters, digits and hyphens. It appears in URLs and cannot be changed later.</li>
+<li>The <strong>preset</strong> is <code>newsletter</code>, <code>release</code> or <code>empty</code>.</li>
+</ul>
+<p>A fresh instance already has a project called <code>default</code>. You cannot archive it.</p>
+<h2 id="project-urls"><a class="heading-anchor" href="#project-urls" aria-hidden="true" tabindex="-1">#</a>Project URLs</h2>
+<p>Every project has a base URL, written <code>{p}</code> in this guide. There are two ways to reach a project.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Form</th><th scope="col">Example</th><th scope="col">Use it when</th></tr></thead>
+<tbody>
+<tr><td>Path</td><td><code>https://mail.example.com/p/news</code></td><td>The simplest way. Works immediately.</td></tr>
+<tr><td>Host</td><td><code>https://news.example.com</code></td><td>You want signup pages and API calls on their own domain name.</td></tr>
+</tbody>
+</table></div>
+<p>To use a host, point the domain at your instance (on Cloudflare, add it as a custom domain on the Worker) and then add it to the project under <strong>Settings → Hosts</strong>. Bydel then treats every request to that host as belonging to that project. You can mark one host as the project&#39;s primary host. Removing a host stops it working straight away.</p>
+<p>The public API for a project lives under its base URL:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Request</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>GET {p}/v1/config</code></td><td>The project&#39;s public signup settings.</td></tr>
+<tr><td><code>POST {p}/v1/subscribe</code></td><td>Sign someone up.</td></tr>
+<tr><td><code>POST {p}/v1/events</code></td><td>Record an anonymous signup-prompt event from an app install.</td></tr>
+<tr><td><code>POST {p}/v1/status</code></td><td>Ask whether an app install is subscribed. Never returns an email address.</td></tr>
+<tr><td><code>POST {p}/v1/send</code></td><td>Send a transactional message with an API key.</td></tr>
+</tbody>
+</table></div>
+<p>On an unknown host, <code>/v1/*</code> returns <code>404 unknown_project</code>. It never falls back to the <code>default</code> project, so a typo cannot send signups to the wrong list. The older, un-prefixed pages (<code>/subscribe</code>, <code>/unsubscribe</code>, <code>/manage</code>, <code>/embed/v1.js</code>) do fall back to <code>default</code>, so links in emails sent before you added projects keep working.</p>
+<h3 id="reserved-paths"><a class="heading-anchor" href="#reserved-paths" aria-hidden="true" tabindex="-1">#</a>Reserved paths</h3>
+<p>These belong to the instance, not to a project: <code>/health</code>, <code>/admin</code>, <code>/setup</code>, <code>/docs</code>, <code>/admin/cli-auth</code> and <code>/api/webhooks/&lt;connection_id&gt;</code>.</p>
+<h2 id="project-status"><a class="heading-anchor" href="#project-status" aria-hidden="true" tabindex="-1">#</a>Project status</h2>
+<p>A project is <code>active</code>, <code>paused</code> or <code>archived</code>.</p>
+<ul>
+<li><strong>Paused</strong>: public pages and APIs answer <code>503 project_paused</code>. Nothing new is accepted.</li>
+<li><strong>Archived</strong>: public pages and APIs answer <code>404 unknown_project</code>. Archiving is how you &quot;delete&quot; a project in the admin. Its data stays in the database.</li>
+</ul>
+<p>Changing a project&#39;s status needs an admin-scope credential. See <a href="/docs/security/#admin-api-tokens">Security</a>.</p>
+<h2 id="what-a-project-owns"><a class="heading-anchor" href="#what-a-project-owns" aria-hidden="true" tabindex="-1">#</a>What a project owns</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Belongs to the project</th><th scope="col">Shared by the whole instance</th></tr></thead>
+<tbody>
+<tr><td>Subscribers and their consent</td><td>The admin sign-in and sessions</td></tr>
+<tr><td>Senders, categories, layouts, templates, hosted page texts</td><td>Delivery connections (any project can use them)</td></tr>
+<tr><td>Campaigns and sequences</td><td>The daily send cap and retention settings</td></tr>
+<tr><td>Signup form settings, allowed websites, Turnstile</td><td>The suppression list for hard bounces and complaints</td></tr>
+<tr><td>Send API keys</td><td>API tokens (can be limited to one project)</td></tr>
+<tr><td>Send window, brand, hosts</td><td>The email dashboard totals</td></tr>
+</tbody>
+</table></div>
+<p>Suppression works at two levels: a hard bounce or spam complaint blocks an address in every project, because it is a property of the mailbox. An unsubscribe only blocks that address in the project it came from.</p>
+<h2 id="sharing-a-delivery-connection"><a class="heading-anchor" href="#sharing-a-delivery-connection" aria-hidden="true" tabindex="-1">#</a>Sharing a delivery connection</h2>
+<p>Several projects can send through the same connection. Each project can also pick its own default connection, and each sender can point at its own. See <a href="/docs/delivery-connections/#which-connection-sends-a-message">Delivery connections</a>.</p>
+<h2 id="limiting-what-a-project-can-send"><a class="heading-anchor" href="#limiting-what-a-project-can-send" aria-hidden="true" tabindex="-1">#</a>Limiting what a project can send</h2>
+<ul>
+<li>A project&#39;s <strong>daily share</strong> (a daily message cap from 1 to 100,000, default 90, or unset) limits how many messages this project may send per day within the instance&#39;s daily cap.</li>
+<li>Each category can have its own <strong>daily share</strong> too (an optional daily message cap from 1 to 100,000).</li>
+<li>A <strong>send window</strong> limits the hours and days on which campaigns and sequences go out. See <a href="/docs/campaigns/#send-windows">Campaigns</a>.</li>
+</ul>
+<h2 id="moving-settings-between-instances"><a class="heading-anchor" href="#moving-settings-between-instances" aria-hidden="true" tabindex="-1">#</a>Moving settings between instances</h2>
+<p><strong>Settings → Export</strong> downloads a project&#39;s configuration, and the CLI can export and import the whole instance&#39;s configuration without secrets or subscribers. See <a href="/docs/operations/#export-and-import-configuration">Backups, upgrades and operations</a>.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/admin-tour/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Admin tour</span></a>
+<a class="pager-link is-next" href="/docs/subscribers-and-signup/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Subscribers and signup forms</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/07-projects.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

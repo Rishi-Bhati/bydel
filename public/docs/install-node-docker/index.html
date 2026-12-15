@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="If you would rather run Bydel on your own server than on Cloudflare, it ships a Node runtime that stores data in a single SQLite file. You can run it directly with Node 22 or newer, or in a Docker container. Features are the same as on Cloudflare, with a few differences listed at the end." />
+<title>Installing on Node and Docker · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Installing on Node and Docker</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/" aria-current="page"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 04</p>
+<h1 id="installing-on-node-and-docker">Installing on Node and Docker</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#what-you-need">What you need</a></li>
+<li><a href="#secrets">Secrets</a></li>
+<li><a href="#run-directly-with-node">Run directly with Node</a></li>
+<li><a href="#run-with-docker">Run with Docker</a></li>
+<li><a href="#settings-reference">Settings reference</a></li>
+<li><a href="#differences-from-cloudflare">Differences from Cloudflare</a></li>
+<li><a href="#next-step">Next step</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">If you would rather run Bydel on your own server than on Cloudflare, it ships a Node runtime that stores data in a single SQLite file. You can run it directly with Node 22 or newer, or in a Docker container. Features are the same as on Cloudflare, with a few differences listed at the end.</p>
+<h2 id="what-you-need"><a class="heading-anchor" href="#what-you-need" aria-hidden="true" tabindex="-1">#</a>What you need</h2>
+<ul>
+<li>A server, or a machine that is always on.</li>
+<li>Node.js 22 or newer (the runtime uses the built-in <code>node:sqlite</code>), or Docker.</li>
+<li>A way to serve HTTPS in front of Bydel, such as Caddy, nginx or a cloud load balancer. Bydel itself speaks plain HTTP. Admin cookies are marked <code>Secure</code>, so use HTTPS for anything other than a local test.</li>
+<li>A place to keep the data file safe and backed up.</li>
+</ul>
+<h2 id="secrets"><a class="heading-anchor" href="#secrets" aria-hidden="true" tabindex="-1">#</a>Secrets</h2>
+<p>Generate three random values and keep them somewhere safe:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">openssl rand -hex 32   # SESSION_SECRET
+openssl rand -hex 32   # MANAGE_SECRET
+openssl rand -hex 32   # SECRETS_KEY
+</code></pre></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Secret</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>SESSION_SECRET</code></td><td>Signs admin sessions. Required.</td></tr>
+<tr><td><code>MANAGE_SECRET</code></td><td>Signs confirmation, preferences and unsubscribe links. Required.</td></tr>
+<tr><td><code>SECRETS_KEY</code></td><td>Encrypts delivery credentials in the database. Strongly recommended. <code>BYDEL_ENCRYPTION_KEY</code> is accepted as another name.</td></tr>
+</tbody>
+</table></div>
+<h2 id="run-directly-with-node"><a class="heading-anchor" href="#run-directly-with-node" aria-hidden="true" tabindex="-1">#</a>Run directly with Node</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git clone https://github.com/Rishi-Bhati/bydel.git
+cd bydel
+npm install
+npm run build:node
+</code></pre></div>
+<p>The build writes one file, <code>dist-node/server.mjs</code>. Start it with your settings in the environment:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">export SESSION_SECRET=...
+export MANAGE_SECRET=...
+export SECRETS_KEY=...
+export SITE_ORIGIN=https://mail.example.com
+export BYDEL_DB_PATH=/var/lib/bydel/bydel.sqlite
+export TRUST_PROXY=true
+npm run start:node
+</code></pre></div>
+<p>Bydel creates the SQLite file if it is missing, applies all migrations on start-up, and listens on <code>0.0.0.0:8787</code>. Check <code>http://127.0.0.1:8787/health</code>.</p>
+<p>A background job runs every 60 seconds. It sends queued campaign mail and advances sequences. Unlike Cloudflare, you do not need to configure a cron.</p>
+<p>Run it under a process manager (systemd, for example) so it restarts after a crash. Bydel shuts down cleanly on <code>SIGTERM</code> and <code>SIGINT</code>.</p>
+<h2 id="run-with-docker"><a class="heading-anchor" href="#run-with-docker" aria-hidden="true" tabindex="-1">#</a>Run with Docker</h2>
+<p>The repository includes a <code>Dockerfile</code> and a <code>docker-compose.yml</code>. The image uses <code>node:24-alpine</code>, stores data in the <code>/data</code> volume and has a health check.</p>
+<p>Create a <code>.env</code> file next to <code>docker-compose.yml</code>:</p>
+<div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text">SESSION_SECRET=replace-with-64-hex-characters
+MANAGE_SECRET=replace-with-64-hex-characters
+SECRETS_KEY=replace-with-64-hex-characters
+SITE_ORIGIN=https://mail.example.com
+TRUST_PROXY=true
+</code></pre></div>
+<p>Then build and start:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">docker compose up -d bydel
+docker compose logs -f bydel
+</code></pre></div>
+<p>Bydel listens on port 8787 inside the container and the compose file publishes it on <code>${BYDEL_PORT:-8787}</code>. The database lives in the named volume <code>bydel-data</code>. Back it up (see <a href="/docs/operations/">Backups, upgrades and operations</a>).</p>
+<p>To update, pull the new code and rebuild:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
+docker compose up -d --build bydel
+</code></pre></div>
+<p>Migrations run automatically on start-up.</p>
+<h3 id="pairing-with-unsent-in-docker"><a class="heading-anchor" href="#pairing-with-unsent-in-docker" aria-hidden="true" tabindex="-1">#</a>Pairing with Unsent in Docker</h3>
+<p>The compose file has an optional <code>unsent</code> service in the <code>unsent</code> profile. It runs on a private network called <code>bydel-internal</code>, so Unsent is not exposed to the internet.</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">UNSENT_IMAGE=ghcr.io/example/unsent:latest docker compose --profile unsent up -d
+</code></pre></div>
+<p>Then add an <code>unsent</code> connection in Bydel&#39;s admin with the service binding name <code>UNSENT</code>. See <a href="/docs/delivery-connections/#unsent">Delivery connections</a>.</p>
+<h2 id="settings-reference"><a class="heading-anchor" href="#settings-reference" aria-hidden="true" tabindex="-1">#</a>Settings reference</h2>
+<p>All settings are environment variables.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>SESSION_SECRET</code></td><td>none</td><td>Required. Signs admin sessions.</td></tr>
+<tr><td><code>MANAGE_SECRET</code></td><td>none</td><td>Required. Signs email links.</td></tr>
+<tr><td><code>SECRETS_KEY</code></td><td>none</td><td>Encrypts delivery credentials.</td></tr>
+<tr><td><code>SITE_ORIGIN</code></td><td><code>http://127.0.0.1:8787</code> in compose</td><td>The public address of your instance. Used in every link Bydel puts in an email.</td></tr>
+<tr><td><code>HOST</code></td><td><code>0.0.0.0</code></td><td>Address to bind.</td></tr>
+<tr><td><code>PORT</code></td><td><code>8787</code></td><td>Port to listen on.</td></tr>
+<tr><td><code>BYDEL_DB_PATH</code></td><td><code>/data/bydel.sqlite</code></td><td>The SQLite file.</td></tr>
+<tr><td><code>BYDEL_MIGRATIONS_DIR</code></td><td><code>./migrations</code></td><td>Where the SQL migrations are. The Docker image sets this for you.</td></tr>
+<tr><td><code>BYDEL_PUBLIC_DIR</code></td><td><code>./public</code></td><td>Where the admin UI files are. The Docker image sets this for you.</td></tr>
+<tr><td><code>TRUST_PROXY</code></td><td>off</td><td>Set to <code>true</code> or <code>1</code> when Bydel is behind a reverse proxy that sets <code>X-Forwarded-*</code> headers. See below.</td></tr>
+<tr><td><code>BYDEL_ALLOW_PRIVATE_HOSTS</code></td><td>none</td><td>Comma-separated host names that may resolve to private or loopback addresses, such as a relay on your own network. Off by default.</td></tr>
+<tr><td><code>UNSENT_URL</code></td><td>none</td><td>A trusted internal Unsent address, for example <code>http://unsent:8787</code>.</td></tr>
+<tr><td><code>ENVIRONMENT</code></td><td><code>production</code> in Docker</td><td>A label shown by <code>/health</code>.</td></tr>
+<tr><td><code>MAIL_MODE</code></td><td><code>outbox</code></td><td>Keep <code>outbox</code> and add real connections in the admin.</td></tr>
+<tr><td><code>MAIL_FROM</code>, <code>MAIL_REPLY_TO</code></td><td>placeholders</td><td>Fallback sender before you create your own.</td></tr>
+<tr><td><code>MAIL_FOOTER_ADDRESS</code></td><td>placeholder</td><td>Fallback postal address for footers.</td></tr>
+<tr><td><code>DAILY_SEND_LIMIT</code></td><td><code>90</code></td><td>Starting daily cap. Change it later under <strong>Instance</strong>.</td></tr>
+<tr><td><code>PUBLIC_SIGNUP</code></td><td><code>on</code></td><td><code>on</code> allows public signup forms.</td></tr>
+</tbody>
+</table></div>
+<h3 id="reverse-proxy-and-trust_proxy"><a class="heading-anchor" href="#reverse-proxy-and-trust_proxy" aria-hidden="true" tabindex="-1">#</a>Reverse proxy and <code>TRUST_PROXY</code></h3>
+<p>Bydel limits sign-in attempts and signups per client address. Behind a reverse proxy every request seems to come from the proxy, so Bydel has to read the real address from the proxy&#39;s <code>X-Forwarded-*</code> headers. Set <code>TRUST_PROXY=true</code> only when a proxy you control sets those headers and strips any copy a client sent. Without it, rate limits and the sign-in lockout would treat all visitors as one client. With it set and no proxy in front, anyone could fake an address.</p>
+<p>The compose file defaults <code>TRUST_PROXY</code> to <code>false</code>.</p>
+<h2 id="differences-from-cloudflare"><a class="heading-anchor" href="#differences-from-cloudflare" aria-hidden="true" tabindex="-1">#</a>Differences from Cloudflare</h2>
+<ul>
+<li>Migrations run automatically at start-up instead of through <code>wrangler</code>.</li>
+<li>The scheduler runs inside the process every 60 seconds.</li>
+<li>Outgoing connections to private networks are blocked by default, to stop a stolen admin session from using Bydel to probe your internal network. Allow specific hosts with <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>. For Docker deployments, also restrict outbound traffic at the network level where you can.</li>
+<li>There is no Cloudflare Access. Protect <code>/admin</code>, <code>/setup</code> and <code>/api/admin/*</code> with your reverse proxy (for example IP allow-lists or single sign-on) if you want a second gate. See <a href="/docs/security/">Security</a>.</li>
+</ul>
+<h2 id="next-step"><a class="heading-anchor" href="#next-step" aria-hidden="true" tabindex="-1">#</a>Next step</h2>
+<p><a href="/docs/first-run-setup/">First-run setup</a>.</p>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/install-cloudflare/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Installing on Cloudflare</span></a>
+<a class="pager-link is-next" href="/docs/first-run-setup/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">First-run setup</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/04-install-node-docker.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>

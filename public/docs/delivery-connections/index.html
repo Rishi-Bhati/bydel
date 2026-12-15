@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta name="color-scheme" content="dark light" />
+<meta name="description" content="A delivery connection links Bydel to an email provider. Bydel ships eight built-in adapters: Outbox, Unsent, Resend, Postmark, Amazon SES, SendGrid, Mailgun and SMTP. You can add several connections, set one as the instance default, and point specific projects or senders at different providers." />
+<title>Delivery connections · Bydel docs</title>
+<link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
+<link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="/fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin />
+<script src="/docs/assets/theme.js"></script>
+<link rel="stylesheet" href="/docs/assets/docs.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<a class="wordmark" href="/docs/" aria-label="Bydel docs, start of the guide"><span>bydel</span><svg class="wordmark-blip" viewBox="0 0 30 14" aria-hidden="true" focusable="false"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" /><circle cx="25.5" cy="8" r="1.9" /></svg><span class="wordmark-sub">docs</span></a>
+<nav class="site-links" aria-label="Project">
+<a href="https://github.com/Rishi-Bhati/bydel" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<div class="shell">
+<details class="sidebar" id="docs-nav" open>
+<summary><span class="sidebar-caption">Guide</span><span class="sidebar-current">Delivery connections</span></summary>
+<nav aria-label="Guide pages">
+<ol class="nav-list">
+<li><a href="/docs/"><span class="nav-num" aria-hidden="true">&#8226;</span><span class="nav-label">Bydel user guide</span></a></li>
+<li><a href="/docs/what-is-bydel/"><span class="nav-num" aria-hidden="true">01</span><span class="nav-label">What Bydel is</span></a></li>
+<li><a href="/docs/quick-start/"><span class="nav-num" aria-hidden="true">02</span><span class="nav-label">Quick start</span></a></li>
+<li><a href="/docs/install-cloudflare/"><span class="nav-num" aria-hidden="true">03</span><span class="nav-label">Installing on Cloudflare</span></a></li>
+<li><a href="/docs/install-node-docker/"><span class="nav-num" aria-hidden="true">04</span><span class="nav-label">Installing on Node and Docker</span></a></li>
+<li><a href="/docs/first-run-setup/"><span class="nav-num" aria-hidden="true">05</span><span class="nav-label">First-run setup</span></a></li>
+<li><a href="/docs/admin-tour/"><span class="nav-num" aria-hidden="true">06</span><span class="nav-label">Admin tour</span></a></li>
+<li><a href="/docs/projects/"><span class="nav-num" aria-hidden="true">07</span><span class="nav-label">Projects</span></a></li>
+<li><a href="/docs/subscribers-and-signup/"><span class="nav-num" aria-hidden="true">08</span><span class="nav-label">Subscribers and signup forms</span></a></li>
+<li><a href="/docs/email-configuration/"><span class="nav-num" aria-hidden="true">09</span><span class="nav-label">Email configuration</span></a></li>
+<li><a href="/docs/campaigns/"><span class="nav-num" aria-hidden="true">10</span><span class="nav-label">Campaigns</span></a></li>
+<li><a href="/docs/sequences/"><span class="nav-num" aria-hidden="true">11</span><span class="nav-label">Sequences</span></a></li>
+<li><a href="/docs/transactional-send-api/"><span class="nav-num" aria-hidden="true">12</span><span class="nav-label">Transactional send API</span></a></li>
+<li><a href="/docs/delivery-connections/" aria-current="page"><span class="nav-num" aria-hidden="true">13</span><span class="nav-label">Delivery connections</span></a></li>
+<li><a href="/docs/email-dashboard/"><span class="nav-num" aria-hidden="true">14</span><span class="nav-label">Email dashboard</span></a></li>
+<li><a href="/docs/security/"><span class="nav-num" aria-hidden="true">15</span><span class="nav-label">Security</span></a></li>
+<li><a href="/docs/cli/"><span class="nav-num" aria-hidden="true">16</span><span class="nav-label">Command-line tool</span></a></li>
+<li><a href="/docs/client-sdks/"><span class="nav-num" aria-hidden="true">17</span><span class="nav-label">Client SDKs and embed script</span></a></li>
+<li><a href="/docs/api-reference/"><span class="nav-num" aria-hidden="true">18</span><span class="nav-label">API reference overview</span></a></li>
+<li><a href="/docs/public-landing-and-docs/"><span class="nav-num" aria-hidden="true">19</span><span class="nav-label">Public landing page and /docs</span></a></li>
+<li><a href="/docs/operations/"><span class="nav-num" aria-hidden="true">20</span><span class="nav-label">Backups, upgrades and operations</span></a></li>
+<li><a href="/docs/troubleshooting-faq/"><span class="nav-num" aria-hidden="true">21</span><span class="nav-label">Troubleshooting and FAQ</span></a></li>
+</ol>
+</nav>
+</details>
+<script src="/docs/assets/docs.js"></script>
+<main id="main" tabindex="-1">
+<header class="page-head">
+<p class="eyebrow">Guide · 13</p>
+<h1 id="delivery-connections">Delivery connections</h1>
+</header>
+<nav class="toc" aria-labelledby="toc-label">
+<p class="toc-label" id="toc-label">On this page</p>
+<ol>
+<li><a href="#which-connection-sends-a-message">Which connection sends a message</a></li>
+<li><a href="#managing-connections">Managing connections</a></li>
+<li><a href="#adapter-capabilities-at-a-glance">Adapter capabilities at a glance</a></li>
+<li><a href="#outbox">Outbox</a></li>
+<li><a href="#unsent">Unsent</a></li>
+<li><a href="#resend">Resend</a></li>
+<li><a href="#postmark">Postmark</a></li>
+<li><a href="#amazon-ses">Amazon SES</a></li>
+<li><a href="#sendgrid">SendGrid</a></li>
+<li><a href="#mailgun">Mailgun</a></li>
+<li><a href="#smtp">SMTP</a></li>
+<li><a href="#how-webhooks-protect-your-list">How webhooks protect your list</a></li>
+</ol>
+</nav>
+<div class="prose">
+<p class="lead">A delivery connection links Bydel to an email provider. Bydel ships eight built-in adapters: Outbox, Unsent, Resend, Postmark, Amazon SES, SendGrid, Mailgun and SMTP. You can add several connections, set one as the instance default, and point specific projects or senders at different providers.</p>
+<h2 id="which-connection-sends-a-message"><a class="heading-anchor" href="#which-connection-sends-a-message" aria-hidden="true" tabindex="-1">#</a>Which connection sends a message</h2>
+<p>When Bydel sends a message, it picks the connection in this order:</p>
+<ol>
+<li>The <strong>sender&#39;s</strong> connection (if set on the sender).</li>
+<li>The <strong>project&#39;s</strong> default connection (under <strong>Settings → Defaults</strong>).</li>
+<li>The <strong>instance&#39;s</strong> default connection (under <strong>Instance → Connections</strong>).</li>
+</ol>
+<p>For example, you can use Postmark for transactional mail by assigning it to your transactional sender, while newsletters go out through Resend or Amazon SES.</p>
+<h2 id="managing-connections"><a class="heading-anchor" href="#managing-connections" aria-hidden="true" tabindex="-1">#</a>Managing connections</h2>
+<p>Open <strong>Instance → Connections</strong> to add, test, edit or delete connections. Every connection has:</p>
+<ul>
+<li><strong>Adapter</strong>: which provider it talks to.</li>
+<li><strong>Label</strong>: a name for your own reference.</li>
+<li><strong>Provider settings and secrets</strong>: secrets are encrypted at rest with AES-256-GCM using <code>SECRETS_KEY</code> and are never shown again. Leave a secret field blank when editing to keep the saved value.</li>
+<li><strong>Max per minute</strong>: pacing limit for campaign batches (default <code>60</code>).</li>
+<li><strong>Daily cap</strong>: optional per-connection daily message limit.</li>
+<li><strong>Webhook URL</strong>: <code>/api/webhooks/&lt;connection_id&gt;</code>, shown on the connection screen for adapters that support webhooks.</li>
+</ul>
+<p>Press <strong>Test</strong> after saving to verify your credentials. Then run <strong>Check</strong> on each <a href="/docs/email-configuration/#senders">sender</a> that uses the connection.</p>
+<h2 id="adapter-capabilities-at-a-glance"><a class="heading-anchor" href="#adapter-capabilities-at-a-glance" aria-hidden="true" tabindex="-1">#</a>Adapter capabilities at a glance</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Adapter</th><th scope="col">Batch size</th><th scope="col">Max size</th><th scope="col">Idempotency</th><th scope="col">Status lookup</th><th scope="col">Webhooks &amp; bounces</th></tr></thead>
+<tbody>
+<tr><td>Outbox</td><td>100</td><td>40 MB</td><td>Yes</td><td>No</td><td>No</td></tr>
+<tr><td>Unsent</td><td>1</td><td>3 MiB</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Resend</td><td>100</td><td>40 MiB</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Postmark</td><td>500</td><td>10 MB</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Amazon SES</td><td>1</td><td>40 MB</td><td>No</td><td>No</td><td>Yes (via SNS)</td></tr>
+<tr><td>SendGrid</td><td>1</td><td>30 MB</td><td>No</td><td>No</td><td>Yes</td></tr>
+<tr><td>Mailgun</td><td>1</td><td>25 MB</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>SMTP</td><td>20</td><td>25 MB</td><td>No</td><td>No</td><td>No</td></tr>
+</tbody>
+</table></div>
+<p>When an adapter has no provider-side idempotency, Bydel applies its own idempotency guard so retries do not send duplicates.</p>
+<h2 id="outbox"><a class="heading-anchor" href="#outbox" aria-hidden="true" tabindex="-1">#</a>Outbox</h2>
+<p><strong>Outbox</strong> is the built-in test adapter. It requires no settings, sends nothing over the network, and stores every message in the database so you can read it on each project&#39;s <strong>Outbox</strong> screen. New instances default to Outbox so you cannot mail real people by accident.</p>
+<h2 id="unsent"><a class="heading-anchor" href="#unsent" aria-hidden="true" tabindex="-1">#</a>Unsent</h2>
+<p><a href="https://github.com/Rishi-Bhati/unsent" rel="noopener noreferrer">Unsent</a> is a sibling self-hosted email queue and failover Worker.</p>
+<h3 id="settings"><a class="heading-anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>binding_name</code></td><td>No</td><td>Cloudflare Workers service binding name (for example <code>UNSENT</code>) when Unsent runs on the same account, or <code>UNSENT</code> in Docker Compose with <code>UNSENT_URL</code>. Required if <code>base_url</code> is omitted.</td></tr>
+<tr><td><code>base_url</code></td><td>No</td><td>HTTPS base URL of your Unsent Worker, for example <code>https://unsent.example.com</code>. Required if <code>binding_name</code> is omitted.</td></tr>
+<tr><td><code>api_key</code></td><td>Yes</td><td>Unsent API key (a managed <code>unk_...</code> key restricted to your senders is recommended).</td></tr>
+<tr><td><code>api_secret</code></td><td>Yes</td><td>Unsent API secret (<code>uns_...</code>) for HMAC-SHA256 request signing. Required unless Unsent runs in <code>api-key-only</code> mode.</td></tr>
+<tr><td><code>webhook_secret</code></td><td>Yes</td><td>Signing secret (<code>whsec_...</code>) from your Unsent webhook endpoint.</td></tr>
+<tr><td><code>queue_high_water</code></td><td>No</td><td>Campaign batches pause while Unsent&#39;s queue depth is above this number (default <code>500</code>).</td></tr>
+<tr><td><code>allow_http_dev</code></td><td>No</td><td>Allow <code>http://</code> and loopback hosts for local testing only. Keep off in production.</td></tr>
+</tbody>
+</table></div>
+<h3 id="setup-and-webhooks"><a class="heading-anchor" href="#setup-and-webhooks" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
+<ol>
+<li>In Unsent, create a managed API key restricted to the sender addresses Bydel will use.</li>
+<li>Copy <code>api_key</code> and <code>api_secret</code> into Bydel, plus either <code>binding_name</code> or <code>base_url</code>.</li>
+<li>Press <strong>Test</strong>. Bydel probes Unsent&#39;s features and records its capabilities. (Older Unsent servers without custom header support cannot send <code>topic</code> or <code>important</code> categories because those require <code>List-Unsubscribe</code> headers.)</li>
+<li>In Unsent under <strong>Webhooks → Add Webhook</strong>, paste <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code>, subscribe to <code>email.sent</code>, <code>email.failed</code>, <code>email.bounced</code>, <code>email.complained</code> and <code>email.delivered</code>, and copy the <code>whsec_...</code> secret into <code>webhook_secret</code>.</li>
+</ol>
+<h2 id="resend"><a class="heading-anchor" href="#resend" aria-hidden="true" tabindex="-1">#</a>Resend</h2>
+<p>Sends through <a href="https://resend.com" rel="noopener noreferrer">Resend</a> (<code>https://api.resend.com</code>).</p>
+<h3 id="settings-1"><a class="heading-anchor" href="#settings-1" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>api_key</code></td><td>Yes</td><td>Resend API key from <strong>Settings → API Keys</strong> with sending permission (and domain read permission for sender checks).</td></tr>
+<tr><td><code>webhook_secret</code></td><td>Yes</td><td>Svix signing secret (<code>whsec_...</code>) from your Resend webhook endpoint.</td></tr>
+</tbody>
+</table></div>
+<h3 id="setup-and-webhooks-1"><a class="heading-anchor" href="#setup-and-webhooks-1" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
+<ol>
+<li>Verify your sending domain under <strong>Domains</strong> in Resend.</li>
+<li>Create an API key and paste it into Bydel. Press <strong>Test</strong>, then check your senders.</li>
+<li>In Resend under <strong>Webhooks → Add Webhook</strong>, enter <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code> and subscribe to <code>email.sent</code>, <code>email.delivered</code>, <code>email.delivery_delayed</code>, <code>email.bounced</code>, <code>email.complained</code> and <code>email.failed</code> (plus <code>email.opened</code> and <code>email.clicked</code> if desired).</li>
+<li>Copy the <code>whsec_...</code> signing secret into <code>webhook_secret</code>. Bydel verifies Svix HMAC-SHA256 signatures with a 5-minute timestamp window.</li>
+</ol>
+<h2 id="postmark"><a class="heading-anchor" href="#postmark" aria-hidden="true" tabindex="-1">#</a>Postmark</h2>
+<p>Sends through <a href="https://postmarkapp.com" rel="noopener noreferrer">Postmark</a> (<code>https://api.postmarkapp.com</code>).</p>
+<h3 id="settings-2"><a class="heading-anchor" href="#settings-2" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>server_token</code></td><td>Yes</td><td>Postmark Server API token (<strong>Servers → Server → API Tokens</strong>).</td></tr>
+<tr><td><code>message_stream</code></td><td>No</td><td>Default message stream id (<code>outbound</code> by default; use a broadcast stream such as <code>broadcast</code> for newsletters). A sender&#39;s <code>route</code> overrides this per message.</td></tr>
+<tr><td><code>account_token</code></td><td>Yes</td><td>Optional Postmark Account API token (<strong>Account → API Tokens</strong>), needed for <strong>Check</strong> on senders and domains.</td></tr>
+<tr><td><code>webhook_username</code></td><td>Yes</td><td>Basic Auth username for webhooks.</td></tr>
+<tr><td><code>webhook_password</code></td><td>Yes</td><td>Basic Auth password for webhooks.</td></tr>
+</tbody>
+</table></div>
+<h3 id="setup-and-webhooks-2"><a class="heading-anchor" href="#setup-and-webhooks-2" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
+<ol>
+<li>Verify your domain (DKIM) or Sender Signature in Postmark.</li>
+<li>Copy the Server API token (and optionally the Account API token) into Bydel and pick your default <code>message_stream</code>.</li>
+<li>Choose a random <code>webhook_username</code> and <code>webhook_password</code> and save them on the connection.</li>
+<li>In Postmark under <strong>Servers → Server → Message Streams → Stream → Webhooks → Add webhook</strong>, enter:</li>
+</ol>
+<div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text">https://&lt;webhook_username&gt;:&lt;webhook_password&gt;@mail.example.com/api/webhooks/&lt;connection_id&gt;
+</code></pre></div>
+<ol start="5">
+<li>Enable <strong>Delivery</strong>, <strong>Bounce</strong>, <strong>Spam Complaint</strong> and <strong>Subscription Change</strong> (and optionally <strong>Open</strong> and <strong>Click</strong>).</li>
+</ol>
+<h2 id="amazon-ses"><a class="heading-anchor" href="#amazon-ses" aria-hidden="true" tabindex="-1">#</a>Amazon SES</h2>
+<p>Sends through the Amazon SES v2 API using AWS Signature Version 4. Delivery events arrive through Amazon SNS.</p>
+<h3 id="settings-3"><a class="heading-anchor" href="#settings-3" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>region</code></td><td>No</td><td>AWS region where your identities are verified, for example <code>eu-west-1</code>.</td></tr>
+<tr><td><code>access_key_id</code></td><td>No</td><td>IAM access key id.</td></tr>
+<tr><td><code>secret_access_key</code></td><td>Yes</td><td>IAM secret access key.</td></tr>
+<tr><td><code>configuration_set</code></td><td>No</td><td>Optional SES configuration set name. Required for delivery events and tags.</td></tr>
+<tr><td><code>sns_topic_arn</code></td><td>No</td><td>Optional SNS topic ARN. Strongly recommended so only your own topic can post events to the webhook.</td></tr>
+</tbody>
+</table></div>
+<h3 id="setup-and-webhooks-3"><a class="heading-anchor" href="#setup-and-webhooks-3" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
+<ol>
+<li>In the SES console, verify your sending domain (or address) in your chosen region. New AWS accounts start in the SES <strong>sandbox</strong> and can only mail verified addresses; request production access before sending to real lists.</li>
+<li>Create an IAM user with this policy and generate an access key:</li>
+</ol>
+<div class="code-block"><span class="code-lang">json</span><pre tabindex="0"><code class="language-json">{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [
+    {
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Action&quot;: [&quot;ses:SendEmail&quot;, &quot;ses:GetAccount&quot;, &quot;ses:GetEmailIdentity&quot;],
+      &quot;Resource&quot;: &quot;*&quot;
+    }
+  ]
+}
+</code></pre></div>
+<ol start="3">
+<li>For delivery events, create a standard <strong>SNS topic</strong> in the same region.</li>
+<li>In SES, create a <strong>configuration set</strong> with an SNS event destination pointing to that topic, and select Send, Delivery, Bounce, Complaint, Reject and Delivery delays. Save the configuration set name in <code>configuration_set</code>.</li>
+<li>Add an <strong>HTTPS subscription</strong> on the SNS topic pointing to <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code>. Bydel verifies SNS&#39;s signature and automatically confirms the subscription.</li>
+<li>Copy the topic&#39;s ARN into <code>sns_topic_arn</code> on the connection.</li>
+</ol>
+<h2 id="sendgrid"><a class="heading-anchor" href="#sendgrid" aria-hidden="true" tabindex="-1">#</a>SendGrid</h2>
+<p>Sends through SendGrid&#39;s v3 Mail Send API.</p>
+<h3 id="settings-4"><a class="heading-anchor" href="#settings-4" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>api_key</code></td><td>Yes</td><td>SendGrid API key with <strong>Mail Send</strong> (plus <strong>Sender Verification → Read</strong> and <strong>Domain Authentication → Read</strong> for sender checks).</td></tr>
+<tr><td><code>event_webhook_public_key</code></td><td>No</td><td>Base64 ECDSA P-256 verification key from SendGrid&#39;s <strong>Signed Event Webhook</strong> settings.</td></tr>
+</tbody>
+</table></div>
+<h3 id="setup-and-webhooks-4"><a class="heading-anchor" href="#setup-and-webhooks-4" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
+<ol>
+<li>Authenticate your domain or verify a Sender Identity in SendGrid.</li>
+<li>Create an API key with the permissions above and save it in Bydel.</li>
+<li>In SendGrid, configure a <strong>Signed Event Webhook</strong> pointing to <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code>.</li>
+<li>Enable processed, delivered, deferred, bounce, dropped, spam report, open, click and unsubscribe events.</li>
+<li>Copy SendGrid&#39;s verification public key into <code>event_webhook_public_key</code>. Bydel verifies <code>X-Twilio-Email-Event-Webhook-Signature</code> with a 5-minute timestamp window.</li>
+</ol>
+<h2 id="mailgun"><a class="heading-anchor" href="#mailgun" aria-hidden="true" tabindex="-1">#</a>Mailgun</h2>
+<p>Sends through Mailgun&#39;s v3 messages API and polls the v3 events API for status.</p>
+<h3 id="settings-5"><a class="heading-anchor" href="#settings-5" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>api_key</code></td><td>Yes</td><td>Mailgun private API key.</td></tr>
+<tr><td><code>domain</code></td><td>No</td><td>Sending domain or sandbox domain, for example <code>mg.example.com</code> (no <code>https://</code> or path).</td></tr>
+<tr><td><code>region</code></td><td>No</td><td><code>us</code> (<code>api.mailgun.net</code>) or <code>eu</code> (<code>api.eu.mailgun.net</code>), matching where the domain lives.</td></tr>
+<tr><td><code>webhook_signing_key</code></td><td>Yes</td><td>Your account&#39;s <strong>HTTP webhook signing key</strong> from <strong>Settings → API Security</strong> (not the API key).</td></tr>
+</tbody>
+</table></div>
+<h3 id="setup-and-webhooks-5"><a class="heading-anchor" href="#setup-and-webhooks-5" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
+<ol>
+<li>Verify your domain and DNS records in Mailgun (a sandbox domain works for testing with authorized recipients only).</li>
+<li>Enter <code>api_key</code>, <code>domain</code> and <code>region</code> in Bydel and press <strong>Test</strong>.</li>
+<li>In Mailgun under <strong>Sending → Webhooks</strong>, set <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code> for delivered, permanent failure, temporary failure, complained, unsubscribed, opened and clicked.</li>
+<li>Copy the HTTP webhook signing key into <code>webhook_signing_key</code>. Bydel verifies HMAC-SHA256 signatures with a 15-minute timestamp window.</li>
+</ol>
+<h2 id="smtp"><a class="heading-anchor" href="#smtp" aria-hidden="true" tabindex="-1">#</a>SMTP</h2>
+<p>Direct SMTP delivery over TCP/TLS. Intended as the no-domain path for small lists, personal projects, or trying Bydel with an existing mailbox such as Gmail or Google Workspace.</p>
+<h3 id="settings-6"><a class="heading-anchor" href="#settings-6" aria-hidden="true" tabindex="-1">#</a>Settings</h3>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Field</th><th scope="col">Secret</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td><code>host</code></td><td>No</td><td>Public SMTP hostname, for example <code>smtp.gmail.com</code>. Private and loopback addresses are rejected unless allowed on Node via <code>BYDEL_ALLOW_PRIVATE_HOSTS</code>.</td></tr>
+<tr><td><code>port</code></td><td>No</td><td><code>587</code> (STARTTLS) or <code>465</code> (implicit TLS). Port <code>25</code> is blocked.</td></tr>
+<tr><td><code>tls_mode</code></td><td>No</td><td><code>starttls</code> for port 587, <code>implicit</code> for port 465.</td></tr>
+<tr><td><code>username</code></td><td>No</td><td>SMTP login username (usually your full email address).</td></tr>
+<tr><td><code>password</code></td><td>Yes</td><td>SMTP password or App Password.</td></tr>
+</tbody>
+</table></div>
+<h3 id="limitations-to-keep-in-mind"><a class="heading-anchor" href="#limitations-to-keep-in-mind" aria-hidden="true" tabindex="-1">#</a>Limitations to keep in mind</h3>
+<ul>
+<li><strong>No webhooks.</strong> SMTP cannot receive asynchronous bounce or complaint notifications. Bydel only learns about hard bounces if the SMTP server rejects <code>RCPT TO</code> with a <code>5xx</code> error at send time. For growing lists, use a dedicated provider with webhooks so bad addresses are suppressed automatically.</li>
+<li><strong>Provider limits.</strong> Personal Gmail allows roughly 500 recipients per day; Google Workspace allows roughly 2,000.</li>
+<li><strong>Sender check.</strong> <code>checkSender</code> can only verify SMTP login, not whether a specific From address is authorized.</li>
+<li><strong>Gmail setup.</strong> Turn on 2-Step Verification on your Google Account, create an <strong>App Password</strong>, and use <code>smtp.gmail.com</code>, port <code>587</code> (<code>starttls</code>), your full email address and the 16-character App Password.</li>
+</ul>
+<h2 id="how-webhooks-protect-your-list"><a class="heading-anchor" href="#how-webhooks-protect-your-list" aria-hidden="true" tabindex="-1">#</a>How webhooks protect your list</h2>
+<p>When a webhook arrives at <code>POST /api/webhooks/&lt;connection_id&gt;</code>:</p>
+<ol>
+<li>Bydel verifies the provider&#39;s signature first. Invalid or missing signatures are rejected with <code>401</code>.</li>
+<li>Duplicate webhook deliveries are ignored safely.</li>
+<li>Delivery states are recorded on the matching message in the <a href="/docs/email-dashboard/">Email dashboard</a>.</li>
+<li>Hard bounces and spam complaints automatically add the address to the instance-wide <a href="/docs/email-dashboard/#suppressions">suppression list</a>.</li>
+</ol>
+</div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="pager-link is-prev" href="/docs/transactional-send-api/" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Transactional send API</span></a>
+<a class="pager-link is-next" href="/docs/email-dashboard/" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Email dashboard</span></a>
+</nav>
+<p class="page-source"><a href="https://github.com/Rishi-Bhati/bydel/blob/main/guide/13-delivery-connections.md" rel="noopener noreferrer">View this page on GitHub</a></p>
+</main>
+</div>
+<footer class="site-footer">
+<p>Bydel is open source under the AGPL-3.0. This guide is <a href="https://github.com/Rishi-Bhati/bydel/tree/main/guide" rel="noopener noreferrer">guide/ in the repository</a>, so it reads the same on GitHub.</p>
+</footer>
+</body>
+</html>
