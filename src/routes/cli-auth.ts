@@ -111,15 +111,18 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark light" />
   <title>Invalid CLI callback — ${esc(instName)}</title>
+  <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
+  <script src="/admin/theme.js"></script>
   <link rel="stylesheet" href="/admin/admin.css" />
 </head>
 <body>
-  <main class="signin" id="main">
-    <section class="signin-card">
-      <div class="signin-head">
-        <h1>Invalid authorization request</h1>
-        <p class="muted">The callback URL must be a local loopback HTTP URL (<code>127.0.0.1</code>, <code>[::1]</code>, or <code>localhost</code>).</p>
+  <main class="login-wrap" id="main">
+    <section class="login-box" aria-labelledby="cli-auth-title">
+      <div class="login-head">
+        <h1 id="cli-auth-title">Invalid authorization request</h1>
+        <p class="muted">The callback URL must be a local loopback HTTP URL (<code>127.0.0.1</code>, <code>[::1]</code>, or <code>localhost</code>). Run the sign-in command in your terminal again.</p>
       </div>
     </section>
   </main>
@@ -148,13 +151,18 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
 </head>
 <body>
   <main class="login-wrap" id="main">
-    <section class="login-box">
+    <section class="login-box" aria-labelledby="cli-auth-title">
       <div class="login-head">
-        <h1>Authorize CLI access</h1>
+        <h1 id="cli-auth-title">Authorize CLI access</h1>
         <p class="muted" id="cli-auth-subtitle">Sign in to ${esc(instName)} to mint a scoped API token for the Bydel CLI.</p>
       </div>
 
-      <div id="cli-auth-status" class="field-hint" hidden></div>
+      <div id="cli-auth-status" class="alert cli-auth-status" hidden>
+        <div class="stack">
+          <p class="alert-title" id="cli-auth-status-text"></p>
+          <p class="alert-code" id="cli-auth-status-code" hidden></p>
+        </div>
+      </div>
 
       <form id="cli-signin-form" class="login-form" hidden>
         <div class="field">
@@ -163,18 +171,19 @@ export async function handleCliAuthPage(_request: Request, env: Env, url: URL): 
         </div>
         <div class="field" id="cli-totp-row" hidden>
           <label class="field-label" for="cli-totp">Code from your authenticator app</label>
-          <input id="cli-totp" name="second_factor" type="text" inputmode="text" autocomplete="one-time-code" maxlength="32" spellcheck="false" aria-describedby="cli-totp-hint" />
+          <input id="cli-totp" name="second_factor" class="mono" type="text" inputmode="text" autocomplete="one-time-code" maxlength="32" spellcheck="false" aria-describedby="cli-totp-hint" />
           <p class="field-hint" id="cli-totp-hint">Or one of your recovery codes.</p>
         </div>
+        <p id="cli-signin-error" class="field-error" role="alert"></p>
         <div class="btn-row">
-          <button type="submit" class="btn btn-primary">Sign in</button>
+          <button type="submit" class="btn btn-primary" id="cli-signin-btn">Sign in</button>
         </div>
       </form>
 
       <form id="cli-approve-form" class="login-form" hidden>
         <div class="field" id="cli-user-code-row" hidden>
           <label class="field-label" for="cli-user-code">Device verification code</label>
-          <input id="cli-user-code" name="user_code" type="text" value="${userCode}" placeholder="XXXX-XXXX" />
+          <input id="cli-user-code" name="user_code" class="mono" type="text" value="${userCode}" placeholder="XXXX-XXXX" spellcheck="false" autocomplete="off" />
         </div>
         <div class="field">
           <label class="field-label" for="cli-label">Token label</label>

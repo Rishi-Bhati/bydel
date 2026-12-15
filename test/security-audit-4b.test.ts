@@ -182,6 +182,11 @@ describe("R4-M2: one shared second-factor helper for every admin sign-in form", 
       "cli-password",
       "cli-totp",
       "cli-label",
+      "cli-auth-status-text",
+      "cli-auth-status-code",
+      "cli-signin-error",
+      "cli-signin-btn",
+      "cli-approve-btn",
     ];
     const elements = new Map<string, FakeElement>(ids.map((id) => [id, fakeElement(id)]));
     elements.set("cli-totp-row", fakeElement("cli-totp-row", true));
@@ -197,7 +202,7 @@ describe("R4-M2: one shared second-factor helper for every admin sign-in form", 
         getElementById: (id: string) => elements.get(id) ?? null,
         createElement: () => fakeElement("option"),
       };
-      g.window = { location: { search: "", assign: () => {} } };
+      g.window = { location: { search: "", assign: () => {} }, addEventListener: () => {} };
       globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
         const url = new URL(String(input), "https://example.com");
         const headers = new Headers(init.headers);
@@ -216,7 +221,8 @@ describe("R4-M2: one shared second-factor helper for every admin sign-in form", 
       expect(elements.get("cli-signin-form")!.hidden).toBe(false);
       const submit = elements.get("cli-signin-form")!.listeners.submit?.[0];
       expect(submit).toBeTypeOf("function");
-      const status = elements.get("cli-auth-status")!;
+      // Sign-in failures are shown inside the sign-in form (UI review 3, item 1).
+      const status = elements.get("cli-signin-error")!;
 
       // 1. Password only: the server asks for a code and the page shows the code field.
       elements.get("cli-password")!.value = PASS;

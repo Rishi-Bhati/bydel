@@ -130,6 +130,10 @@ function signedOutHere(message) {
   render();
 }
 
+// Every "Current password" field on this screen shares one width (half of a .measure form, via
+// .form-grid-2) and this one hint, so the fields line up and read the same way.
+const CURRENT_PASSWORD_HINT = "Needed to confirm it is you.";
+
 const TOTP_ERRORS = {
   code_required: "Enter the 6-digit code from your app.",
   invalid_totp: "That code did not work. Codes change every 30 seconds; try the current one.",
@@ -230,7 +234,7 @@ function twoFactorRow(sec) {
   const setupPw = el("input", { id: "tf-setup-password", type: "password", autocomplete: "current-password", required: true });
   const setupErr = el("p", { class: "field-error", role: "alert" });
   const setupBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Set up two-factor");
-  content.appendChild(el("form", { class: "form-grid measure-sm", onSubmit: async (e) => {
+  content.appendChild(el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
     setupErr.textContent = "";
     setupPw.removeAttribute("aria-invalid");
@@ -251,7 +255,7 @@ function twoFactorRow(sec) {
       setupBtn.disabled = false;
     }
   } },
-    fieldWrap("tf-setup-password", "Current password", setupPw),
+    el("div", { class: "form-grid-2" }, fieldWrap("tf-setup-password", "Current password", setupPw, CURRENT_PASSWORD_HINT)),
     setupErr,
     el("div", { class: "btn-group" }, setupBtn),
   ));
@@ -264,7 +268,7 @@ function setupBlock(setup) {
   const codeInput = el("input", { id: "tf-code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, pattern: "[0-9 ]{6,7}", spellcheck: false, class: "mono input-code", "aria-describedby": "tf-code-hint tf-code-error" });
   const pwInput = el("input", { id: "tf-enable-password", type: "password", autocomplete: "current-password", required: true });
   const errEl = el("p", { class: "field-error", id: "tf-code-error", role: "alert" });
-  const form = el("form", { class: "form-grid measure-sm", onSubmit: async (e) => {
+  const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
     const code = codeInput.value.replace(/\s/g, "");
     const currentPassword = pwInput.value;
@@ -296,7 +300,7 @@ function setupBlock(setup) {
     }
   } },
     fieldWrap("tf-code", "3. Enter the 6-digit code the app shows", codeInput, "Checks that the app and Bydel agree before two-factor is switched on."),
-    fieldWrap("tf-enable-password", "Current password", pwInput),
+    el("div", { class: "form-grid-2" }, fieldWrap("tf-enable-password", "Current password", pwInput, CURRENT_PASSWORD_HINT)),
     errEl,
     el("div", { class: "btn-group" },
       el("button", { type: "submit", class: "btn btn-primary" }, "Turn on two-factor"),
@@ -362,9 +366,9 @@ function disableForm() {
     errEl.textContent = "";
     pw.removeAttribute("aria-invalid");
     code.removeAttribute("aria-invalid");
-    if (!pw.value) { errEl.textContent = TOTP_ERRORS.password_required; pw.focus(); return; }
+    if (!pw.value) { errEl.textContent = TOTP_ERRORS.password_required; pw.setAttribute("aria-invalid", "true"); pw.focus(); return; }
     const c = code.value.trim();
-    if (!c) { errEl.textContent = TOTP_ERRORS.totp_required; code.focus(); return; }
+    if (!c) { errEl.textContent = TOTP_ERRORS.totp_required; code.setAttribute("aria-invalid", "true"); code.focus(); return; }
     const second = secondFactorPayload(c, { totpField: "code" });
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
@@ -381,7 +385,7 @@ function disableForm() {
   } },
     el("p", { class: "prose-note" }, "Confirm with your password and a current code. Sign-in will then ask for the password only."),
     el("div", { class: "form-grid-2" },
-      fieldWrap("tf-off-password", "Admin password", pw),
+      fieldWrap("tf-off-password", "Current password", pw, CURRENT_PASSWORD_HINT),
       fieldWrap("tf-off-code", "Code from your app", code, "Or one of your recovery codes."),
     ),
     errEl,
@@ -406,12 +410,13 @@ function alertsRow(sec) {
   const form = el("form", { class: "form-grid measure", onSubmit: async (e) => {
     e.preventDefault();
     errEl.textContent = "";
+    emailInput.removeAttribute("aria-invalid");
     pwInput.removeAttribute("aria-invalid");
     codeInput?.removeAttribute("aria-invalid");
     const email = draft.email.trim();
     const currentPassword = pwInput.value;
-    if (draft.on && !email) { errEl.textContent = "Add the address the alerts go to."; emailInput.focus(); return; }
-    if (email && !emailInput.checkValidity()) { errEl.textContent = "Enter a valid email address."; emailInput.focus(); return; }
+    if (draft.on && !email) { errEl.textContent = "Add the address the alerts go to."; emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); return; }
+    if (email && !emailInput.checkValidity()) { errEl.textContent = "Enter a valid email address."; emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); return; }
     if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
     const rawCode = codeInput ? codeInput.value.trim() : "";
     const second = secondFactorPayload(rawCode);
@@ -425,7 +430,12 @@ function alertsRow(sec) {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not save sign-in alerts");
-      markFailedFields(err, { password: pwInput, code: codeInput });
+      if (err.code === "invalid_alert_email") {
+        emailInput.setAttribute("aria-invalid", "true");
+        emailInput.focus();
+      } else {
+        markFailedFields(err, { password: pwInput, code: codeInput });
+      }
     } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Sign-in alerts", sec.alert_on_signin && !sec.alert_email ? tag("no address yet", "wait") : tag(sec.alert_on_signin ? "on" : "off", sec.alert_on_signin ? "ok" : "muted")),
@@ -436,10 +446,10 @@ function alertsRow(sec) {
     ),
     codeInput
       ? el("div", { class: "form-grid-2" },
-        fieldWrap("al-password", "Current password", pwInput, "Needed to save these settings."),
+        fieldWrap("al-password", "Current password", pwInput, CURRENT_PASSWORD_HINT),
         fieldWrap("al-code", "Two-factor code", codeInput, "Required when turning alerts off or changing the alert address. App code or recovery code."),
       )
-      : el("div", { class: "form-grid-2" }, fieldWrap("al-password", "Current password", pwInput, "Needed to save these settings.")),
+      : el("div", { class: "form-grid-2" }, fieldWrap("al-password", "Current password", pwInput, CURRENT_PASSWORD_HINT)),
     errEl,
     el("div", { class: "composer-bar" }, saveBtn),
   );
@@ -494,7 +504,7 @@ function timeoutsRow(sec) {
       fieldWrap("to-absolute", "Sign out after, at most", absolute, "However active. Lowering it applies to existing sessions straight away."),
     ),
     note,
-    el("div", { class: "form-grid-2" }, fieldWrap("to-password", "Current password", pwInput, "Needed to save these settings.")),
+    el("div", { class: "form-grid-2" }, fieldWrap("to-password", "Current password", pwInput, CURRENT_PASSWORD_HINT)),
     errEl,
     el("div", { class: "composer-bar" }, saveBtn),
   );

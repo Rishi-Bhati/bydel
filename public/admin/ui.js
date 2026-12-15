@@ -273,6 +273,13 @@ export function dataTable(columns, rows, { activeId, onRowClick, caption } = {})
 // --- Controls ------------------------------------------------------------
 
 export function fieldWrap(id, label, control, hint) {
+  // A hint is announced with its field: add `${id}-hint` to the control's aria-describedby, keeping any ids
+  // already there (an error line, say) and never listing the hint twice.
+  if (hint && control?.setAttribute) {
+    const hintId = `${id}-hint`;
+    const ids = (control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+    if (!ids.includes(hintId)) control.setAttribute("aria-describedby", [...ids, hintId].join(" "));
+  }
   return el("div", { class: "field" }, el("label", { class: "field-label", for: id }, label), control, hint ? el("p", { class: "field-hint", id: `${id}-hint` }, hint) : null);
 }
 
