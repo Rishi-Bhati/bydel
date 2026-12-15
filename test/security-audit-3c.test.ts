@@ -1,4 +1,5 @@
 import { env, SELF } from "cloudflare:test";
+import { firstRunCode } from "./helpers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ADMIN_HEADER } from "../src/http";
 import { ADMIN_SETTING_KEYS, scope, writeAdminSettings } from "../src/data";
@@ -15,7 +16,7 @@ async function loginAndSetPassword(newPassword = PASS, ip = "203.0.113.10"): Pro
   const loginRes = await SELF.fetch("https://example.com/api/admin/login", {
     method: "POST",
     headers: { "content-type": "application/json", "cf-connecting-ip": ip },
-    body: JSON.stringify({ password: "bydel" }),
+    body: JSON.stringify({ password: await firstRunCode() }),
   });
   expect(loginRes.status).toBe(200);
   const defaultCookie = extractCookie(loginRes);
@@ -28,7 +29,7 @@ async function loginAndSetPassword(newPassword = PASS, ip = "203.0.113.10"): Pro
       "cf-connecting-ip": ip,
       cookie: defaultCookie,
     },
-    body: JSON.stringify({ current_password: "bydel", new_password: newPassword }),
+    body: JSON.stringify({ current_password: await firstRunCode(), new_password: newPassword }),
   });
   expect(pwRes.status).toBe(200);
   return extractCookie(pwRes);

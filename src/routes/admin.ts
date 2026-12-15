@@ -567,7 +567,7 @@ async function login(request: Request, env: Env): Promise<Response> {
     }
     const attempt = await beginAdminAuthAttempt(env, request);
     if (!attempt.allowed) return attempt.response!;
-    const passwordOk = await checkAdminPassword(state, password);
+    const passwordOk = await checkAdminPassword(env, state, password);
     if (!passwordOk) {
       const rec = await recordLoginFailure(env, request);
       if (rec.locked) {
@@ -612,7 +612,7 @@ async function login(request: Request, env: Env): Promise<Response> {
   } else {
     const attempt = await beginAdminAuthAttempt(env, request);
     if (!attempt.allowed) return attempt.response!;
-    if (!(await checkAdminPassword(state, password))) {
+    if (!(await checkAdminPassword(env, state, password))) {
       const rec = await recordLoginFailure(env, request);
       if (rec.locked) {
         return json(
@@ -675,7 +675,7 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
   const next = typeof body?.new_password === "string" ? body.new_password : "";
   const pwAttempt = await beginAdminAuthAttempt(env, request);
   if (!pwAttempt.allowed) return pwAttempt.response!;
-  if (!(await checkAdminPassword(state, current))) {
+  if (!(await checkAdminPassword(env, state, current))) {
     const rec = await recordLoginFailure(env, request);
     if (rec.locked) {
       return json(
@@ -707,6 +707,8 @@ async function changePassword(request: Request, env: Env): Promise<Response> {
 
   await clearLoginFailures(env, request);
   const generation = await setAdminPassword(env, state, next);
+  // A first-run claim that lost a race: another request turned the setup code into a password first.
+  if (generation === null) return fail("password_already_set", 409);
   if (sec.alertEmail && !state.isDefault) {
     await sendSecurityAlertEmail(env, request, sec.alertEmail, {
       subject: "Admin password changed",

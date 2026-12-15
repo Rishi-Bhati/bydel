@@ -13,6 +13,9 @@ import { setDefaultSmtpTransportFactory } from "../../src/adapters/smtp/transpor
 import { createAssetsFetcher } from "./assets";
 import { applyMigrations, type MigrationResult, type NodeD1Database, openSqliteDatabase } from "./d1";
 import { buildNodeEnv } from "./env";
+import { resolveNodeSecrets, type ResolvedNodeSecrets } from "./secrets";
+import { adminPasswordState } from "../../src/auth";
+import { deriveSetupCode } from "../../src/setup-code";
 import { installNodeOutboundHooks } from "./outbound";
 import { createNodeSmtpTransport } from "./smtp-transport";
 
@@ -42,6 +45,13 @@ export interface RunningNodeServer {
   db: NodeD1Database;
   env: Env;
   migrations: MigrationResult;
+  /** Where the instance secrets came from (values are never included). */
+  secrets: Omit<ResolvedNodeSecrets, "env">;
+  /**
+   * The first-run setup code while no admin password is set, else null. Only for the start-up log of this
+   * process (server.ts); no HTTP endpoint ever returns it.
+   */
+  setupCode: string | null;
   /** Trigger one cron tick immediately (useful for tests or manual runs). */
   triggerCron: () => Promise<void>;
   /** Stop the cron timer, wait for in-flight background work, close HTTP and SQLite. */
@@ -428,13 +438,19 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
 
   const assets = createAssetsFetcher(publicDir);
   let env: Env;
+  let secrets: ResolvedNodeSecrets;
+  let setupCode: string | null = null;
   try {
+    // Missing SESSION_SECRET / MANAGE_SECRET / SECRETS_KEY are generated once into the data volume.
+    secrets = resolveNodeSecrets(srcEnv, dbPath);
     env = buildNodeEnv({
       db,
       assets,
-      processEnv: srcEnv,
+      processEnv: secrets.env,
       fetchImpl: opts.fetchImpl,
     });
+    const pwState = await adminPasswordState(env);
+    if (pwState.isDefault) setupCode = await deriveSetupCode(env.SESSION_SECRET, pwState.generation);
   } catch (err) {
     db.close();
     throw err;
@@ -574,6 +590,8 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
     db,
     env,
     migrations,
+    secrets: { file: secrets.file, generated: secrets.generated, fromFile: secrets.fromFile },
+    setupCode,
     triggerCron,
     close,
   };

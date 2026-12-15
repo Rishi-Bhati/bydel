@@ -7,7 +7,9 @@ const root = document.getElementById("setup-app");
 const state = {
   authed: false,
   mustChangePassword: false,
-  currentPassword: "bydel",
+  // The setup code (or password) typed at sign-in, sent again as current_password when the first password is
+  // set. Empty after a reload: the password step then asks for the setup code again.
+  currentPassword: "",
   status: null,
   step: 1, // 1: auth/password, 2: instance, 3: connection, 4: project, 5: test & finish
   projectId: "default",
@@ -24,17 +26,19 @@ const state = {
 // as a sentence the operator can act on. Unknown codes fall back to a generic sentence that
 // still names the code for support.
 const ERROR_MESSAGES = {
-  invalid_password: "That password is wrong.",
-  invalid_credentials: "That password or code is wrong.",
-  password_required: "Enter the admin password.",
+  invalid_password: "That setup code or password is wrong.",
+  invalid_credentials: "That setup code, password or two-factor code is wrong.",
+  password_required: "Enter the setup code (or, once you have set one, your admin password).",
+  password_already_set:
+    "An admin password was already set for this instance, so the setup code no longer works. Sign in with that password.",
   totp_required: "Enter the code from your authenticator app.",
   invalid_totp: "That two-factor code is wrong or was already used.",
   account_locked: "Too many wrong attempts. Sign-in is locked for a while; try again later.",
   too_many_attempts: "Too many attempts. Wait a few minutes and try again.",
   password_too_short: "The new password must be at least 12 characters.",
   password_too_long: "The new password must be at most 200 characters.",
-  password_not_new: "Choose a new password: it cannot be 'bydel' or the current password.",
-  password_change_required: "Change the default admin password first.",
+  password_not_new: "Choose a new password: it cannot be the setup code, 'bydel' or the current password.",
+  password_change_required: "Set your admin password first.",
   unauthorized: "Your session ended. Reload the page and sign in again.",
   forbidden: "This request was refused. Reload the page and try again.",
   invalid_body: "The request could not be read. Reload the page and try again.",
@@ -143,6 +147,7 @@ const ERROR_FIELDS = {
   invalid_password: "login-pw",
   invalid_credentials: "login-pw",
   password_required: "login-pw",
+  password_already_set: "login-pw",
   password_too_short: "new-pw",
   password_too_long: "new-pw",
   password_not_new: "new-pw",
@@ -210,7 +215,8 @@ function renderAuthStep() {
         class: "input",
         type: "password",
         autocomplete: "current-password",
-        placeholder: "Default password is bydel",
+        placeholder: "xxxx-xxxx-xxxx-xxxx",
+        spellcheck: false,
         required: true,
       }),
     );
@@ -239,7 +245,13 @@ function renderAuthStep() {
           await refreshStatus();
         },
       },
-      field("login-pw", "Admin password", pw, "New instances start with the default password 'bydel'."),
+      field(
+        "login-pw",
+        "Setup code",
+        pw,
+        "Printed when you installed Bydel and in the server log (docker logs, or Workers Logs on Cloudflare). " +
+          "Already set a password? Enter that instead.",
+      ),
       ...noticeBlock(),
       el(
         "div",
@@ -247,7 +259,10 @@ function renderAuthStep() {
         el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Sign in"),
       ),
     );
-    return [stepHeader(1, "Sign in to Bydel", "Sign in with the default password to begin setup."), form];
+    return [
+      stepHeader(1, "Sign in to Bydel", "Only the person who installed this instance has its setup code. Enter it to begin."),
+      form,
+    ];
   }
 
   const nextPw = keep(
@@ -260,6 +275,21 @@ function renderAuthStep() {
       required: true,
     }),
   );
+  // Signed in before this page loaded (for example in the admin): the setup code is needed again.
+  const askCode = !state.currentPassword;
+  const codeIn = askCode
+    ? keep(
+        el("input", {
+          id: "cur-code",
+          class: "input",
+          type: "password",
+          autocomplete: "current-password",
+          placeholder: "xxxx-xxxx-xxxx-xxxx",
+          spellcheck: false,
+          required: true,
+        }),
+      )
+    : null;
   const confirmPw = keep(
     el("input", {
       id: "confirm-pw",
@@ -287,21 +317,28 @@ function renderAuthStep() {
         render();
         const res = await api("/password", {
           method: "POST",
-          body: { current_password: state.currentPassword, new_password: nextPw.value },
+          body: { current_password: askCode ? codeIn.value : state.currentPassword, new_password: nextPw.value },
         });
         state.busy = false;
         if (!res.data.ok) {
           failWith(res.data, "Could not update the password.");
+          if (askCode && res.data.error === "invalid_password") {
+            state.errorField = "cur-code";
+            clearDrafts("cur-code");
+          }
           render();
           return;
         }
-        clearDrafts("new-pw", "confirm-pw");
+        clearDrafts("cur-code", "new-pw", "confirm-pw");
         state.message = "Admin password updated.";
         state.step = 2;
         await refreshStatus();
       },
     },
-    field("new-pw", "New admin password", nextPw, "At least 12 characters; cannot be 'bydel'."),
+    askCode
+      ? field("cur-code", "Setup code", codeIn, "The setup code you signed in with, from the install output or server log.")
+      : null,
+    field("new-pw", "New admin password", nextPw, "At least 12 characters; cannot be the setup code."),
     field("confirm-pw", "Confirm password", confirmPw),
     ...noticeBlock(),
     el(
@@ -310,7 +347,10 @@ function renderAuthStep() {
       el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Set password & continue"),
     ),
   );
-  return [stepHeader(1, "Set your admin password", "Replace the default password before configuring Bydel."), form];
+  return [
+    stepHeader(1, "Set your admin password", "The setup code works once. Choose the password you will sign in with from now on."),
+    form,
+  ];
 }
 
 function renderInstanceStep() {

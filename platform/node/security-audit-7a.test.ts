@@ -51,7 +51,7 @@ describe("Node runtime security verify 7 fixes (R7-M1)", () => {
     const first = await fetch(`${srv.origin}/api/admin/login`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.10" },
-      body: JSON.stringify({ password: "bydel" }),
+      body: JSON.stringify({ password: srv.setupCode }),
     });
     expect(first.status).toBe(200);
     const cookie = (first.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
@@ -63,7 +63,7 @@ describe("Node runtime security verify 7 fixes (R7-M1)", () => {
         [ADMIN_HEADER]: "1",
         "x-forwarded-for": "198.51.100.10",
       },
-      body: JSON.stringify({ current_password: "bydel", new_password: "node-r7-strong-password-2026!" }),
+      body: JSON.stringify({ current_password: srv.setupCode, new_password: "node-r7-strong-password-2026!" }),
     });
     expect(changed.status).toBe(200);
 

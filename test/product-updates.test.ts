@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { SELF, env } from "cloudflare:test";
 import { ADMIN_HEADER } from "../src/http";
-import { DEFAULT_ADMIN_PASSWORD } from "../src/auth";
 import { scope } from "../src/data";
 import { seedClashProjects, type ClashFixture } from "./helpers";
 
@@ -15,7 +15,7 @@ async function bootstrapAdminCookie(): Promise<string> {
   const login = await SELF.fetch("https://example.com/api/admin/login", {
     method: "POST",
     headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.20" },
-    body: JSON.stringify({ password: DEFAULT_ADMIN_PASSWORD }),
+    body: JSON.stringify({ password: await firstRunCode() }),
   });
   expect(login.status).toBe(200);
   const firstCookie = extractCookie(login);
@@ -27,7 +27,7 @@ async function bootstrapAdminCookie(): Promise<string> {
       [ADMIN_HEADER]: "1",
       "cf-connecting-ip": "198.51.100.20",
     },
-    body: JSON.stringify({ current_password: DEFAULT_ADMIN_PASSWORD, new_password: PASSWORD }),
+    body: JSON.stringify({ current_password: await firstRunCode(), new_password: PASSWORD }),
   });
   expect(changed.status).toBe(200);
   return extractCookie(changed);

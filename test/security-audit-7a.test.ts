@@ -7,6 +7,7 @@
 //   refuse 409 suppressed without stamping consent, plus cross-project clash test.
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { SELF, env } from "cloudflare:test";
 import { ADMIN_HEADER } from "../src/http";
 import {
@@ -38,7 +39,7 @@ async function setupAdminPassword(ip = "198.51.100.10"): Promise<string> {
   const first = await SELF.fetch("https://example.com/api/admin/login", {
     method: "POST",
     headers: { "content-type": "application/json", "cf-connecting-ip": ip },
-    body: JSON.stringify({ password: "bydel" }),
+    body: JSON.stringify({ password: await firstRunCode() }),
   });
   expect(first.status).toBe(200);
   const changed = await SELF.fetch("https://example.com/api/admin/password", {
@@ -49,7 +50,7 @@ async function setupAdminPassword(ip = "198.51.100.10"): Promise<string> {
       [ADMIN_HEADER]: "1",
       "cf-connecting-ip": ip,
     },
-    body: JSON.stringify({ current_password: "bydel", new_password: ADMIN_PW }),
+    body: JSON.stringify({ current_password: await firstRunCode(), new_password: ADMIN_PW }),
   });
   expect(changed.status).toBe(200);
   await env.DB.batch([

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { SELF, env } from "cloudflare:test";
-import { DEFAULT_ADMIN_PASSWORD } from "../src/auth";
 import { DEFAULT_PROJECT_CONFIG } from "../src/config";
 import {
   addSuppression,
@@ -47,12 +47,12 @@ async function signInAdmin(): Promise<(path: string, init?: RequestInit) => Prom
     return res.ok;
   };
   if (!(await login(TEST_PASSWORD))) {
-    const okDefault = await login(DEFAULT_ADMIN_PASSWORD);
+    const okDefault = await login(await firstRunCode());
     expect(okDefault).toBe(true);
     const ch = await SELF.fetch("https://example.com/api/admin/password", {
       method: "POST",
       headers: { "content-type": "application/json", cookie, "x-bydel-admin": "1" },
-      body: JSON.stringify({ current_password: DEFAULT_ADMIN_PASSWORD, new_password: TEST_PASSWORD }),
+      body: JSON.stringify({ current_password: await firstRunCode(), new_password: TEST_PASSWORD }),
     });
     expect(ch.status).toBe(200);
     const m = ADMIN_COOKIE_RE.exec(ch.headers.get("set-cookie") ?? "");

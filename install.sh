@@ -364,6 +364,25 @@ ensure_d1_database() {
   [ -n "$RESOLVED_DB_ID" ] || die "Could not parse database_id from wrangler d1 create output."
 }
 
+# Print the first-run setup code (design 14.3, 17.6). It is derived from SESSION_SECRET and the admin
+# session generation in D1; it exists only while no admin password is set.
+print_setup_code() {
+  local mode="$1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] Would print the first-run setup code: node scripts/setup-code.mjs${mode:+ --$mode}"
+    return
+  fi
+  local env_file=".env"
+  [ "$mode" = "local" ] && env_file=".dev.vars"
+  if [ "$mode" = "remote" ]; then
+    node scripts/setup-code.mjs --remote --env-file "$env_file" | sed 's/^/[bydel]   /' || \
+      warn "Could not read the setup code; run: npm run setup-code:remote"
+  else
+    node scripts/setup-code.mjs --env-file "$env_file" | sed 's/^/[bydel]   /' || \
+      warn "Could not read the setup code; run: npm run setup-code"
+  fi
+}
+
 upload_worker_secrets() {
   if [ "$DRY_RUN" -eq 1 ]; then
     log "[dry-run] Would upload Worker secrets SESSION_SECRET, MANAGE_SECRET, SECRETS_KEY via wrangler secret put"
@@ -585,7 +604,8 @@ main() {
       npm run migrate:local
     fi
     log "Local setup complete. Start Bydel with: npm run dev"
-    log "Open http://127.0.0.1:8787/setup and sign in with the default password 'bydel' to set your own."
+    log "Then open http://127.0.0.1:8787/setup and sign in with this one-time setup code:"
+    print_setup_code local
     return
   fi
 
@@ -655,7 +675,9 @@ main() {
     log "  Unsent: ${UNSENT_URL}"
     log "The Unsent connection 'unsent-primary' is already configured and set as default."
   fi
-  log "Sign in now with the default password 'bydel' and set your own, then finish setup at /setup."
+  log "Open ${base_url}/setup now and sign in with this one-time setup code, then choose your admin password:"
+  print_setup_code remote
+  log "Only someone with this code (derived from SESSION_SECRET in .env) can claim the instance."
 }
 
 main

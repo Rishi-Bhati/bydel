@@ -23,9 +23,11 @@ import {
   revokeAdminSession,
   revokeAllAdminSessions,
   touchAdminSession,
+  claimAdminPassword,
   writeAdminPassword,
   writeAdminSessionGeneration,
 } from "./data/admin-auth";
+import { checkSetupCode, logSetupCodeOnce } from "./setup-code";
 import {
   getAdminTokenByHash,
   insertAdminToken,
@@ -53,8 +55,9 @@ export const LOCKOUT_BASE_SEC = 900; // 15 minutes
 export const LOCKOUT_MAX_SEC = 3600; // 1 hour
 
 /**
- * Every new instance starts with this password. Until it is changed, a signed-in admin can only set a new
- * password (see `requireAdmin`). Documented in README.md.
+ * The well-known password of Bydel releases before the first-run claim. It no longer signs anyone in: a new
+ * instance's first sign-in needs its one-time setup code (`src/setup-code.ts`). It stays refused as a new
+ * password because it is public.
  */
 export const DEFAULT_ADMIN_PASSWORD = "bydel";
 export const MIN_PASSWORD_LENGTH = 12;
@@ -132,7 +135,7 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export interface AdminPasswordState {
-  /** True while the instance still uses DEFAULT_ADMIN_PASSWORD. */
+  /** True while no admin password is set yet (the instance is unclaimed; sign-in needs the setup code). */
   isDefault: boolean;
   /** Session generation: sessions from before the last password change or revoke-all stop working. */
   generation: number;
@@ -144,18 +147,36 @@ export async function adminPasswordState(env: Env): Promise<AdminPasswordState> 
   return { isDefault: !stored.hash, generation: stored.sessionGeneration, hash: stored.hash };
 }
 
-/** Check a password against the stored one, or against the default while no password is set. */
-export async function checkAdminPassword(state: AdminPasswordState, password: string): Promise<boolean> {
+/**
+ * Check a password against the stored one or, while no password is set (first run), against the instance's
+ * one-time setup code (design 14.3, 17.6). Both comparisons are constant-time. A failed first-run attempt
+ * also prints the code to the runtime log, which only the deployer can read.
+ */
+export async function checkAdminPassword(env: Env, state: AdminPasswordState, password: string): Promise<boolean> {
   if (state.hash) return verifyPassword(password, state.hash);
-  const [given, expected] = await Promise.all([sha256Hex(password), sha256Hex(DEFAULT_ADMIN_PASSWORD)]);
-  return timingSafeEqual(enc.encode(given), enc.encode(expected));
+  const ok = await checkSetupCode(env, state.generation, password);
+  if (!ok) await logSetupCodeOnce(env, state.generation);
+  return ok;
 }
 
-/** Store a new admin password. Returns the new generation, which ends every older session and CLI token. */
-export async function setAdminPassword(env: Env, state: AdminPasswordState, password: string): Promise<number> {
+/**
+ * Store a new admin password. Returns the new generation, which ends every older session and CLI token, or
+ * null when this was a first-run claim and another request set the first password first (the setup code is
+ * single-use, even under concurrent requests).
+ */
+export async function setAdminPassword(
+  env: Env,
+  state: AdminPasswordState,
+  password: string,
+): Promise<number | null> {
   const nowSec = Math.floor(Date.now() / 1000);
   const generation = Math.max(nowSec, state.generation + 1);
-  await writeAdminPassword(env, await hashPassword(password), generation);
+  const hash = await hashPassword(password);
+  if (state.isDefault) {
+    if (!(await claimAdminPassword(env, hash, generation))) return null;
+  } else {
+    await writeAdminPassword(env, hash, generation);
+  }
   await revokeAllAdminSessions(env, nowSec);
   await revokeAllAdminTokens(env, nowSec);
   return generation;

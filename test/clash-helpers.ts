@@ -1,6 +1,6 @@
 import { SELF, env } from "cloudflare:test";
+import { firstRunCode } from "./helpers";
 import { expect, it } from "vitest";
-import { DEFAULT_ADMIN_PASSWORD } from "../src/auth";
 import { scope, type ProjectScope } from "../src/data";
 import { seedClashProjects, type ClashFixture } from "./helpers";
 
@@ -114,7 +114,7 @@ async function authenticateAdmin(): Promise<string> {
   const loginRes = await SELF.fetch("https://example.com/api/newsletter/admin/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ password: DEFAULT_ADMIN_PASSWORD }),
+    body: JSON.stringify({ password: await firstRunCode() }),
   });
   expect(loginRes.status).toBe(200);
   const loginMatch = ADMIN_COOKIE_RE.exec(loginRes.headers.get("set-cookie") ?? "");
@@ -128,7 +128,7 @@ async function authenticateAdmin(): Promise<string> {
       "x-bydel-admin": "1",
     },
     body: JSON.stringify({
-      current_password: DEFAULT_ADMIN_PASSWORD,
+      current_password: await firstRunCode(),
       new_password: TEST_ADMIN_PASSWORD,
     }),
   });

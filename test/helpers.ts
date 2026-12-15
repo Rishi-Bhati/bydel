@@ -151,3 +151,15 @@ export async function seedClashProjects(): Promise<ClashFixture> {
 
   return fixture;
 }
+
+/**
+ * The current first-run setup code of the test instance (design 14.3, 17.6): what a new instance's first
+ * sign-in needs instead of a well-known default password. Read the generation fresh each time, because a
+ * test that resets the password keeps the generation of the earlier claim.
+ */
+export async function firstRunCode(): Promise<string> {
+  const { adminPasswordState } = await import("../src/auth");
+  const { deriveSetupCode } = await import("../src/setup-code");
+  const state = await adminPasswordState(env);
+  return deriveSetupCode(env.SESSION_SECRET, state.generation);
+}

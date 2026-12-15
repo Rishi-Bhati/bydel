@@ -154,7 +154,7 @@ function renderLogin() {
         }
       },
     },
-    fieldWrap("login-password", "Password", pwInput),
+    fieldWrap("login-password", "Password", pwInput, "New instance? Enter its setup code from the install output or server log."),
     codeField,
     errEl,
     submitBtn,
@@ -168,7 +168,8 @@ const PASSWORD_ERRORS = {
   invalid_password: "The current password is wrong.",
   password_too_short: "Use at least 12 characters.",
   password_too_long: "Use at most 200 characters.",
-  password_not_new: "Choose a password that is not the default or your current one.",
+  password_not_new: "Choose a password that is not the setup code or your current one.",
+  password_already_set: "A password was already set for this instance. Sign in with it.",
   totp_required: "Enter a 6-digit authenticator code or a recovery code.",
   invalid_totp: "That code did not work. Codes change every 30 seconds.",
   invalid_recovery_code: "That recovery code did not work.",
@@ -244,6 +245,13 @@ function renderPasswordChange() {
             codeInput.setAttribute("aria-invalid", "true");
             codeInput.select();
             codeInput.focus();
+          } else if (err.code === "password_already_set") {
+            state.passwordForm = null;
+            state.defaultPasswordTyped = "";
+            state.authed = false;
+            state.loginError = PASSWORD_ERRORS.password_already_set;
+            render();
+            return;
           } else if (err.code === "invalid_password") {
             // Same as the Sign-in screen (markFailedFields): a wrong password is cleared, not kept.
             currentInput.setAttribute("aria-invalid", "true");
@@ -254,14 +262,21 @@ function renderPasswordChange() {
             newInput.select();
             newInput.focus();
           }
-          errEl.textContent = PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
+          errEl.textContent =
+            required && err.code === "invalid_password"
+              ? "The setup code is wrong."
+              : PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
         } finally {
           submitBtn.disabled = false;
           submitBtn.removeAttribute("aria-busy");
         }
       },
     },
-    knowsCurrent ? null : fieldWrap("pw-current", "Current password", currentInput),
+    knowsCurrent
+      ? null
+      : required
+        ? fieldWrap("pw-current", "Setup code", currentInput, "The one-time code from the install output or server log.")
+        : fieldWrap("pw-current", "Current password", currentInput),
     fieldWrap("pw-new", "New password", newInput, "12 characters or more."),
     fieldWrap("pw-repeat", "New password again", repeatInput),
     codeField,
@@ -271,7 +286,7 @@ function renderPasswordChange() {
 
   const title = required ? "Set your admin password" : "Change admin password";
   const note = required
-    ? "This instance still uses the default password. Choose your own before you continue."
+    ? "You signed in with the one-time setup code. Choose your own password before you continue."
     : "Changing the password signs out every other session.";
   appEl.replaceChildren(authScreen(title, note, form));
   (knowsCurrent ? newInput : currentInput).focus();
