@@ -92,6 +92,8 @@ export interface ProjectConfig {
   platforms: string[];
   cors_origins: string[];
   public_signup: boolean;
+  /** List this project's hosted signup page on the instance home page (`/`). Off unless the owner opts in. */
+  list_on_home: boolean;
   confirmation: ConfirmationPolicy;
   daily_share: number | null;
   unsubscribe_mailto: string | null;
@@ -139,6 +141,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
   platforms: ["linux", "windows", "android"],
   cors_origins: [],
   public_signup: true,
+  list_on_home: false,
   confirmation: {
     default: "inherit",
     website: "inherit",
@@ -453,6 +456,16 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       errors.push({ path: "public_signup", message: "must be a boolean" });
     } else {
       publicSignup = input.public_signup;
+    }
+  }
+
+  // --- list_on_home -------------------------------------------------------
+  let listOnHome = DEFAULT_PROJECT_CONFIG.list_on_home;
+  if (input.list_on_home !== undefined) {
+    if (typeof input.list_on_home !== "boolean") {
+      errors.push({ path: "list_on_home", message: "must be a boolean" });
+    } else {
+      listOnHome = input.list_on_home;
     }
   }
 
@@ -877,6 +890,7 @@ export function validateProjectConfig(input: unknown): ValidationResult {
       platforms,
       cors_origins: corsOrigins,
       public_signup: publicSignup,
+      list_on_home: listOnHome,
       confirmation,
       daily_share: dailyShare,
       unsubscribe_mailto: unsubscribeMailto,

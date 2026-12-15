@@ -221,6 +221,10 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
     patch:
       summary: Update instance settings
+      description: >-
+        `defaults.home_page` sets what the instance's own address shows at `/`: `landing` (default,
+        the instance home page) or `redirect` (the default project's signup page). A host mapped to a
+        project always redirects to that project's signup page.
       x-bydel-scope: admin
       responses:
         "200":
@@ -347,6 +351,9 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
     patch:
       summary: Update project configuration (archiving or disabling confirmation requires admin scope)
+      description: >-
+        `config.list_on_home` (boolean, default false) lists the project's hosted signup page on the
+        instance home page. Changing it requires admin scope.
       x-bydel-scope: draft
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"

@@ -398,7 +398,7 @@ export const instanceScreen = {
     if (d.error) { canvas.appendChild(errorRow("Instance settings did not load.", d.error, () => loadInstance())); return; }
     const inst = d.instance || {};
     const def = d.defaults;
-    const draft = { name: inst.name || "", public_url: inst.public_url || "", daily_cap: def.daily_cap, immediate_reserve: def.immediate_reserve, default_connection_id: def.default_connection_id || "", fallback_layout: def.fallback_layout, confirmation: def.confirmation, retention_days: def.retention_days, important_complaint_threshold: def.important_complaint_threshold, alert_email: def.alert_email || "" };
+    const draft = { name: inst.name || "", public_url: inst.public_url || "", daily_cap: def.daily_cap, immediate_reserve: def.immediate_reserve, default_connection_id: def.default_connection_id || "", fallback_layout: def.fallback_layout, confirmation: def.confirmation, retention_days: def.retention_days, important_complaint_threshold: def.important_complaint_threshold, alert_email: def.alert_email || "", home_page: def.home_page === "redirect" ? "redirect" : "landing" };
     const dirty = () => markDirty("instance settings");
     const err = formError();
     const num = (id, key, attrs = {}) => { const n = el("input", { id, type: "number", value: draft[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft[key] = n.value === "" ? null : Number(n.value); dirty(); }); return n; };
@@ -410,7 +410,7 @@ export const instanceScreen = {
     const save = async () => {
       err.textContent = "";
       try {
-        const res = await api("/instance", { method: "PATCH", body: { name: draft.name, public_url: draft.public_url, defaults: { daily_cap: draft.daily_cap, immediate_reserve: draft.immediate_reserve, default_connection_id: draft.default_connection_id || null, fallback_layout: draft.fallback_layout, confirmation: draft.confirmation, retention_days: draft.retention_days, important_complaint_threshold: draft.important_complaint_threshold, alert_email: draft.alert_email.trim() || null } } });
+        const res = await api("/instance", { method: "PATCH", body: { name: draft.name, public_url: draft.public_url, defaults: { daily_cap: draft.daily_cap, immediate_reserve: draft.immediate_reserve, default_connection_id: draft.default_connection_id || null, fallback_layout: draft.fallback_layout, confirmation: draft.confirmation, retention_days: draft.retention_days, important_complaint_threshold: draft.important_complaint_threshold, alert_email: draft.alert_email.trim() || null, home_page: draft.home_page } } });
         clearDirty();
         if (res.warning) toast(res.warning, "info");
         toast("Instance saved.", "success");
@@ -420,8 +420,11 @@ export const instanceScreen = {
 
     canvas.appendChild(row("NAME", el("div", { class: "form-grid measure" },
       el("div", { class: "form-grid-2" },
-        fieldWrap("in-name", "Instance name", txt("in-name", "name", { maxlength: 120 }), "Shown in the admin."),
+        fieldWrap("in-name", "Instance name", txt("in-name", "name", { maxlength: 120 }), "Shown in the admin and on the home page."),
         fieldWrap("in-url", "Public URL", txt("in-url", "public_url", { type: "url", placeholder: "https://bydel.example.com" }), "Links in email (confirm, manage, unsubscribe) start with this, unless a project has its own host. It wins over the deployment's SITE_ORIGIN."),
+      ),
+      el("div", { class: "form-grid-2" },
+        fieldWrap("in-home", "Home page (/)", (() => { const s = el("select", { id: "in-home" }, [["landing", "Home page: name, docs, admin and listed projects"], ["redirect", "Redirect to the default project's signup page"]].map(([v, t]) => el("option", { value: v, selected: draft.home_page === v }, t))); s.addEventListener("change", () => { draft.home_page = s.value; dirty(); }); return s; })(), "What this instance's own address shows. A project's own host always opens its signup page. Projects choose in their settings whether they are listed."),
       ),
     )));
     canvas.appendChild(row("SEND", el("div", { class: "form-grid measure" },

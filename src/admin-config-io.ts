@@ -60,6 +60,7 @@ const ALLOWED_INSTANCE_DEFAULT_KEYS = new Set([
   "important_complaint_threshold",
   "retention_days",
   "alert_email",
+  "home_page",
 ]);
 
 function validateInstanceDefaultsMap(
@@ -130,6 +131,15 @@ function validateInstanceDefaultsMap(
           problems.push({ path: p, code: "invalid_alert_email", message: "alert_email must be a valid email address." });
         } else {
           sanitized[k] = email;
+        }
+        break;
+      }
+      case "home_page": {
+        const val = String(v).trim();
+        if (val !== "landing" && val !== "redirect") {
+          problems.push({ path: p, code: "invalid_home_page", message: 'home_page must be "landing" or "redirect".' });
+        } else {
+          sanitized[k] = val;
         }
         break;
       }
