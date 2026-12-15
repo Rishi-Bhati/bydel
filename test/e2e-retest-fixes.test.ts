@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { ADMIN_HEADER } from "../src/http";
-import { ADMIN_SETTING_KEYS, scope, writeAdminSettings } from "../src/data";
+import { ADMIN_SETTING_KEYS, addSuppression, scope, writeAdminSettings } from "../src/data";
 import { generateTotpCode } from "../src/totp";
 import { createClashContext, jsonPost } from "./clash-helpers";
 import { seedClashProjects, setupTestDb } from "./helpers";
@@ -98,6 +98,18 @@ describe("E2E retest fixes", () => {
     expect(alerts).toHaveLength(2);
     expect(alerts.filter((a) => a.startsWith("ops@example.com") && a.includes("Two-factor sign-in enabled"))).toHaveLength(1);
     expect(alerts.filter((a) => a.startsWith("ops@example.com") && a.includes("Two-factor sign-in disabled"))).toHaveLength(1);
+  });
+
+  it("refuses to add a suppressed address by hand (security verify 6, R6-L1)", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const pid = ctx.fixture.projectA;
+    await addSuppression(env, "gone@example.com", "manual", null);
+    const refused = await ctx.adminFetch(`/api/admin/projects/${pid}/subscribers`, jsonPost({ email: "Gone@Example.com", name: "Gone" }));
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toBe("suppressed");
+    expect(await scope(env, pid).subscriberByEmail("gone@example.com")).toBeNull();
+    const fine = await ctx.adminFetch(`/api/admin/projects/${pid}/subscribers`, jsonPost({ email: "fresh@example.com" }));
+    expect(fine.status).toBe(201);
   });
 
   it("refuses to queue a campaign to 0 recipients with no_recipients unless allow_empty is sent (item 4)", async () => {

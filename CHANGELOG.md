@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- Adding a subscriber by hand in the admin now refuses suppressed or erased addresses with `409 suppressed`, so a suppression can never be undone by re-adding the person.
 - Data layer & cron: chunked every dynamic SQL `IN (...)` list across `src/data/` through one shared helper (`src/data/sql.ts`, max 90 bound parameters per statement) and enforced Cloudflare D1's 100-variable limit in the Node SQLite adapter (`platform/node/d1.ts`), preventing `cleanupExpiredPending` from crashing `runCron` at ≥50 expired pending signups; isolated `runCron` failures per project and per job so one error logs and never stops other projects or scheduled jobs.
 - Outbound SSRF & Host validation: rejected all non-canonical IPv4 literals (octal `012.0.0.1`/`172.037.0.1`, hex `0x7f.1`, short forms `127.1`/`192.168.1`, decimal integers `2130706433`, and IPv6-mapped `::ffff:012.0.0.1`) as invalid hosts across `src/adapters/net.ts`, SMTP validation, Node outbound vetting, and Node `Host` header validation.
 - Admin email preview sanitizer: validated every candidate URL in multi-URL `srcset` (preserving commas inside safe `data:image/*` base64 payloads) and `ping` attributes instead of only the leading URL.

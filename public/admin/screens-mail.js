@@ -370,6 +370,7 @@ function addSubscriberButton({ small = false, id = "sub-add" } = {}) {
 const ADD_SUB_ERRORS = {
   invalid_email: "Enter a valid email address.",
   subscriber_exists: "That address is already in this project's list.",
+  suppressed: "This address is suppressed (it bounced, complained, unsubscribed everywhere or asked to be erased), so it cannot be added.",
 };
 
 /** Add one person by hand (POST /subscribers). They are added as subscribed, so consent is confirmed first. */
@@ -400,7 +401,7 @@ function openAddSubscriberDrawer(trigger) {
       renderSubscribersResults();
     } catch (err) {
       errEl.textContent = ADD_SUB_ERRORS[err.code] || errText(err, "Could not add the subscriber");
-      if (err.code === "invalid_email" || err.code === "subscriber_exists") { emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); }
+      if (err.code === "invalid_email" || err.code === "subscriber_exists" || err.code === "suppressed") { emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); }
     } finally { saveBtn.disabled = false; }
   } },
     fieldWrap("add-sub-email", "Email", emailInput),

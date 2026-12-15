@@ -16,6 +16,7 @@ import {
   getInstance,
   getInstanceDefault,
   getProjectHost,
+  isSuppressed,
   LIMITS,
   listConfigHistoryPaged,
   listProjectHosts,
@@ -207,7 +208,7 @@ export async function handleProjectAdmin(
   // --- subscribers -------------------------------------------------------
   if (subPath === "/subscribers") {
     if (method === "GET") return projectSubscriberList(db, url);
-    if (method === "POST") return createProjectSubscriber(request, db);
+    if (method === "POST") return createProjectSubscriber(env, request, db);
   }
   if (subPath === "/subscribers.csv" && method === "GET") return projectSubscriberCsv(project, db, url);
   const subMatch = /^\/subscribers\/([^/]+)$/.exec(subPath);
@@ -820,13 +821,15 @@ async function projectSubscriberList(db: ProjectScope, url: URL): Promise<Respon
   });
 }
 
-async function createProjectSubscriber(request: Request, db: ProjectScope): Promise<Response> {
+async function createProjectSubscriber(env: Env, request: Request, db: ProjectScope): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
   const email = normalizeEmail(body.email);
   if (!email) return fail("invalid_email", 400);
   const existing = await db.subscriberByEmail(email);
   if (existing) return fail("subscriber_exists", 409);
+  // A suppressed or erased address must never come back as a subscriber (security verify 6, R6-L1).
+  if (await isSuppressed(env, email)) return fail("suppressed", 409);
 
   const channel = str(body.channel, 10) === "beta" ? "beta" : "stable";
   const status = (SUB_STATUSES.includes(str(body.status, 20) as SubscriberStatus)
