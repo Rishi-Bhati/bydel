@@ -2039,7 +2039,11 @@ async function confirmPost(
     return pageResponse(confirmResultPage({ ctx, kind: "already", manageHref: manageUrl }));
   }
 
-  if (lookup.subscriber.status !== "pending" || confirmExpired(lookup.subscriber)) {
+  if (
+    lookup.subscriber.status !== "pending" ||
+    confirmExpired(lookup.subscriber) ||
+    (await isSuppressed(env, lookup.subscriber.email))
+  ) {
     return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
   }
 

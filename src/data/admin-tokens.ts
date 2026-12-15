@@ -168,6 +168,18 @@ export async function consumeCliAuthCode(env: Env, codeHash: string, nowSec: num
   return (res.meta?.changes ?? 0) > 0;
 }
 
+/** Expire all unused CLI PKCE authorization codes immediately (e.g. on password change or global logout). */
+export async function revokeAllCliAuthCodes(env: Env, nowSec: number): Promise<number> {
+  const res = await env.DB.prepare(
+    `UPDATE admin_cli_auth_codes
+     SET expires_at = MIN(expires_at, ?)
+     WHERE used_at IS NULL AND expires_at > ?`,
+  )
+    .bind(nowSec, nowSec)
+    .run();
+  return res.meta?.changes ?? 0;
+}
+
 export async function pruneCliAuthCodes(env: Env, cutoffSec: number): Promise<number> {
   const res = await env.DB.prepare(
     "DELETE FROM admin_cli_auth_codes WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)",
@@ -323,6 +335,18 @@ export async function consumeCliDeviceCode(env: Env, deviceCodeHash: string, now
     .bind(nowSec, nowSec, deviceCodeHash, nowSec)
     .run();
   return (res.meta?.changes ?? 0) > 0;
+}
+
+/** Revoke all pending and approved CLI device codes immediately (e.g. on password change or global logout). */
+export async function revokeAllCliDeviceCodes(env: Env, nowSec: number): Promise<number> {
+  const res = await env.DB.prepare(
+    `UPDATE admin_cli_device_codes
+     SET status = 'denied', expires_at = MIN(expires_at, ?)
+     WHERE status IN ('pending', 'approved')`,
+  )
+    .bind(nowSec)
+    .run();
+  return res.meta?.changes ?? 0;
 }
 
 export async function pruneCliDeviceCodes(env: Env, cutoffSec: number): Promise<number> {

@@ -32,6 +32,8 @@ import {
   getAdminTokenByHash,
   insertAdminToken,
   revokeAllAdminTokens,
+  revokeAllCliAuthCodes,
+  revokeAllCliDeviceCodes,
   touchAdminToken,
   type AdminTokenRow,
   type AdminTokenScope,
@@ -179,6 +181,8 @@ export async function setAdminPassword(
   }
   await revokeAllAdminSessions(env, nowSec);
   await revokeAllAdminTokens(env, nowSec);
+  await revokeAllCliAuthCodes(env, nowSec);
+  await revokeAllCliDeviceCodes(env, nowSec);
   return generation;
 }
 
@@ -527,7 +531,12 @@ export async function revokeAllSessions(
   const generation = Math.max(nowSec, state.generation + 1);
   await writeAdminSessionGeneration(env, generation);
   const revokedCount = await revokeAllAdminSessions(env, nowSec);
-  const revokedTokens = opts.revokeTokens === false ? 0 : await revokeAllAdminTokens(env, nowSec);
+  let revokedTokens = 0;
+  if (opts.revokeTokens !== false) {
+    revokedTokens = await revokeAllAdminTokens(env, nowSec);
+    await revokeAllCliAuthCodes(env, nowSec);
+    await revokeAllCliDeviceCodes(env, nowSec);
+  }
   return { generation, revokedCount, revokedTokens };
 }
 
