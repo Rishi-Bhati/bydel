@@ -1,5 +1,9 @@
 import type { Env } from "../env";
-import { HOME_PAGE_DEFAULT_KEY, normalizeHomePageMode } from "./home";
+import {
+  LANDING_PAGE_DEFAULT_KEY,
+  parseLandingPageSettings,
+  validateLandingPagePatch,
+} from "../home-page";
 import { effectivePublicOrigin, normalizePublicOrigin, now, uuid, siteOrigin } from "../env";
 import {
   addProjectHost,
@@ -1570,7 +1574,7 @@ async function buildInstancePayload(env: Env) {
       important_complaint_threshold: importantThreshold,
       retention_days: defaults.retention_days ? Number.parseInt(defaults.retention_days, 10) : 90,
       alert_email: defaults.alert_email ?? null,
-      home_page: normalizeHomePageMode(defaults[HOME_PAGE_DEFAULT_KEY]),
+      landing_page: parseLandingPageSettings(defaults[LANDING_PAGE_DEFAULT_KEY]),
     },
     runtime: {
       sentToday: sent,
@@ -1696,11 +1700,12 @@ async function updateInstanceRoute(request: Request, env: Env): Promise<Response
     updatedDefaults = true;
   }
 
-  // Instance home page at `/` (14.8): "landing" (default) or "redirect" to the default project's signup page.
-  if (defInput.home_page !== undefined) {
-    const mode = str(defInput.home_page, 16);
-    if (mode !== "landing" && mode !== "redirect") return fail("invalid_home_page", 400);
-    await setInstanceDefault(env, HOME_PAGE_DEFAULT_KEY, mode);
+  // Public landing page at `/` (14.8): enabled toggle, custom title/text, and link toggles.
+  if (defInput.landing_page !== undefined) {
+    const currentLanding = parseLandingPageSettings(beforeDefaults[LANDING_PAGE_DEFAULT_KEY]);
+    const validated = validateLandingPagePatch(defInput.landing_page, currentLanding);
+    if (!validated.ok) return fail(validated.code, 400, { detail: validated.message });
+    await setInstanceDefault(env, LANDING_PAGE_DEFAULT_KEY, JSON.stringify(validated.value));
     updatedDefaults = true;
   }
 

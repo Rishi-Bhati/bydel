@@ -82,7 +82,12 @@ describe("router integration", () => {
     expect(rProjectSlash.headers.get("location")).toBe("/p/alpha/subscribe?email=hi%40example.com");
 
     const rRoot = await SELF.fetch("https://example.com/", { redirect: "manual" });
-    expect(rRoot.status).toBe(302);
-    expect(rRoot.headers.get("location")).toBe("/subscribe");
+    expect(rRoot.status).toBe(200);
+    const rootHtml = await rRoot.text();
+    expect(rootHtml).toContain('href="/subscribe"');
+    expect(rootHtml).toContain('href="/manage"');
+    expect(rootHtml).toContain('href="/docs"');
+    expect(rootHtml).toContain('href="https://github.com/Rishi-Bhati/bydel"');
+    expect(rootHtml).toContain("Built with Bydel");
   });
 });

@@ -5,6 +5,13 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ## [Unreleased]
 
+### Added
+
+- Public landing page at `/`: serves a short, static, accessible landing page with the instance name, one line of text, a primary Subscribe button, a Manage subscription link (visiting `/manage` without a token now explains how to open the personal link from a recent email instead of returning an error), and a Docs link (`/docs`). No JavaScript or inline styles/scripts, strict CSP and security headers, and light/dark responsive styling matching the hosted pages.
+- Permanent "Built with Bydel" footer linking to `https://github.com/Rishi-Bhati/bydel` on the landing page and on every hosted public page sharing its layout (subscribe, confirm, manage/preferences, unsubscribe), with no setting to remove or alter it.
+- Admin controls for the landing page under **Instance → Settings → Advanced → Public landing page** (and `PATCH /api/admin/instance` `defaults.landing_page`, `admin` scope, recorded in instance history): turn the landing page off (falling back to the `/` → `/subscribe` redirect), customise the plain-text title (up to 120 chars) and line of text (up to 280 chars), and toggle Subscribe, Manage, and Docs links.
+- Per-project privacy toggle (`config.list_on_home`, default off, `admin` scope, in Project → Settings → Signup): projects stay private on the landing page unless explicitly marked public.
+
 ### Security
 
 - Admin sign-in lockout & rate limiting: made login failure counting atomic in SQL (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`), added an atomic pre-secret attempt gate on both per-subject and global buckets (refunded on success) across login, password change, TOTP/recovery verification, and password-gated security routes so parallel bursts cannot outrun lockout, and grouped IPv6 clients by their canonical `/64` prefix (mapping `::ffff:` IPv4-mapped addresses to IPv4) across Worker and Node runtimes.

@@ -222,9 +222,10 @@ paths:
     patch:
       summary: Update instance settings
       description: >-
-        `defaults.home_page` sets what the instance's own address shows at `/`: `landing` (default,
-        the instance home page) or `redirect` (the default project's signup page). A host mapped to a
-        project always redirects to that project's signup page.
+        `defaults.landing_page` configures the public landing page at `/`: `enabled` (boolean,
+        default true; when false `/` redirects to `/subscribe`), `title` (plain text, max 120 chars,
+        or null for the instance name), `text` (plain text, max 280 chars, or null for default),
+        and link toggles `show_subscribe`, `show_manage`, `show_docs` (all booleans, default true).
       x-bydel-scope: admin
       responses:
         "200":

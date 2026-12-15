@@ -50,6 +50,7 @@ import {
   validateLayoutContent,
   validateTemplateContent,
 } from "./email-config";
+import { DEFAULT_LANDING_PAGE_SETTINGS, validateLandingPagePatch } from "./home-page";
 
 const ALLOWED_INSTANCE_DEFAULT_KEYS = new Set([
   "daily_cap",
@@ -60,7 +61,7 @@ const ALLOWED_INSTANCE_DEFAULT_KEYS = new Set([
   "important_complaint_threshold",
   "retention_days",
   "alert_email",
-  "home_page",
+  "landing_page",
 ]);
 
 function validateInstanceDefaultsMap(
@@ -134,12 +135,21 @@ function validateInstanceDefaultsMap(
         }
         break;
       }
-      case "home_page": {
-        const val = String(v).trim();
-        if (val !== "landing" && val !== "redirect") {
-          problems.push({ path: p, code: "invalid_home_page", message: 'home_page must be "landing" or "redirect".' });
+      case "landing_page": {
+        let parsed: unknown = v;
+        if (typeof v === "string") {
+          try {
+            parsed = JSON.parse(v);
+          } catch {
+            problems.push({ path: p, code: "invalid_landing_page", message: "landing_page must be valid JSON." });
+            break;
+          }
+        }
+        const res = validateLandingPagePatch(parsed, DEFAULT_LANDING_PAGE_SETTINGS);
+        if (!res.ok) {
+          problems.push({ path: p, code: res.code, message: res.message });
         } else {
-          sanitized[k] = val;
+          sanitized[k] = JSON.stringify(res.value);
         }
         break;
       }

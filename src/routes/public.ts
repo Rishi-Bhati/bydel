@@ -2302,6 +2302,20 @@ async function manageGet(
 ): Promise<Response> {
   const ctx = await loadPageContext(env, url, db, resolved);
   const token = formValue(null, url, "t");
+  if (!token) {
+    return pageResponse(
+      simplePage({
+        origin: ctx.origin,
+        brand: ctx.brand,
+        title: "Manage your subscription",
+        heading: "Manage your subscription",
+        body: `To change your email preferences or unsubscribe, open the personal preferences link at the bottom of any recent ${ctx.brand.wordmark} email.`,
+        actionLabel: "Not subscribed yet? Subscribe",
+        actionHref: `${resolved.basePath}/subscribe`,
+      }),
+      200,
+    );
+  }
   const subscriber = await subscriberForLink(env, db, token, "manage");
   if (!subscriber) {
     return pageResponse(

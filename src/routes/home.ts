@@ -1,35 +1,33 @@
 /**
- * Instance home page at `/` (design/14-self-hosting.md 14.8).
+ * Public landing page at `/` (design/14-self-hosting.md 14.8).
  *
- * - A host mapped to a project keeps the old behaviour: `/` redirects to that project's signup page.
- * - The instance's own address shows the home page, unless the operator set the instance default
- *   `home_page` to `redirect`, which keeps the old redirect to the default project's signup page.
- *
- * The page shows the instance name and only the projects whose owner turned on `list_on_home`.
- * Nothing else about the instance (no counts, versions or ids beyond the listed signup links).
+ * - Serves a short, static, accessible landing page at `/` with the instance name, one line of
+ *   text, Subscribe/Manage/Docs links for the resolved project, and the permanent "Built with Bydel"
+ *   footer.
+ * - When turned off in instance settings (`defaults.landing_page.enabled === false`), returns null
+ *   so `/` falls back to the 302 redirect to the resolved project's `/subscribe`.
+ * - Privacy: never lists project names unless an admin explicitly turned on `list_on_home` for that
+ *   project (and on a host mapped to a specific project, never lists other projects).
  */
 import type { Env } from "../env";
 import { parseProjectConfig } from "../config";
-import { getInstance, getInstanceDefault, getProjectByHost, listProjects } from "../data";
-import { HOME_CSS, homePage, type HomeListedProject } from "../home-page";
+import { getInstance, getInstanceDefault, listProjects } from "../data";
+import {
+  HOME_CSS,
+  LANDING_PAGE_DEFAULT_KEY,
+  homePage,
+  parseLandingPageSettings,
+  type HomeListedProject,
+} from "../home-page";
 import { json } from "../http";
+import type { ResolvedProject } from "../resolve";
 import { HOME_SECURITY_HEADERS } from "../security-headers";
-
-/** `instance_defaults` key holding the home page mode. */
-export const HOME_PAGE_DEFAULT_KEY = "home_page";
-
-export type HomePageMode = "landing" | "redirect";
-
-/** Anything but an explicit `redirect` means the home page is on (the default). */
-export function normalizeHomePageMode(raw: unknown): HomePageMode {
-  return raw === "redirect" ? "redirect" : "landing";
-}
 
 function homeMethodNotAllowed(): Response {
   return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "GET, HEAD" });
 }
 
-/** Projects the owners chose to list, by public name. Paused, archived and closed projects never show. */
+/** Projects the admin marked public on the landing page. Paused, archived, and closed projects never show. */
 export async function listHomeProjects(env: Env): Promise<HomeListedProject[]> {
   const rows = await listProjects(env);
   const listed: HomeListedProject[] = [];
@@ -43,26 +41,48 @@ export async function listHomeProjects(env: Env): Promise<HomeListedProject[]> {
 }
 
 /**
- * Serve `/` on the instance's own address. Returns null when the caller should keep the old
- * redirect: a host mapped to a project, or the operator turned the home page off.
+ * Serve the public landing page at `/`. Returns null when the operator turned the landing page off
+ * so the caller falls back to the 302 redirect to the resolved project's `/subscribe`.
  */
-export async function handleHome(request: Request, env: Env, url: URL): Promise<Response | null> {
-  if (await getProjectByHost(env, url.hostname)) return null;
-  const mode = normalizeHomePageMode(await getInstanceDefault(env, HOME_PAGE_DEFAULT_KEY));
-  if (mode === "redirect") return null;
+export async function handleHome(
+  request: Request,
+  env: Env,
+  resolved: ResolvedProject,
+): Promise<Response | null> {
+  const rawSettings = await getInstanceDefault(env, LANDING_PAGE_DEFAULT_KEY);
+  const settings = parseLandingPageSettings(rawSettings);
+  if (!settings.enabled) return null;
 
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD") return homeMethodNotAllowed();
 
-  const [instance, projects] = await Promise.all([getInstance(env), listHomeProjects(env)]);
-  const body = homePage({ instanceName: instance?.name ?? "Bydel", projects });
+  // On a host mapped to a specific project, keep other projects private and do not list them.
+  const [instance, projects] = await Promise.all([
+    getInstance(env),
+    resolved.via === "host" ? Promise.resolve<HomeListedProject[]>([]) : listHomeProjects(env),
+  ]);
+
+  const subscribeHref = `${resolved.basePath}/subscribe`;
+  const manageHref = `${resolved.basePath}/manage`;
+  const body = homePage({
+    instanceName: instance?.name ?? "Bydel",
+    settings,
+    subscribeHref,
+    manageHref,
+    projects,
+  });
+
   return new Response(method === "HEAD" ? null : body, {
     status: 200,
-    headers: { "content-type": "text/html; charset=utf-8", ...HOME_SECURITY_HEADERS },
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "x-robots-tag": "noindex, nofollow",
+      ...HOME_SECURITY_HEADERS,
+    },
   });
 }
 
-/** The home page stylesheet. Static, so it may be cached briefly; never sniffed. */
+/** The landing page stylesheet. Static, so it may be cached briefly; never sniffed. */
 export function handleHomeCss(request: Request): Response {
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD") return homeMethodNotAllowed();

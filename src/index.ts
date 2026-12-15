@@ -118,12 +118,6 @@ export default {
       return publicRoute(request, env, url, resolved, ctx);
     }
 
-    // Instance home page on the instance's own address (14.8). A host mapped to a project, or an
-    // instance that turned the home page off, falls through to the redirect below.
-    if (path === "/") {
-      const home = await handleHome(request, env, url);
-      if (home) return home;
-    }
     if (path === HOME_CSS_PATH) {
       return handleHomeCss(request);
     }
@@ -140,6 +134,10 @@ export default {
     ) {
       const resolved = await resolveProject(env, url, { fallbackToDefault: true });
       if (!resolved.ok) return fail(resolved.error, resolved.status);
+      if (path === "/") {
+        const home = await handleHome(request, env, resolved);
+        if (home) return home;
+      }
       return publicRoute(request, env, url, resolved, ctx);
     }
 

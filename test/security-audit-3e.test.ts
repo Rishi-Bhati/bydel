@@ -107,8 +107,9 @@ describe("Security Audit Round 3e regression tests (N1-N4)", () => {
     expect(dotPreview.headers.get("content-security-policy")).toContain("script-src 'none'");
 
     const dotEscape = await SELF.fetch("https://example.com/admin/%2e%2e/", { redirect: "manual" });
-    expect(dotEscape.status).toBe(302);
-    expect(dotEscape.headers.get("location")).toContain("/subscribe");
+    expect(dotEscape.status).toBe(200);
+    expect(dotEscape.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(await dotEscape.text()).toContain('href="/subscribe"');
 
     // Worker runtime: non-canonical /setup variants before & after setup_done_at
     for (const p of ["//setup/", "/%73etup/index.html", "/setup//setup.js"]) {

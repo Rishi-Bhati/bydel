@@ -236,6 +236,9 @@ code, kbd { font-family: var(--font-mono); }
 export const BLIP =
   '<svg viewBox="0 0 30 14" aria-hidden="true"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25.5" cy="8" r="1.9" fill="currentColor"/></svg>';
 
+/** Bydel's public source repository, linked in the permanent footer of every hosted public page. */
+export const BYDEL_SOURCE_URL = "https://github.com/Rishi-Bhati/bydel";
+
 function hostOf(origin: string): string {
   try {
     return new URL(origin).host;
@@ -266,7 +269,7 @@ export function layout(opts: LayoutOptions & { quiet?: boolean }): string {
   <main class="page">
     <header class="brand"><a class="wordmark" href="${esc(siteUrl)}" aria-label="${esc(wordmark)}">${esc(wordmark)}${BLIP}</a><span class="caption">Email preferences</span></header>
     <section class="panel${opts.quiet ? " is-quiet" : ""}">${opts.body}</section>
-    <footer class="foot"><a href="${esc(siteUrl)}">${esc(hostOf(siteUrl))}</a><span>Sent with Bydel</span>${privacyLink}</footer>
+    <footer class="foot"><a href="${esc(siteUrl)}">${esc(hostOf(siteUrl))}</a><span><a href="${BYDEL_SOURCE_URL}">Built with Bydel</a>${privacyLink}</span></footer>
   </main>
 </body>
 </html>`;
