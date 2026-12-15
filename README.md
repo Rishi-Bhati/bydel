@@ -23,50 +23,7 @@ Running several apps, sites, or newsletters usually means either paying per-seat
 
 ## Quick start
 
-### Option 1: Cloudflare Workers (recommended)
-
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Rishi-Bhati/bydel)
-
-The button creates a D1 database, asks for `SESSION_SECRET`, `MANAGE_SECRET`, and `SECRETS_KEY` (run `openssl rand -hex 32` three times), and deploys Bydel to your Cloudflare account. Keep your `SESSION_SECRET` or check **Workers & Pages → your Worker → Logs** for the first-run setup code.
-
-Prefer the terminal? One script creates the D1 database, generates secrets, runs migrations, and deploys:
-
-```sh
-git clone https://github.com/Rishi-Bhati/bydel.git && cd bydel
-./install.sh
-```
-
-### Option 2: Docker (Node + SQLite)
-
-Start a container with a persistent volume—missing secrets are generated automatically into `/data/bydel-secrets.json` (mode `0600`):
-
-```sh
-docker run -d --name bydel -p 8787:8787 -v bydel-data:/data ghcr.io/rishi-bhati/bydel:latest
-docker logs bydel   # prints your one-time setup code and docs URL
-```
-
-Or use Docker Compose (includes an optional `--profile unsent` service):
-
-```sh
-docker compose up -d
-docker compose logs bydel
-```
-
-On a public server, run Bydel behind HTTPS and set `SITE_ORIGIN=https://mail.example.com` (plus `TRUST_PROXY=true` if behind a reverse proxy).
-
-### Option 3: Local development
-
-Requires Node.js 20 or later:
-
-```sh
-git clone https://github.com/Rishi-Bhati/bydel.git && cd bydel
-npm install
-npm run dev
-```
-
-`npm run dev` creates `wrangler.jsonc`, generates `.dev.vars` (mode `0600`), migrates the local D1 database in `.bydel-data/`, prints your one-time setup code, and starts Bydel at `http://127.0.0.1:8787`.
-
-### Option 4: Let your AI agent set it up
+### Option 1: Let your AI agent set it up
 
 Prefer not to run the commands yourself? Copy the prompt below into your AI coding agent (for example Claude Code, Codex or Cursor) and it will walk you through the choices, run the install for the path you pick, and verify the instance is up:
 
@@ -134,6 +91,49 @@ anything you remember about Bydel.
    relevant log lines with secrets redacted, and propose the smallest fix for my
    approval before applying it.
 ```
+
+### Option 2: Cloudflare Workers (recommended)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Rishi-Bhati/bydel)
+
+The button creates a D1 database, asks for `SESSION_SECRET`, `MANAGE_SECRET`, and `SECRETS_KEY` (run `openssl rand -hex 32` three times), and deploys Bydel to your Cloudflare account. Keep your `SESSION_SECRET` or check **Workers & Pages → your Worker → Logs** for the first-run setup code.
+
+Prefer the terminal? One script creates the D1 database, generates secrets, runs migrations, and deploys:
+
+```sh
+git clone https://github.com/Rishi-Bhati/bydel.git && cd bydel
+./install.sh
+```
+
+### Option 3: Docker (Node + SQLite)
+
+Start a container with a persistent volume—missing secrets are generated automatically into `/data/bydel-secrets.json` (mode `0600`):
+
+```sh
+docker run -d --name bydel -p 8787:8787 -v bydel-data:/data ghcr.io/rishi-bhati/bydel:latest
+docker logs bydel   # prints your one-time setup code and docs URL
+```
+
+Or use Docker Compose (includes an optional `--profile unsent` service):
+
+```sh
+docker compose up -d
+docker compose logs bydel
+```
+
+On a public server, run Bydel behind HTTPS and set `SITE_ORIGIN=https://mail.example.com` (plus `TRUST_PROXY=true` if behind a reverse proxy).
+
+### Option 4: Local development
+
+Requires Node.js 20 or later:
+
+```sh
+git clone https://github.com/Rishi-Bhati/bydel.git && cd bydel
+npm install
+npm run dev
+```
+
+`npm run dev` creates `wrangler.jsonc`, generates `.dev.vars` (mode `0600`), migrates the local D1 database in `.bydel-data/`, prints your one-time setup code, and starts Bydel at `http://127.0.0.1:8787`.
 
 ## What happens next
 
