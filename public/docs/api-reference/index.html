@@ -94,6 +94,7 @@
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Path</th><th scope="col">Purpose</th></tr></thead>
 <tbody>
+<tr><td><code>GET /</code></td><td>Public landing page (or <code>302</code> redirect to <code>{p}/subscribe</code> when disabled). See <a href="/docs/public-landing-and-docs/">Public landing page and <code>/docs</code></a>.</td></tr>
 <tr><td><code>GET /health</code></td><td>Health check returning <code>{&quot;ok&quot;: true, ...}</code> and environment label.</td></tr>
 <tr><td><code>GET /docs</code></td><td>This user guide. See <a href="/docs/public-landing-and-docs/">Public landing page and <code>/docs</code></a>.</td></tr>
 <tr><td><code>GET {p}/embed/v1.js</code></td><td>Drop-in signup form embed script.</td></tr>
@@ -119,14 +120,14 @@
 <tr><td><strong>Security settings</strong></td><td><code>GET/PUT /api/admin/security/admin</code>, <code>GET/POST /api/admin/security/totp/*</code>, <code>/api/admin/security/disposable-domains</code></td></tr>
 <tr><td><strong>Instance and connections</strong></td><td><code>GET/PATCH /api/admin/instance</code>, <code>GET /api/admin/adapters</code>, <code>GET/POST /api/admin/connections</code>, <code>GET/PATCH/DELETE /api/admin/connections/{id}</code>, <code>POST .../test</code>, <code>POST .../default</code>, <code>GET .../events</code></td></tr>
 <tr><td><strong>Projects</strong></td><td><code>GET/POST /api/admin/projects</code>, <code>GET/PATCH/DELETE /api/admin/projects/{projectId}</code>, <code>GET .../overview</code>, <code>GET/POST/DELETE .../hosts</code></td></tr>
-<tr><td><strong>Subscribers</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/subscribers</code>, <code>GET .../subscribers.csv</code>, <code>GET/PATCH/DELETE .../subscribers/{id}</code></td></tr>
+<tr><td><strong>Subscribers</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/subscribers</code>, <code>GET .../subscribers.csv</code>, <code>PATCH/DELETE .../subscribers/{id}</code></td></tr>
 <tr><td><strong>Email config</strong></td><td><code>/senders</code>, <code>/senders/{id}/check</code>, <code>/categories</code>, <code>/layouts</code>, <code>/templates</code>, <code>/templates/{id}/preview</code>, <code>/pages</code> (all under <code>/api/admin/projects/{projectId}</code>)</td></tr>
 <tr><td><strong>Send API keys</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/send-keys</code>, <code>GET/PATCH/DELETE .../send-keys/{id}</code>, <code>POST .../send-keys/{id}/revoke</code></td></tr>
 <tr><td><strong>Campaigns</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/campaigns</code>, <code>PATCH/DELETE .../{id}</code>, <code>POST .../{id}/preview</code>, <code>.../test</code>, <code>.../queue</code>, <code>.../cancel</code>, <code>POST /api/admin/campaign-drafts</code></td></tr>
 <tr><td><strong>Re-confirmation</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/reconfirm</code>, <code>GET .../{id}</code>, <code>POST .../{id}/finalize</code>, <code>.../cancel</code></td></tr>
 <tr><td><strong>Sequences</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/sequences</code>, <code>GET .../presets</code>, <code>POST .../presets/{preset}/copy</code>, <code>GET/PATCH/DELETE .../{id}</code>, <code>POST .../{id}/activate</code>, <code>.../pause</code>, <code>.../resume</code>, <code>.../test-run</code>, <code>GET/POST/DELETE .../{id}/enrollments</code></td></tr>
 <tr><td><strong>Email dashboard</strong></td><td><code>GET /api/admin/email/overview</code>, <code>/problems</code>, <code>/messages</code>, <code>/messages.csv</code>, <code>/messages/{id}</code>, <code>POST /messages/{id}/resend</code>, <code>/connections</code>, <code>/domains</code>, <code>/events</code> (also available per project under <code>/api/admin/projects/{projectId}/email/*</code>)</td></tr>
-<tr><td><strong>Suppressions and people</strong></td><td><code>GET/POST /api/admin/suppressions</code>, <code>GET /api/admin/suppressions.csv</code>, <code>DELETE /api/admin/suppressions/{email}</code>, <code>POST /api/admin/people/export</code>, <code>POST /api/admin/people/erase</code></td></tr>
+<tr><td><strong>Suppressions and people</strong></td><td><code>GET/POST /api/admin/suppressions</code>, <code>GET /api/admin/suppressions.csv</code>, <code>DELETE /api/admin/suppressions/{email}</code>, <code>GET /api/admin/people/export?email=...</code>, <code>POST /api/admin/people/delete</code></td></tr>
 <tr><td><strong>Outbox and history</strong></td><td><code>GET/DELETE /api/admin/projects/{projectId}/outbox</code>, <code>GET /api/admin/history</code>, <code>POST /api/admin/history/{id}/revert</code>, <code>GET /api/admin/projects/{projectId}/history</code></td></tr>
 <tr><td><strong>Config export and import</strong></td><td><code>GET /api/admin/config/export</code>, <code>POST /api/admin/config/import</code></td></tr>
 </tbody>

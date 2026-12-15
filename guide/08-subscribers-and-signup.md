@@ -23,7 +23,7 @@ By default every signup must be confirmed. The flow is:
 
 1. The person submits the form. The API answers `{"ok":true,"next":"check_email"}`.
 2. Bydel sends a **confirm** email with a link. The link is valid for 7 days.
-3. The link opens a page with a button. Pressing the button confirms. (A button, not a bare link, so mail scanners that open links do not confirm for people.)
+3. The link opens a page with a button. Pressing the button confirms. (A button, not a bare link, so mail scanners that open links do not confirm for people. Pressing the button also checks the suppression list, so suppressed addresses cannot confirm even with an unexpired link.)
 4. The person is now subscribed, and any sequence that starts when someone confirms begins.
 
 Re-submitting the form for a pending address sends a new confirmation, but at most 1 per address per project and 3 per instance in 24 hours, to stop anyone using your server to spam an inbox.
@@ -43,7 +43,7 @@ Related hosted pages:
 | Preferences | `{p}/manage?t=...` | Change name and topics, or unsubscribe. |
 | Unsubscribe | `{p}/unsubscribe?t=...` | One-click opt-out. |
 
-The `t` value is a signed token. Bydel puts the right one into every email's links. Confirmation tokens last 7 days. Preference and unsubscribe tokens never expire, so old emails keep working.
+The `t` value is a signed token. Bydel puts the right one into every email's links. Confirmation tokens last 7 days. Preference and unsubscribe tokens never expire, so old emails keep working. Opening `{p}/manage` without a `t` token displays an info page (`200`) explaining how to open the personal preferences link from any recent email, with a link to `{p}/subscribe`.
 
 ## Embed script
 
@@ -122,8 +122,8 @@ Answers:
 
 | Response | Meaning |
 | --- | --- |
-| `200 {"ok":true,"next":"check_email"}` | Confirmation email sent. Tell the person to check their inbox. |
-| `200 {"ok":true,"next":"done"}` | Subscribed immediately (confirmation is off for this source). |
+| `200 {"ok":true,"next":"check_email"}` | Confirmation email sent (always returned when confirmation is on; also returned in single opt-in mode when the address is still `pending` or previously `unsubscribed`/`complained` and must confirm). Tell the person to check their inbox. |
+| `200 {"ok":true,"next":"done"}` | Subscribed immediately (when confirmation is off for this source, for new, already-subscribed or bounced/suppressed addresses). |
 | `403 challenge_required` with `challenge_url` | A bot check is needed. Send the person to `challenge_url`, or add a Turnstile token and try again. |
 | `403 origin_not_allowed` | The request came from a website that is not in **Allowed websites**. |
 | `403 signup_closed` | Public signup is switched off for the project. |

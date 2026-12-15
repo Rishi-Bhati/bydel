@@ -27,6 +27,7 @@ Other public paths on every instance:
 
 | Path | Purpose |
 | --- | --- |
+| `GET /` | Public landing page (or `302` redirect to `{p}/subscribe` when disabled). See [Public landing page and `/docs`](19-public-landing-and-docs.md). |
 | `GET /health` | Health check returning `{"ok": true, ...}` and environment label. |
 | `GET /docs` | This user guide. See [Public landing page and `/docs`](19-public-landing-and-docs.md). |
 | `GET {p}/embed/v1.js` | Drop-in signup form embed script. |
@@ -55,14 +56,14 @@ Every Admin API token has a scope (`read`, `draft` or `admin`) and an optional p
 | **Security settings** | `GET/PUT /api/admin/security/admin`, `GET/POST /api/admin/security/totp/*`, `/api/admin/security/disposable-domains` |
 | **Instance and connections** | `GET/PATCH /api/admin/instance`, `GET /api/admin/adapters`, `GET/POST /api/admin/connections`, `GET/PATCH/DELETE /api/admin/connections/{id}`, `POST .../test`, `POST .../default`, `GET .../events` |
 | **Projects** | `GET/POST /api/admin/projects`, `GET/PATCH/DELETE /api/admin/projects/{projectId}`, `GET .../overview`, `GET/POST/DELETE .../hosts` |
-| **Subscribers** | `GET/POST /api/admin/projects/{projectId}/subscribers`, `GET .../subscribers.csv`, `GET/PATCH/DELETE .../subscribers/{id}` |
+| **Subscribers** | `GET/POST /api/admin/projects/{projectId}/subscribers`, `GET .../subscribers.csv`, `PATCH/DELETE .../subscribers/{id}` |
 | **Email config** | `/senders`, `/senders/{id}/check`, `/categories`, `/layouts`, `/templates`, `/templates/{id}/preview`, `/pages` (all under `/api/admin/projects/{projectId}`) |
 | **Send API keys** | `GET/POST /api/admin/projects/{projectId}/send-keys`, `GET/PATCH/DELETE .../send-keys/{id}`, `POST .../send-keys/{id}/revoke` |
 | **Campaigns** | `GET/POST /api/admin/projects/{projectId}/campaigns`, `PATCH/DELETE .../{id}`, `POST .../{id}/preview`, `.../test`, `.../queue`, `.../cancel`, `POST /api/admin/campaign-drafts` |
 | **Re-confirmation** | `GET/POST /api/admin/projects/{projectId}/reconfirm`, `GET .../{id}`, `POST .../{id}/finalize`, `.../cancel` |
 | **Sequences** | `GET/POST /api/admin/projects/{projectId}/sequences`, `GET .../presets`, `POST .../presets/{preset}/copy`, `GET/PATCH/DELETE .../{id}`, `POST .../{id}/activate`, `.../pause`, `.../resume`, `.../test-run`, `GET/POST/DELETE .../{id}/enrollments` |
 | **Email dashboard** | `GET /api/admin/email/overview`, `/problems`, `/messages`, `/messages.csv`, `/messages/{id}`, `POST /messages/{id}/resend`, `/connections`, `/domains`, `/events` (also available per project under `/api/admin/projects/{projectId}/email/*`) |
-| **Suppressions and people** | `GET/POST /api/admin/suppressions`, `GET /api/admin/suppressions.csv`, `DELETE /api/admin/suppressions/{email}`, `POST /api/admin/people/export`, `POST /api/admin/people/erase` |
+| **Suppressions and people** | `GET/POST /api/admin/suppressions`, `GET /api/admin/suppressions.csv`, `DELETE /api/admin/suppressions/{email}`, `GET /api/admin/people/export?email=...`, `POST /api/admin/people/delete` |
 | **Outbox and history** | `GET/DELETE /api/admin/projects/{projectId}/outbox`, `GET /api/admin/history`, `POST /api/admin/history/{id}/revert`, `GET /api/admin/projects/{projectId}/history` |
 | **Config export and import** | `GET /api/admin/config/export`, `POST /api/admin/config/import` |
 

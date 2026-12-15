@@ -11,7 +11,9 @@ If you would rather run Bydel on your own server than on Cloudflare, it ships a 
 
 ## Secrets
 
-Generate three random values and keep them somewhere safe:
+All three instance secrets are optional on Node and Docker: any secret left unset is generated automatically on first start with a CSPRNG and saved to `bydel-secrets.json` next to your SQLite database (or `BYDEL_SECRETS_FILE`, mode `0600`). Back up that file alongside your database.
+
+If you prefer to manage secrets yourself via environment variables, generate three random values:
 
 ```bash
 openssl rand -hex 32   # SESSION_SECRET
@@ -21,9 +23,9 @@ openssl rand -hex 32   # SECRETS_KEY
 
 | Secret | Purpose |
 | --- | --- |
-| `SESSION_SECRET` | Signs admin sessions. Required. |
-| `MANAGE_SECRET` | Signs confirmation, preferences and unsubscribe links. Required. |
-| `SECRETS_KEY` | Encrypts delivery credentials in the database. Strongly recommended. `BYDEL_ENCRYPTION_KEY` is accepted as another name. |
+| `SESSION_SECRET` | Signs admin sessions and derives the one-time first-run setup code. Auto-generated if unset. |
+| `MANAGE_SECRET` | Signs confirmation, preferences and unsubscribe links. Auto-generated if unset. |
+| `SECRETS_KEY` | Encrypts delivery credentials in the database. Auto-generated if unset. `BYDEL_ENCRYPTION_KEY` is accepted as another name. |
 
 ## Run directly with Node
 
@@ -46,7 +48,9 @@ export TRUST_PROXY=true
 npm run start:node
 ```
 
-Bydel creates the SQLite file if it is missing, applies all migrations on start-up, and listens on `0.0.0.0:8787`. Check `http://127.0.0.1:8787/health`.
+Bydel creates the SQLite file if it is missing, generates any missing secrets into `bydel-secrets.json` (mode `0600`), applies all migrations on start-up, prints your one-time setup code and `/docs` URL, and listens on `0.0.0.0:8787`. Check `http://127.0.0.1:8787/health`.
+
+While no admin password is set, you can print the setup code again with `node dist-node/server.mjs setup-code`, or reset a forgotten password with `node dist-node/server.mjs reset-password`.
 
 A background job runs every 60 seconds. It sends queued campaign mail and advances sequences. Unlike Cloudflare, you do not need to configure a cron.
 
@@ -54,28 +58,48 @@ Run it under a process manager (systemd, for example) so it restarts after a cra
 
 ## Run with Docker
 
-The repository includes a `Dockerfile` and a `docker-compose.yml`. The image uses `node:24-alpine`, stores data in the `/data` volume and has a health check.
+Published images are available on GitHub Container Registry (`ghcr.io/rishi-bhati/bydel:latest`). The image uses `node:24-alpine`, stores data and auto-generated secrets (`/data/bydel-secrets.json`, mode `0600`) in the `/data` volume, and includes a health check.
 
-Create a `.env` file next to `docker-compose.yml`:
+### Quick start with `docker run`
+
+```bash
+docker run -d --name bydel -p 8787:8787 -v bydel-data:/data ghcr.io/rishi-bhati/bydel:latest
+docker logs bydel   # prints your one-time setup code and /docs URL
+```
+
+To print the setup code again or reset a forgotten admin password inside the container:
+
+```bash
+docker exec bydel node dist-node/server.mjs setup-code
+docker exec bydel node dist-node/server.mjs reset-password
+```
+
+### Run with Docker Compose
+
+The repository includes a `Dockerfile` and a `docker-compose.yml` (using `ghcr.io/rishi-bhati/bydel:latest` by default). You can start with zero configuration:
+
+```bash
+docker compose up -d
+docker compose logs -f bydel
+```
+
+For a public server, create a `.env` file next to `docker-compose.yml` to set your public URL and proxy flag (you can also set the three secrets explicitly if you prefer not to auto-generate them):
 
 ```text
-SESSION_SECRET=replace-with-64-hex-characters
-MANAGE_SECRET=replace-with-64-hex-characters
-SECRETS_KEY=replace-with-64-hex-characters
 SITE_ORIGIN=https://mail.example.com
 TRUST_PROXY=true
 ```
 
-Then build and start:
+Bydel listens on port 8787 inside the container and the compose file publishes it on `${BYDEL_PORT:-8787}`. The database and `bydel-secrets.json` live in the named volume `bydel-data`. Back it up (see [Backups, upgrades and operations](20-operations.md)).
+
+To update to a newer published image:
 
 ```bash
-docker compose up -d bydel
-docker compose logs -f bydel
+docker compose pull
+docker compose up -d
 ```
 
-Bydel listens on port 8787 inside the container and the compose file publishes it on `${BYDEL_PORT:-8787}`. The database lives in the named volume `bydel-data`. Back it up (see [Backups, upgrades and operations](20-operations.md)).
-
-To update, pull the new code and rebuild:
+Or, if building from a local checkout:
 
 ```bash
 git pull
@@ -100,9 +124,10 @@ All settings are environment variables.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SESSION_SECRET` | none | Required. Signs admin sessions. |
-| `MANAGE_SECRET` | none | Required. Signs email links. |
-| `SECRETS_KEY` | none | Encrypts delivery credentials. |
+| `SESSION_SECRET` | auto-generated | Signs admin sessions and derives the setup code. Saved to `bydel-secrets.json` if unset. |
+| `MANAGE_SECRET` | auto-generated | Signs email links. Saved to `bydel-secrets.json` if unset. |
+| `SECRETS_KEY` | auto-generated | Encrypts delivery credentials. Saved to `bydel-secrets.json` if unset. |
+| `BYDEL_SECRETS_FILE` | `bydel-secrets.json` next to DB | Path where auto-generated secrets are stored (mode `0600`). |
 | `SITE_ORIGIN` | `http://127.0.0.1:8787` in compose | The public address of your instance. Used in every link Bydel puts in an email. |
 | `HOST` | `0.0.0.0` | Address to bind. |
 | `PORT` | `8787` | Port to listen on. |
@@ -129,7 +154,7 @@ The compose file defaults `TRUST_PROXY` to `false`.
 
 - Migrations run automatically at start-up instead of through `wrangler`.
 - The scheduler runs inside the process every 60 seconds.
-- Outgoing connections to private networks are blocked by default, to stop a stolen admin session from using Bydel to probe your internal network. Allow specific hosts with `BYDEL_ALLOW_PRIVATE_HOSTS`. For Docker deployments, also restrict outbound traffic at the network level where you can.
+- Outgoing connections to private and special-purpose networks are blocked and DNS-pinned by default, to stop a stolen admin session from using Bydel to probe your internal network. Outbound HTTP responses are also capped at **10 MiB** with a **30-second** socket timeout. Allow specific internal hosts with `BYDEL_ALLOW_PRIVATE_HOSTS`. For Docker deployments, also restrict outbound traffic at the network level where you can.
 - There is no Cloudflare Access. Protect `/admin`, `/setup` and `/api/admin/*` with your reverse proxy (for example IP allow-lists or single sign-on) if you want a second gate. See [Security](15-security.md).
 
 ## Next step

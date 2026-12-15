@@ -48,7 +48,9 @@ On an unknown host, `/v1/*` returns `404 unknown_project`. It never falls back t
 
 ### Reserved paths
 
-These belong to the instance, not to a project: `/health`, `/admin`, `/setup`, `/docs`, `/admin/cli-auth` and `/api/webhooks/<connection_id>`.
+These belong to the instance, not to a project: `/health`, `/admin`, `/setup`, `/docs`, `/admin/cli-auth`, `/home.css` and `/api/webhooks/<connection_id>`.
+
+Projects are private on the root landing page (`/`) by default. To list an active project on `/`, enable **Show on public landing page** (`list_on_home`) under **Settings**. See [Public landing page and `/docs`](19-public-landing-and-docs.md).
 
 ## Project status
 

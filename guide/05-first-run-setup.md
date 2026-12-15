@@ -6,13 +6,18 @@ A new Bydel instance guides you through a short setup wizard at `/setup`. In abo
 
 You need the address of your instance, for example `https://mail.example.com` or `http://127.0.0.1:8787` on your own computer. If you installed on Cloudflare without a custom domain, use the `workers.dev` address the installer printed.
 
-## Step 1: choose a password
+## Step 1: claim the instance and choose a password
 
-Open `/admin`. Sign in with the default password `bydel`. Bydel immediately shows **Set your admin password**. Choose a new password of at least 12 characters. A long phrase works well. You cannot use anything else in the admin until you have done this.
+A fresh Bydel instance has **no default password**. First sign-in requires your instance's **one-time setup code** (four groups of four hex characters derived via HMAC-SHA256 from `SESSION_SECRET`). Find it in:
 
-After that, a banner says **First-run setup is not finished**. Click it, or open `/setup`.
+- the output of `./install.sh` or `npm run dev`,
+- `docker logs <container>` (or `docker exec <container> node dist-node/server.mjs setup-code`),
+- **Cloudflare Dashboard → Workers & Pages → your Worker → Logs** (or `npx wrangler tail`), or
+- `npm run setup-code` (local) / `npm run setup-code:remote` (Cloudflare).
 
-> **Note:** If you installed on Cloudflare and the default password is still `bydel`, set your own right away. Anyone who finds your address could sign in with the default until you do.
+Open `/setup` (or `/admin`) and enter that setup code. The sign-in step also links directly to your instance's `/docs`. Bydel immediately asks you to **Set your admin password** of at least 12 characters (it cannot be the setup code or `'bydel'`). A long phrase works well. The setup code is single-use and stops working the moment your password is saved. You cannot use anything else in the admin until you have done this.
+
+If you signed in at `/admin` instead of `/setup`, a banner says **First-run setup is not finished**. Click it, or open `/setup`.
 
 ## Step 2: name your instance
 
@@ -53,7 +58,7 @@ Enter an address and send a test. With Outbox, open the project's **Outbox** scr
 
 ## After setup
 
-The wizard closes for good: `/setup` now shows "Setup complete" and returns HTTP 410. You can still change everything in the admin.
+The wizard closes for good: `/setup` now shows "Setup complete" and returns HTTP 410. You can still change everything in the admin. The first time you open `/admin` after finishing setup, a one-time notice points to your instance's `/docs` address, and a permanent **Docs** link stays in the admin sidebar.
 
 Before setup is finished, a signed-in admin can create a one-time link of the form `/setup?token=...` to hand the wizard to someone else. The link is valid for one hour.
 

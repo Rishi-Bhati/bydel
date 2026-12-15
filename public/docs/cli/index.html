@@ -89,7 +89,7 @@ bydel login https://mail.example.com --label &quot;news-bot&quot; --scope draft 
 <p>Pass <code>--no-browser</code> (selected automatically when <code>SSH_CONNECTION</code> or <code>SSH_TTY</code> is set; force the browser flow with <code>--browser</code>):</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">bydel login https://mail.example.com --no-browser --label &quot;ci-runner&quot; --scope read
 </code></pre></div>
-<p>Open the printed verification URL in any browser, sign in as admin, check the code, label, scope and project, and approve. The CLI polls until approved and stores the token.</p>
+<p>Open the printed verification URL in any browser, sign in as admin, check the code, label, scope and project, and approve. The CLI polls until approved and stores the token. (When <code>--project</code> is passed, <code>device/start</code> checks slug format without revealing whether a project exists before admin sign-in; pending CLI auth and device codes are revoked automatically if the admin password changes or you log out everywhere.)</p>
 <h3 id="non-interactive-authentication-ci"><a class="heading-anchor" href="#non-interactive-authentication-ci" aria-hidden="true" tabindex="-1">#</a>Non-interactive authentication (CI)</h3>
 <p>In CI or scripts, skip <code>bydel login</code> and set environment variables instead:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">export BYDEL_URL=&quot;https://mail.example.com&quot;

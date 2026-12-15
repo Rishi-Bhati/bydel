@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex, nofollow" />
 <meta name="referrer" content="no-referrer" />
 <meta name="color-scheme" content="dark light" />
-<meta name="description" content="Cloudflare Workers with a D1 database is the recommended home for Bydel. The install.sh script does the whole job: it creates the database, generates secrets, applies migrations and deploys. This page covers the script, the manual steps behind it, a custom domain, and how to protect the admin with Cloudflare Access." />
+<meta name="description" content="Cloudflare Workers with a D1 database is the recommended home for Bydel. You can deploy in one click with the Deploy to Cloudflare button (using the ID-free wrangler.toml in the repository) or from a terminal with install.sh. This page covers both paths, what gets set up, custom domains, and protecting the admin with Cloudflare Access." />
 <title>Installing on Cloudflare · Bydel docs</title>
 <link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
 <link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
@@ -62,6 +62,7 @@
 <p class="toc-label" id="toc-label">On this page</p>
 <ol>
 <li><a href="#what-you-need">What you need</a></li>
+<li><a href="#deploy-to-cloudflare-button">Deploy to Cloudflare button</a></li>
 <li><a href="#run-the-installer">Run the installer</a></li>
 <li><a href="#what-the-installer-sets-up">What the installer sets up</a></li>
 <li><a href="#custom-domain">Custom domain</a></li>
@@ -72,13 +73,20 @@
 </ol>
 </nav>
 <div class="prose">
-<p class="lead">Cloudflare Workers with a D1 database is the recommended home for Bydel. The <code>install.sh</code> script does the whole job: it creates the database, generates secrets, applies migrations and deploys. This page covers the script, the manual steps behind it, a custom domain, and how to protect the admin with Cloudflare Access.</p>
+<p class="lead">Cloudflare Workers with a D1 database is the recommended home for Bydel. You can deploy in one click with the <strong>Deploy to Cloudflare</strong> button (using the ID-free <code>wrangler.toml</code> in the repository) or from a terminal with <code>install.sh</code>. This page covers both paths, what gets set up, custom domains, and protecting the admin with Cloudflare Access.</p>
 <h2 id="what-you-need"><a class="heading-anchor" href="#what-you-need" aria-hidden="true" tabindex="-1">#</a>What you need</h2>
 <ul>
 <li>A Cloudflare account.</li>
-<li>Node.js 22 or newer, npm and Git.</li>
+<li>For the terminal installer: Node.js 20 or newer, npm and Git.</li>
 <li>Optional: a domain that is on Cloudflare, for a friendly address such as <code>mail.example.com</code>.</li>
 </ul>
+<h2 id="deploy-to-cloudflare-button"><a class="heading-anchor" href="#deploy-to-cloudflare-button" aria-hidden="true" tabindex="-1">#</a>Deploy to Cloudflare button</h2>
+<p>Click the <strong>Deploy to Cloudflare</strong> button in the repository README (<code>https://deploy.workers.cloudflare.com/?url=https://github.com/Rishi-Bhati/bydel</code>). Cloudflare reads <code>wrangler.toml</code> (which contains defaults only, with no account or database IDs):</p>
+<ol>
+<li>It clones Bydel to your account, provisions a D1 database named <code>bydel</code>, and prompts for <code>SESSION_SECRET</code>, <code>MANAGE_SECRET</code> and <code>SECRETS_KEY</code> (run <code>openssl rand -hex 32</code> three times).</li>
+<li><code>npm run deploy</code> deploys the Worker and applies all D1 migrations automatically.</li>
+<li>Find your <strong>one-time setup code</strong> in <strong>Workers &amp; Pages → your Worker → Logs</strong> (or run <code>SESSION_SECRET=... npm run setup-code:remote</code> locally), then open <code>&lt;your-worker-url&gt;/setup</code> to set your admin password and finish <a href="/docs/first-run-setup/">First-run setup</a>.</li>
+</ol>
 <h2 id="run-the-installer"><a class="heading-anchor" href="#run-the-installer" aria-hidden="true" tabindex="-1">#</a>Run the installer</h2>
 <p>From any folder:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -fsSLO https://raw.githubusercontent.com/Rishi-Bhati/bydel/main/install.sh
@@ -100,7 +108,7 @@ chmod +x install.sh
 <li>Uploads the secrets with <code>wrangler secret put</code>.</li>
 <li>Deploys the Worker.</li>
 </ol>
-<p>At the end it prints your setup and admin addresses. Open the admin address and sign in with the default password <code>bydel</code>. Bydel asks you to choose a new one straight away. Then finish the <a href="/docs/first-run-setup/">setup wizard</a>.</p>
+<p>At the end it prints your setup, admin and <code>/docs</code> addresses along with your <strong>one-time setup code</strong>. Open <code>/setup</code> and sign in with that setup code to choose your admin password (at least 12 characters). You can also print the code again while no password is set with <code>npm run setup-code:remote</code>. Then finish the <a href="/docs/first-run-setup/">setup wizard</a>.</p>
 <p>The script is safe to run again. It reuses an existing database and keeps the secrets it already generated.</p>
 <blockquote>
 <p><strong>Note:</strong> <code>.env</code> holds your secrets. It is ignored by git. Back it up somewhere safe. If you lose <code>SECRETS_KEY</code>, the delivery credentials stored in the database can no longer be decrypted and you must enter them again.</p>
@@ -157,7 +165,7 @@ chmod +x install.sh
 <h3 id="the-schedule"><a class="heading-anchor" href="#the-schedule" aria-hidden="true" tabindex="-1">#</a>The schedule</h3>
 <p><code>wrangler.jsonc</code> contains a cron trigger, <code>*/5 * * * *</code>: Cloudflare runs Bydel&#39;s background job every five minutes. Each run sends queued campaign mail and advances sequences. Each connection sends at most its <strong>max per minute</strong> setting in a run (default 60). In practice a large campaign on Workers goes out at roughly 60 messages per connection every five minutes, so plan time for big lists.</p>
 <h3 id="static-assets"><a class="heading-anchor" href="#static-assets" aria-hidden="true" tabindex="-1">#</a>Static assets</h3>
-<p>The <code>assets</code> block serves the admin UI and sets <code>run_worker_first</code> for <code>/admin</code> and <code>/setup</code>, so that those two paths always go through Bydel&#39;s own code, with its security headers and sign-in checks.</p>
+<p>The <code>assets</code> block serves the admin UI and <code>/docs</code> site, and sets <code>run_worker_first</code> for <code>/admin</code>, <code>/admin/*</code>, <code>/setup</code>, <code>/setup/*</code>, <code>/docs</code> and <code>/docs/*</code>, so those paths go through Bydel&#39;s own code with its security headers and sign-in checks. <code>public/_headers</code> also applies strict security headers to <code>/admin/*</code>, <code>/docs</code> and <code>/docs/*</code> at the static assets layer.</p>
 <h2 id="custom-domain"><a class="heading-anchor" href="#custom-domain" aria-hidden="true" tabindex="-1">#</a>Custom domain</h2>
 <p>Pass <code>--domain mail.example.com</code> to the installer, or add it by hand to <code>wrangler.jsonc</code>:</p>
 <div class="code-block"><span class="code-lang">jsonc</span><pre tabindex="0"><code class="language-jsonc">&quot;routes&quot;: [{ &quot;pattern&quot;: &quot;mail.example.com&quot;, &quot;custom_domain&quot;: true }]
@@ -180,6 +188,7 @@ npm run deploy
 </ul>
 <p>Leave the public paths open, because forms, email links, webhooks and the health check need them:</p>
 <ul>
+<li><code>/</code> (if you use the public landing page) and <code>/docs</code> (if you want visitors to read the built-in guide)</li>
 <li><code>/v1/*</code> and <code>/p/*</code></li>
 <li><code>/subscribe*</code>, <code>/unsubscribe</code>, <code>/manage</code></li>
 <li><code>/embed/v1.js</code></li>
