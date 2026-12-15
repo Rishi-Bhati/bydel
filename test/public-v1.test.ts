@@ -410,7 +410,7 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
   // -------------------------------------------------------------------------
   // 6. No-JS HTML form 303 redirect rules (§2.2.4)
   // -------------------------------------------------------------------------
-  it("redirects no-JS form POSTs with 303 only to allowed cors_origins, rendering hosted page otherwise", async () => {
+  it("redirects no-JS form POSTs with 303 only to allowed cors_origins, and to the hosted result page otherwise", async () => {
     const clash = await seedClashProjects();
     const cfgA = { ...structuredClone(DEFAULT_PROJECT_CONFIG), cors_origins: ["https://site.example.com"] };
     await env.DB.prepare("UPDATE projects SET config = ? WHERE id = ?")
@@ -434,7 +434,7 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     expect(rAllowed.status).toBe(303);
     expect(rAllowed.headers.get("location")).toBe("https://site.example.com/thanks?bydel=check_email");
 
-    // Disallowed redirect_to -> MUST NOT redirect; renders hosted HTML page
+    // Disallowed redirect_to -> MUST NOT redirect there; 303 to the hosted result page instead
     const badForm = new URLSearchParams({
       email: "nojs2@example.com",
       redirect_to: "https://evil.example.com/phish",
@@ -448,10 +448,11 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
       body: badForm.toString(),
       redirect: "manual",
     });
-    expect(rBlocked.status).toBe(200);
-    expect(rBlocked.headers.get("location")).toBeNull();
-    expect(rBlocked.headers.get("content-type")).toContain("text/html");
-    expect(await rBlocked.text()).toContain("Check your inbox");
+    // Post/Redirect/Get to the project's own hosted result page, never to the disallowed target.
+    expect(rBlocked.status).toBe(303);
+    const blockedLocation = rBlocked.headers.get("location") ?? "";
+    expect(blockedLocation).toBe(`https://bydel.example.com/p/${clash.projectA}/subscribe?bydel=check_email`);
+    expect(await (await SELF.fetch(blockedLocation)).text()).toContain("Check your inbox");
   });
 
   // -------------------------------------------------------------------------

@@ -239,10 +239,11 @@ export class BydelAdminClient {
       { body: { to } },
     );
   }
-  queueCampaign(projectId: string, campaignId: string) {
+  queueCampaign(projectId: string, campaignId: string, opts: { allowEmpty?: boolean } = {}) {
     return this.request(
       "POST",
       `/api/admin/projects/${encodeURIComponent(projectId)}/campaigns/${encodeURIComponent(campaignId)}/queue`,
+      opts.allowEmpty ? { body: { allow_empty: true } } : {},
     );
   }
   cancelCampaign(projectId: string, campaignId: string) {

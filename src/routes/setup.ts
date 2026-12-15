@@ -35,7 +35,7 @@ import {
   testSavedConnection,
   updateValidatedConnection,
 } from "../delivery";
-import { seedProjectCategories } from "../email-config";
+import { BUILTIN_PLAIN_LAYOUT, seedProjectCategories } from "../email-config";
 import {
   ADMIN_CSP,
   canonicalizePathname,
@@ -102,6 +102,12 @@ function renderSetupStatusPage(title: string, heading: string, body: string, sta
     }),
   );
 }
+
+/** The bare layout migration 0002 seeds for the default project (see the swap in POST /setup/project). */
+const MIGRATION_SEED_LAYOUT_HTML =
+  '{{content}}<p>{{footer_address}}</p><p><a href="{{manage_url}}">Manage</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a></p>';
+/** The bare layout earlier versions of setup created for a new project. */
+const OLD_SETUP_LAYOUT_HTML = '{{content}}<p>{{footer_address}}</p><a href="{{unsubscribe_url}}">Unsubscribe</a>';
 
 /** Serves GET /setup and /setup/* with 1-hour token validation, post-setup 410 lock, and admin security headers (design 14.3, 17.6). */
 export async function handleSetupPage(request: Request, env: Env, url: URL): Promise<Response> {
@@ -427,13 +433,20 @@ export async function handleSetupApi(
     }
     const sender = await db.getSender("default");
 
-    if (!(await db.getLayout("default"))) {
+    // The project's "default" layout is the styled built-in plain layout (wordmark, card, manage and
+    // unsubscribe links, footer), so mail sent and previewed after setup does not render with bare browser
+    // defaults. A fresh instance's default project starts with the bare seed layout from migration 0002;
+    // setup swaps it only while it is still that untouched seed, never a layout the operator edited.
+    const defaultLayout = await db.getLayout("default");
+    if (!defaultLayout) {
       await db.createLayout({
         id: "default",
         name: "Default",
-        html: "{{content}}<p>{{footer_address}}</p><a href=\"{{unsubscribe_url}}\">Unsubscribe</a>",
-        text: "{{content}}\n{{footer_address}}\n{{unsubscribe_url}}",
+        html: BUILTIN_PLAIN_LAYOUT.html,
+        text: BUILTIN_PLAIN_LAYOUT.text,
       });
+    } else if (defaultLayout.html === MIGRATION_SEED_LAYOUT_HTML || defaultLayout.html === OLD_SETUP_LAYOUT_HTML) {
+      await db.updateLayout("default", { html: BUILTIN_PLAIN_LAYOUT.html, text: BUILTIN_PLAIN_LAYOUT.text, at: now() });
     }
 
     if (!existing) {

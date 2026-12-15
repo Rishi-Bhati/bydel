@@ -316,7 +316,11 @@ export function renderHourlyChart(container, series, { legendEl, readoutEl } = {
     root.appendChild(svg("text", { class: "cx-axis", x: width, y: gridUp + 3.5, "text-anchor": "end" })).textContent = fmt(maxUp);
     root.appendChild(svg("line", { class: "cx-base", x1: padL, x2: padL + plotW, y1: baseY + 0.5, y2: baseY + 0.5 }));
     root.appendChild(svg("text", { class: "cx-axis", x: width, y: baseY + 3.5, "text-anchor": "end" })).textContent = "0";
-    root.appendChild(svg("text", { class: "cx-axis is-fail", x: width, y: baseY + 8 + downH, "text-anchor": "end" })).textContent = `−${fmt(maxDown)}`;
+    // Refused requests hang below the baseline, but they are counts, never negative: the lower scale is
+    // labelled with its (positive) maximum, and only when there is something refused to read against it.
+    if (totals.blocked > 0) {
+      root.appendChild(svg("text", { class: "cx-axis is-fail", x: width, y: baseY + 8 + downH, "text-anchor": "end" })).textContent = fmt(maxDown);
+    }
     const ticks = [];
     data.forEach((p, i) => {
       const x = xAt(i);
@@ -368,13 +372,20 @@ export function renderHourlyChart(container, series, { legendEl, readoutEl } = {
 
 /**
  * Email volume over time (H18, design 21.2): stacked vertical ticks per bucket (hourly or daily)
- * by final state (delivered, handed/other, bounced/complained, failed/unknown), with campaign send
+ * by final state (delivered, no result yet, bounced/complained, failed/unknown), with campaign send
  * markers on the time axis. Marks use CSS classes only (strict CSP, theme-reactive).
+ *
+ * Every bar counts handed messages only, exactly like the "Handed" headline figure: the legend's
+ * "Handed" total is the sum of the four states. In-flight messages (pending, sending, queued) are not
+ * handed yet; the server leaves them out of the series and they are skipped here too.
  */
+const IN_FLIGHT = new Set(["pending", "sending", "queued"]);
+
 export function renderEmailVolumeChart(container, series, { granularity = "day", campaigns = [], legendEl, readoutEl } = {}) {
   const rows = Array.isArray(series) ? series : [];
   const byBucket = new Map();
   for (const r of rows) {
+    if (IN_FLIGHT.has(r.status)) continue;
     const rawBucket = r.bucket === null || r.bucket === undefined || r.bucket === "" || r.bucket === "null" ? "Other" : String(r.bucket);
     let b = byBucket.get(rawBucket);
     if (!b) {
@@ -409,8 +420,9 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
   if (legendEl) {
     // Native replaceChildren() turns null into the text "null", so drop absent items first.
     legendEl.replaceChildren(...[
+      el("span", { class: "legend-item legend-total" }, "Handed ", el("b", {}, fmt(totals.total)), ":"),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-delivered", "aria-hidden": "true" }), "Delivered ", el("b", {}, fmt(totals.delivered))),
-      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "Handed ", el("b", {}, fmt(totals.handed))),
+      el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "No result yet ", el("b", {}, fmt(totals.handed))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-fail", "aria-hidden": "true" }), "Bounced/compl. ", el("b", {}, fmt(totals.bounced))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-failed", "aria-hidden": "true" }), "Failed/unk. ", el("b", {}, fmt(totals.failed))),
       campaignByBucket.size ? el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-today", "aria-hidden": "true" }), "Campaign") : null,
@@ -418,7 +430,7 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
   }
   const defaultReadout = () => {
     if (!readoutEl) return;
-    readoutEl.replaceChildren(`${fmt(totals.total)} messages across ${data.length} ${granularity === "hour" ? "hours" : "days"} · `, el("span", {}, "point at a bar for its breakdown"));
+    readoutEl.replaceChildren(`${fmt(totals.total)} handed across ${data.length} ${granularity === "hour" ? "hours" : "days"} · `, el("span", {}, "point at a bar for its breakdown"));
   };
   defaultReadout();
 
@@ -450,7 +462,7 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
       height,
       viewBox: `0 0 ${width} ${height}`,
       role: "group",
-      "aria-label": `Email volume over ${data.length} ${granularity === "hour" ? "hours" : "days"}: ${totals.delivered} delivered, ${totals.handed} handed, ${totals.bounced} bounced or complained, ${totals.failed} failed or unknown`,
+      "aria-label": `Email volume over ${data.length} ${granularity === "hour" ? "hours" : "days"}: ${totals.total} handed; ${totals.delivered} delivered, ${totals.handed} no result yet, ${totals.bounced} bounced or complained, ${totals.failed} failed or unknown`,
     });
 
     for (const lvl of [max / 2, max]) {
@@ -497,7 +509,7 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
 
     data.forEach((p, i) => {
       const camps = campaignByBucket.get(p.bucket);
-      const label = `${fmtBucket(p.bucket)}${granularity === "hour" ? " UTC" : ""}: ${p.delivered} delivered, ${p.handed} handed, ${p.bounced} bounced/complained, ${p.failed} failed/unknown${camps ? `, campaign: ${camps.join(", ")}` : ""}`;
+      const label = `${fmtBucket(p.bucket)}${granularity === "hour" ? " UTC" : ""}: ${p.total} handed: ${p.delivered} delivered, ${p.handed} no result yet, ${p.bounced} bounced/complained, ${p.failed} failed/unknown${camps ? `, campaign: ${camps.join(", ")}` : ""}`;
       const hit = svg("rect", {
         class: "cx-hit",
         x: padL + slot * i,
@@ -513,7 +525,7 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
         if (readoutEl) {
           readoutEl.replaceChildren(...[
             el("b", {}, `${fmtBucket(p.bucket)}${granularity === "hour" ? " UTC" : ""}`),
-            ` · ${fmt(p.delivered)} delivered · ${fmt(p.handed)} handed · ${fmt(p.bounced)} bounced/compl. · ${fmt(p.failed)} failed/unk.`,
+            ` · ${fmt(p.total)} handed: ${fmt(p.delivered)} delivered · ${fmt(p.handed)} no result yet · ${fmt(p.bounced)} bounced/compl. · ${fmt(p.failed)} failed/unk.`,
             camps ? el("span", { class: "is-signal-text" }, ` · campaign: ${camps.join(", ")}`) : null,
           ].filter(Boolean));
         }

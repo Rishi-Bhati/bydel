@@ -12,6 +12,12 @@ export interface PageBrand {
 export interface PageContext {
   origin: string;
   basePath: string;
+  /**
+   * Prefix for the strict `/v1/*` API. Equals basePath, except on legacy unprefixed pages that
+   * fell back to the default project: `/v1/*` never falls back, so their forms post to
+   * `/p/<id>/v1/*` instead.
+   */
+  apiBase?: string;
   brand: PageBrand;
   texts: PageTexts;
 }
@@ -394,7 +400,7 @@ export function subscribePage(opts: {
     body: `<h1>${esc(t.heading ?? `Subscribe to ${opts.ctx.brand.wordmark}`)}</h1>
 <p>${esc(t.body ?? "Get release notes and occasional news.")}</p>
 ${errorBlock}
-<form method="post" action="${esc(opts.ctx.basePath)}/v1/subscribe">
+<form method="post" action="${esc(opts.ctx.apiBase ?? opts.ctx.basePath)}/v1/subscribe">
   <input type="hidden" name="source" value="${esc(sourceVal)}" />
   <input type="hidden" name="started_at" value="${esc(startedAtVal)}" />
   <input class="hp" type="text" name="hp" tabindex="-1" aria-hidden="true" autocomplete="off" />

@@ -95,7 +95,7 @@ export async function queueCampaign(
   env: Env,
   campaignId: string,
   projectId = DEFAULT_PROJECT_ID,
-  opts: { scheduledAt?: unknown; hasScheduledAt?: boolean; nowMs?: number } = {},
+  opts: { scheduledAt?: unknown; hasScheduledAt?: boolean; nowMs?: number; allowEmpty?: boolean } = {},
 ): Promise<{ total: number; scheduledAt: string | null; warning?: string }> {
   const db = scope(env, projectId);
   const campaign = await db.getCampaign(campaignId);
@@ -132,6 +132,12 @@ export async function queueCampaign(
   if (target.categoryType === "important") {
     const complaintStatus = await getImportantComplaintStatus(env, projectId, campaign.category_id);
     if (complaintStatus.paused) throw new Error("important_complaint_paused");
+  }
+
+  // Queueing to nobody is refused unless the caller confirmed it (`allow_empty`): an empty
+  // audience is almost always a mistake (no subscriber yet, wrong channel or platform filter).
+  if (!opts.allowEmpty && (await db.estimateAudience(campaign.audience, campaign.platform)) === 0) {
+    throw new Error("no_recipients");
   }
 
   const total = await db.queueCampaignRecipients(

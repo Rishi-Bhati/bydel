@@ -7,6 +7,16 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Fixed
 
+- Setup: every error now reads as a sentence that says what to change (for example, the public URL must be an `http://` or `https://` origin with no user name, path, query or fragment), the field at fault is marked and focused, and a failed save keeps everything you typed.
+- Admin, Sign-in: a wrong current password clears only the password field; the two-factor code and the other values you typed stay. The alert email hint now says that the address also gets an alert when two-factor is turned on or off (both directions always sent one).
+- Campaigns: queueing a campaign whose audience has 0 confirmed subscribers now asks first ("Nobody will receive this campaign"). The API refuses with `409 no_recipients` unless the request sends `allow_empty: true`; the CLI has `bydel campaigns queue <id> --allow-empty`.
+- Subscribers: the empty state no longer promises an import control. It links to Integrate and offers a new "Add subscriber" drawer for someone who already agreed by other means.
+- Instance → Runtime now shows which origin emailed links use ("Links in email") and how `SITE_ORIGIN` relates to the Public URL.
+- Instance Email: the Volume chart now counts only handed messages, so its total matches the Handed figure (in-flight pending, sending and queued messages were counted before).
+- Hosted subscribe form without JavaScript: a successful signup now answers `303 See Other` to the hosted result page (Post/Redirect/Get), so reloading never resubmits; the answer is identical for new and existing addresses. The unprefixed `/subscribe` page now posts to `/p/default/v1/subscribe` (it posted to `/v1/subscribe`, which never falls back to the default project, and failed with `unknown_project`).
+- Admin: a banner says when first-run setup is not finished and links to `/setup`.
+- Admin: placeholders use one faded, italic style so example text never reads as a value; the Outbox and Subscribers counts update after a test send or a manual add; copy buttons confirm with "Copied"; history rows show seconds and which fields changed; a revoked token's one-time plaintext panel closes; the Campaigns table's last column no longer touches the edge; only the selected Instance Email tab is underlined; the Security chart no longer labels an empty refused scale with a negative number; operator text no longer cites internal design sections.
+- Templates: with no custom confirmation template, the preview shows the built-in confirmation email that subscribers actually get, and setup gives the default project the styled built-in layout instead of the bare seed layout.
 - Admin: typing a wrong current password in Change password (or a wrong password or code when turning off two-factor) now shows an error on the form instead of signing you out.
 - Admin: active admin sessions moved from each project's Security screen to Instance → Sign-in, since they cover the whole instance; the project Security screen links there.
 - Markdown headings in rendered emails no longer have a double-wrapped `style` attribute, so headings display with their intended styling.

@@ -151,6 +151,32 @@ const totpError = (err, what) => {
   return TOTP_ERRORS[err.code] || errText(err, what);
 };
 
+const PASSWORD_CODES = new Set(["invalid_password", "password_required"]);
+const SECOND_FACTOR_CODES = new Set(["invalid_totp", "totp_required", "invalid_recovery_code", "code_required"]);
+
+/**
+ * After a refused save, clear or select only the field the error is about and keep every other
+ * typed value: a wrong password empties the password field and keeps the two-factor code (the code
+ * was not used, so it can be sent again); a wrong code selects the code for retyping and keeps the
+ * password. Any other error leaves every field as typed.
+ */
+export function markFailedFields(err, { password = null, code = null } = {}) {
+  const c = err?.code;
+  if (password && PASSWORD_CODES.has(c)) {
+    password.value = "";
+    password.setAttribute("aria-invalid", "true");
+    password.focus();
+    return "password";
+  }
+  if (code && SECOND_FACTOR_CODES.has(c)) {
+    code.setAttribute("aria-invalid", "true");
+    code.focus();
+    code.select();
+    return "code";
+  }
+  return null;
+}
+
 // --- Sections ----------------------------------------------------------------------
 
 function passwordRow(sec) {
@@ -220,9 +246,8 @@ function twoFactorRow(sec) {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       setupErr.textContent = totpError(err, "Could not start two-factor setup");
-      if (err.code === "invalid_password" || err.code === "password_required") setupPw.setAttribute("aria-invalid", "true");
+      markFailedFields(err, { password: setupPw });
     } finally {
-      setupPw.value = "";
       setupBtn.disabled = false;
     }
   } },
@@ -261,19 +286,12 @@ function setupBlock(setup) {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not turn on two-factor");
-      if (err.code === "invalid_password" || err.code === "password_required") {
-        pwInput.setAttribute("aria-invalid", "true");
-        pwInput.focus();
-      } else {
-        codeInput.setAttribute("aria-invalid", "true");
-        codeInput.select();
-      }
+      markFailedFields(err, { password: pwInput, code: codeInput });
       if (err.code === "totp_setup_required") {
         toast(totpError(err, "Could not turn on two-factor"), "error");
         local.setup = null; clearDirty(); render();
       }
     } finally {
-      pwInput.value = "";
       btn.disabled = false;
     }
   } },
@@ -342,6 +360,8 @@ function disableForm() {
   const form = el("form", { class: "form-grid panel", onSubmit: async (e) => {
     e.preventDefault();
     errEl.textContent = "";
+    pw.removeAttribute("aria-invalid");
+    code.removeAttribute("aria-invalid");
     if (!pw.value) { errEl.textContent = TOTP_ERRORS.password_required; pw.focus(); return; }
     const c = code.value.trim();
     if (!c) { errEl.textContent = TOTP_ERRORS.totp_required; code.focus(); return; }
@@ -356,7 +376,8 @@ function disableForm() {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not turn off two-factor");
-    } finally { pw.value = ""; btn.disabled = false; }
+      markFailedFields(err, { password: pw, code });
+    } finally { btn.disabled = false; }
   } },
     el("p", { class: "prose-note" }, "Confirm with your password and a current code. Sign-in will then ask for the password only."),
     el("div", { class: "form-grid-2" },
@@ -386,14 +407,13 @@ function alertsRow(sec) {
     e.preventDefault();
     errEl.textContent = "";
     pwInput.removeAttribute("aria-invalid");
+    codeInput?.removeAttribute("aria-invalid");
     const email = draft.email.trim();
     const currentPassword = pwInput.value;
     if (draft.on && !email) { errEl.textContent = "Add the address the alerts go to."; emailInput.focus(); return; }
     if (email && !emailInput.checkValidity()) { errEl.textContent = "Enter a valid email address."; emailInput.focus(); return; }
     if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
-    pwInput.value = "";
     const rawCode = codeInput ? codeInput.value.trim() : "";
-    if (codeInput) codeInput.value = "";
     const second = secondFactorPayload(rawCode);
     saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
@@ -405,11 +425,11 @@ function alertsRow(sec) {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not save sign-in alerts");
-      if (err.code === "invalid_password" || err.code === "password_required") pwInput.setAttribute("aria-invalid", "true");
+      markFailedFields(err, { password: pwInput, code: codeInput });
     } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Sign-in alerts", sec.alert_on_signin && !sec.alert_email ? tag("no address yet", "wait") : tag(sec.alert_on_signin ? "on" : "off", sec.alert_on_signin ? "ok" : "muted")),
-    fieldWrap("al-email", "Alert email", emailInput, "Sent through the instance's default connection. With the Outbox connection, alerts land in the Outbox."),
+    fieldWrap("al-email", "Alert email", emailInput, "Also gets an alert whenever two-factor is turned on or off, so set it before changing two-factor. Sent through the instance's default connection; with the Outbox connection, alerts land in the Outbox."),
     el("div", { class: "switch-row" },
       el("div", {}, el("label", { class: "switch-row-title", for: "al-on" }, "Email me on every new sign-in"), el("p", { class: "prose-note" }, "Each alert says when and from which browser. If it was not you, use Log out everywhere below and change the password.")),
       switchControl({ id: "al-on", checked: draft.on, label: "Email me on every new sign-in", onChange: (v) => { draft.on = v; local.alertsDraft = draft; markDirty("sign-in alert settings"); } }),
@@ -455,7 +475,6 @@ function timeoutsRow(sec) {
     pwInput.removeAttribute("aria-invalid");
     const currentPassword = pwInput.value;
     if (!currentPassword) { errEl.textContent = TOTP_ERRORS.password_required; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
-    pwInput.value = "";
     saveBtn.disabled = true; saveBtn.setAttribute("aria-busy", "true");
     try {
       await api("/security/admin", { method: "PUT", body: { session_idle_sec: Number(idle.value), session_absolute_sec: Number(absolute.value), current_password: currentPassword } });
@@ -466,7 +485,7 @@ function timeoutsRow(sec) {
     } catch (err) {
       if (err.status === 401 && err.code === "unauthorized") return;
       errEl.textContent = totpError(err, "Could not save session timeouts");
-      if (err.code === "invalid_password" || err.code === "password_required") pwInput.setAttribute("aria-invalid", "true");
+      markFailedFields(err, { password: pwInput });
     } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     sectionHead("Session timeouts", el("span", { class: "section-meta" }, `${humanDuration(Number(sec.session_idle_sec) || DEFAULT_IDLE)} idle · ${humanDuration(Number(sec.session_absolute_sec) || DEFAULT_ABSOLUTE)} at most`)),

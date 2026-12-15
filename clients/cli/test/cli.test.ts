@@ -175,7 +175,7 @@ describe("22.3 bydel CLI", () => {
         return send(200, { ok: true, sent: true, to: body.to });
       }
       if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/queue") {
-        return send(200, { ok: true, queued: true, total: 12 });
+        return send(200, { ok: true, queued: true, total: 12, allow_empty: body?.allow_empty === true });
       }
       if (url.pathname === "/api/admin/projects/alpha/campaigns/camp-1/cancel") {
         return send(200, { ok: true, cancelled: true });
@@ -328,6 +328,8 @@ describe("22.3 bydel CLI", () => {
     assert.equal((await run(["campaigns", "preview", "camp-1", "-p", "alpha"])).text, "Preview");
     assert.equal((await run(["campaigns", "test", "camp-1", "-p", "alpha", "--to", "ops@example.com"])).sent, true);
     assert.equal((await run(["campaigns", "queue", "camp-1", "-p", "alpha"])).queued, true);
+    assert.equal((await run(["campaigns", "queue", "camp-1", "-p", "alpha"])).allow_empty, false);
+    assert.equal((await run(["campaigns", "queue", "camp-1", "--allow-empty", "-p", "alpha"])).allow_empty, true);
     assert.equal((await run(["campaigns", "cancel", "camp-1", "-p", "alpha"])).cancelled, true);
     assert.equal(((await run(["sequences", "-p", "alpha"])).rows as unknown[]).length, 1);
     assert.equal(((await run(["email", "overview"])).current as Record<string, unknown>).sent, 10);

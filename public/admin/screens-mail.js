@@ -270,7 +270,10 @@ function subscribersCsvUrl() {
 
 export function renderSubscribers(canvas) {
   const f = local.subFilters;
-  canvas.appendChild(pageHeader("LIST", "Subscribers", el("p", { id: "sub-total-sub", class: "page-sub", "aria-live": "polite" }, "Subscriber directory"), el("a", { id: "sub-csv-link", class: "btn-link", href: subscribersCsvUrl() }, icon("download"), "Export CSV")));
+  canvas.appendChild(pageHeader("LIST", "Subscribers", el("p", { id: "sub-total-sub", class: "page-sub", "aria-live": "polite" }, "Subscriber directory"), [
+    el("a", { id: "sub-csv-link", class: "btn-link", href: subscribersCsvUrl() }, icon("download"), "Export CSV"),
+    addSubscriberButton(),
+  ]));
 
   const searchInput = el("input", {
     id: "sub-search",
@@ -325,8 +328,12 @@ function renderSubscribersResults() {
       : {
           title: "No subscribers yet",
           body: releaseMode
-            ? "The first ones arrive from the website signup form or the in-app release-notes prompt."
-            : "The first ones arrive from the signup form or an import.",
+            ? "The first ones arrive from the website signup form or the in-app release-notes prompt. Integrate has the form and API snippets; you can also add someone who already agreed by hand."
+            : "The first ones arrive from the signup form. Integrate has the hosted form link and snippets; you can also add someone who already agreed by hand.",
+          action: el("div", { class: "btn-group" },
+            el("a", { class: "btn btn-sm", href: href("integrate") }, "Open Integrate"),
+            addSubscriberButton({ small: true, id: "sub-add-empty" }),
+          ),
         })));
     return;
   }
@@ -353,6 +360,61 @@ function renderSubscribersResults() {
     ),
   );
   resultsSlot.replaceChildren(row(`${d.page}/${totalPages}`, el("div", {}, table, pager)));
+}
+
+function addSubscriberButton({ small = false, id = "sub-add" } = {}) {
+  const btn = el("button", { type: "button", id, class: `btn btn-primary${small ? " btn-sm" : ""}`, onClick: () => openAddSubscriberDrawer(btn) }, icon("plus"), "Add subscriber");
+  return btn;
+}
+
+const ADD_SUB_ERRORS = {
+  invalid_email: "Enter a valid email address.",
+  subscriber_exists: "That address is already in this project's list.",
+};
+
+/** Add one person by hand (POST /subscribers). They are added as subscribed, so consent is confirmed first. */
+function openAddSubscriberDrawer(trigger) {
+  const releaseMode = hasReleaseCategories(local.categories || state.categories);
+  const emailInput = el("input", { id: "add-sub-email", type: "email", required: true, autocomplete: "off", spellcheck: false, placeholder: "reader@example.com" });
+  const nameInput = el("input", { id: "add-sub-name", type: "text", maxlength: 100, autocomplete: "off", placeholder: "Optional" });
+  const consent = el("input", { id: "add-sub-consent", type: "checkbox", required: true });
+  let channel = "stable";
+  const errEl = el("div", { class: "field-error", role: "alert" });
+  const saveBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Add subscriber");
+  const form = el("form", { class: "form-grid", onSubmit: async (e) => {
+    e.preventDefault();
+    errEl.textContent = "";
+    emailInput.removeAttribute("aria-invalid");
+    const email = emailInput.value.trim();
+    if (!email || !emailInput.checkValidity()) { errEl.textContent = ADD_SUB_ERRORS.invalid_email; emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); return; }
+    if (!consent.checked) { errEl.textContent = "Confirm that this person agreed to get email from this project."; consent.focus(); return; }
+    saveBtn.disabled = true;
+    try {
+      await papi("/subscribers", { method: "POST", body: { email, name: nameInput.value.trim() || undefined, channel } });
+      toast(`${email} added.`, "success");
+      closeDrawer();
+      // Keep the rail's Subscribers count in step with the list.
+      await papi("/overview?days=7").then((o) => { state.counts.subscribers = o.cards.subscribed; }).catch(() => {});
+      await loadSubscribers();
+      render();
+      renderSubscribersResults();
+    } catch (err) {
+      errEl.textContent = ADD_SUB_ERRORS[err.code] || errText(err, "Could not add the subscriber");
+      if (err.code === "invalid_email" || err.code === "subscriber_exists") { emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); }
+    } finally { saveBtn.disabled = false; }
+  } },
+    fieldWrap("add-sub-email", "Email", emailInput),
+    fieldWrap("add-sub-name", "Name", nameInput),
+    releaseMode ? makeSelect("add-sub-channel", "Wants", channel, [["stable", "Stable only"], ["beta", "Beta + stable"]], (v) => { channel = v; }) : null,
+    el("label", { class: "check-block", for: "add-sub-consent" }, consent, el("span", {}, "This person agreed to get email from this project. They are added as subscribed, with no confirmation email.")),
+    errEl,
+    el("div", { class: "btn-group" }, saveBtn),
+  );
+  openDrawer("Add subscriber", [
+    el("p", { class: "prose-note" }, "For someone who signed up elsewhere, such as on paper or at an event. Everyone else should use the signup form, which asks them to confirm."),
+    form,
+  ], { trigger, eyebrow: "Subscribers" });
+  emailInput.focus();
 }
 
 function openSubscriberDrawer(sub, rowEl) {
@@ -460,7 +522,7 @@ export function renderCampaignsList(canvas) {
     ["Status", false, (c) => tag(c.status, c.status)],
     ["Sent / total", true, (c) => (c.status === "draft" || c.status === "cancelled" ? `~${fmtNum(c.estimated)} est.` : `${fmtNum(c.sent_count)} / ${fmtNum(c.total)}${c.failed_count ? ` (${c.failed_count} failed)` : ""}`)],
     ["Created", true, (c) => fmtWhen(c.created_at)],
-    ["Sent", true, (c) => (c.sent_at ? fmtWhen(c.sent_at) : c.scheduled_at ? `sched. ${fmtWhen(c.scheduled_at)}` : fmtWhen(c.sent_at))],
+    ["Sent", true, (c) => (c.sent_at ? fmtWhen(c.sent_at) : c.scheduled_at ? `sched. ${fmtWhen(c.scheduled_at)}` : el("span", { class: "cell-muted" }, "not sent"))],
   ];
   canvas.appendChild(row(`${d.rows.length}`, dataTable(campCols, d.rows, { onRowClick: (c) => navigate(href("campaigns", c.id)), caption: "Campaigns" })));
 }
@@ -527,8 +589,50 @@ export function renderCampaignComposer(canvas) {
   const listEst = local.campaignsData?.rows?.find((r) => r.id === c.id)?.estimated;
   const estCount = c.id ? (c.estimated ?? listEst) : null;
   const estLabel = estCount !== null && estCount !== undefined ? `~${fmtNum(estCount)} recipients` : "Save the draft to estimate recipients";
-  const testInput = el("input", { id: "c-test-to", type: "email", placeholder: "you@example.com", autocomplete: "email" });
+  const testInput = el("input", { id: "c-test-to", type: "email", value: comp.testTo || "", placeholder: "you@example.com", autocomplete: "email", onInput: () => { comp.testTo = testInput.value; } });
   const sendingNow = c.status === "queued" || c.status === "sending";
+
+  // Queue, or (allowEmpty) queue after the operator confirmed that nobody will receive it. The
+  // server refuses an empty audience with `no_recipients` unless `allow_empty` is sent.
+  const queueCampaign = async (allowEmpty) => {
+    formErr.textContent = "";
+    try {
+      const scheduled_at = parseScheduleInput(schedInput.value);
+      if (c.status === "draft" && c.id) comp.dirty = true;
+      const id = await ensureSaved();
+      const res = await papi(`/campaigns/${id}/queue`, { method: "POST", body: { scheduled_at, ...(allowEmpty ? { allow_empty: true } : {}) } });
+      comp.dirty = false;
+      comp.emptyAudience = false;
+      clearDirty();
+      toast(scheduled_at ? `Scheduled for ${fmtNum(res.total)} recipients.` : `Queued for ${fmtNum(res.total)} recipients.`, res.total ? "success" : "info");
+      await loadCampaignDetail(id);
+    } catch (e) {
+      if (e.code === "no_recipients") {
+        // ensureSaved() may have reloaded the campaign, which replaces local.composer: flag the
+        // current composer, not the one this render closed over.
+        if (local.composer) local.composer.emptyAudience = true;
+        render();
+        document.getElementById("c-empty-keep")?.focus();
+        return;
+      }
+      if (e.message !== "subject_required") {
+        formErr.textContent = errText(e, "Queue failed");
+        toast(errText(e, "Queue failed"), "error");
+      }
+    }
+  };
+  const emptyAudienceAlert = comp.emptyAudience && (c.status === "draft" || c.status === "cancelled")
+    ? el("div", { class: "alert is-warn", role: "alertdialog", "aria-labelledby": "c-empty-title", "aria-describedby": "c-empty-body" },
+      el("div", { class: "stack-sm" },
+        el("p", { class: "alert-title", id: "c-empty-title" }, "Nobody will receive this campaign"),
+        el("p", { class: "prose-note", id: "c-empty-body" }, `The audience has 0 confirmed subscribers${c.audience && c.audience !== "all" ? ` in "${audienceLabel(c.audience)}"` : ""}${c.platform ? ` on ${c.platform}` : ""}. Queueing now sends 0 emails, and people who confirm later are not added.`),
+        el("div", { class: "btn-group" },
+          el("button", { type: "button", class: "btn btn-sm", id: "c-empty-keep", onClick: () => { comp.emptyAudience = false; render(); document.getElementById("c-queue")?.focus(); } }, "Keep as draft"),
+          el("button", { type: "button", class: "btn btn-danger btn-sm", onClick: () => queueCampaign(true) }, "Queue for 0 recipients"),
+        ),
+      ),
+    )
+    : null;
 
   const actions = el("div", { class: "btn-group" },
     !locked ? el("button", { type: "button", class: "btn btn-primary", onClick: async () => { try { comp.dirty = true; await ensureSaved(); toast("Draft saved.", "success"); } catch (e) { if (e.message !== "subject_required") { formErr.textContent = errText(e, "Save failed"); toast(errText(e, "Save failed"), "error"); } } } }, "Save draft") : null,
@@ -574,25 +678,8 @@ export function renderCampaignComposer(canvas) {
     }, "Send next batch") : null,
     el("button", { type: "button", class: "btn", onClick: async () => { try { const id = await ensureSaved(); comp.preview = await papi(`/campaigns/${id}/preview`, { method: "POST", body: { subject: c.subject, preview: c.preview, body_md: c.body_md } }); render(); document.getElementById("preview-row")?.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { if (e.message !== "subject_required") toast(`Preview failed (${e.code}).`, "error"); } } }, "Preview"),
     c.status === "draft" || c.status === "cancelled" ? el("button", {
-      type: "button", class: "btn",
-      onClick: async () => {
-        formErr.textContent = "";
-        try {
-          const scheduled_at = parseScheduleInput(schedInput.value);
-          if (c.status === "draft" && c.id) comp.dirty = true;
-          const id = await ensureSaved();
-          const res = await papi(`/campaigns/${id}/queue`, { method: "POST", body: { scheduled_at } });
-          comp.dirty = false;
-          clearDirty();
-          toast(scheduled_at ? `Scheduled for ${fmtNum(res.total)} recipients.` : `Queued for ${fmtNum(res.total)} recipients.`, "success");
-          await loadCampaignDetail(id);
-        } catch (e) {
-          if (e.message !== "subject_required") {
-            formErr.textContent = errText(e, "Queue failed");
-            toast(errText(e, "Queue failed"), "error");
-          }
-        }
-      },
+      type: "button", class: "btn", id: "c-queue",
+      onClick: () => queueCampaign(false),
     }, "Queue") : null,
     c.id && sendingNow ? confirmButton({
       label: "Cancel campaign", prompt: "Stop the rest?", confirmLabel: "Stop sending", cancelLabel: "Keep",
@@ -608,7 +695,10 @@ export function renderCampaignComposer(canvas) {
       try {
         const id = await ensureSaved();
         const res = await papi(`/campaigns/${id}/test`, { method: "POST", body: { to } });
+        comp.testTo = to;
         comp.testResult = res.ok ? `Sent · ${res.status || "accepted"}` : `Failed: ${res.error || "send_error"}`;
+        // The test lands in the Outbox (outbox transport): refresh its nav count before re-rendering.
+        await papi("/outbox").then((o) => { state.counts.outbox = (o.rows || []).length; }).catch(() => {});
         toast(res.ok ? "Test sent." : `Test failed (${res.error || "send_error"}).`, res.ok ? "success" : "error");
         render();
       } catch (e) { if (e.message !== "subject_required") toast(`Test failed (${e.code}).`, "error"); }
@@ -637,7 +727,8 @@ export function renderCampaignComposer(canvas) {
       el("p", { class: "prose-note composer-hint", id: "c-body-hint" }, "Supports ", el("code", {}, "# headings"), ", ", el("code", {}, "**bold**"), ", ", el("code", {}, "*italic*"), ", ", el("code", {}, "[links](https://…)"), ", lists, ", el("code", {}, "> quotes"), ", ", el("code", {}, "---"), " and ", el("code", {}, "`code`"), ". Raw HTML is escaped. Tab indents; Esc leaves the editor."),
     ),
     formErr,
-    el("div", { class: "composer-bar" }, actions, el("span", { class: "result-line" }, estLabel)),
+    emptyAudienceAlert,
+    el("div", { class: "composer-bar" }, actions, el("span", { class: "result-line" + (estCount === 0 ? " is-warn" : "") }, estCount === 0 ? "0 recipients: no confirmed subscriber matches yet" : estLabel)),
     comp.batchResult ? el("p", { class: "result-line" }, comp.batchResult) : null,
     testBar,
     c.id && c.status !== "sending" ? el("div", {}, confirmButton({

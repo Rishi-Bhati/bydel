@@ -39,6 +39,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     "allow-admin",
     "read-only",
     "insecure",
+    "allow-empty",
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -107,7 +108,7 @@ Resources:
   bydel connections [list | get <id> | test <id> | default <id> | delete <id>]
   bydel senders [list | create <id> --label <l> --from-name <n> --from-address <a> | check <id> | delete <id>] [-p <project>]
   bydel categories [list | create <id> --type topic|transactional|important --label <l> | delete <id>] [-p <project>]
-  bydel campaigns [list | get <id> | draft --subject <s> (--from-file <post> | --body <md> | --body-file <path>) [--category <c>] [--source-url <url>] [--idempotency-key <k>] | preview <id> | test <id> --to <email> | queue <id> | cancel <id>] [-p <project>]
+  bydel campaigns [list | get <id> | draft --subject <s> (--from-file <post> | --body <md> | --body-file <path>) [--category <c>] [--source-url <url>] [--idempotency-key <k>] | preview <id> | test <id> --to <email> | queue <id> [--allow-empty] | cancel <id>] [-p <project>]
   bydel sequences [list | get <id> | create --name <n> [--trigger confirmed|channel_changed|topic_on|platform_seen|manual] (--steps-file <file.json> | --subject <s> (--body <md> | --body-file <path>) [--category <c>] [--delay <min>]) | activate <id> | pause <id> | resume <id> | test-run <id> --to <email>] [-p <project>]
   bydel email overview|problems|logs [-p <project>] [--period 24h|7d|30d|90d] [--state <s>] [--limit <n>]
   bydel config export [-p <project>] [--out <file>]
@@ -599,7 +600,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
       }
       if (action === "queue") {
         if (!arg1) throw new Error("Usage: bydel campaigns queue <id> -p <project>");
-        const res = await client.queueCampaign(projectId, arg1);
+        const res = await client.queueCampaign(projectId, arg1, { allowEmpty: boolFlag(flags, "allow-empty") });
         print(res, () => `Queued campaign ${arg1} (${String(res.total ?? 0)} recipients).`);
         return 0;
       }

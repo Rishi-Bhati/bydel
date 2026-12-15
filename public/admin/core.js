@@ -249,12 +249,53 @@ export function stopTimers() {
   state.timers = [];
 }
 
-/** Copy text and say so. */
+/** Copy through a hidden, read-only textarea: works where the async clipboard API is missing or stalls. */
+function legacyCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.setAttribute("aria-hidden", "true");
+  ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "0";
+  ta.style.opacity = "0";
+  ta.style.pointerEvents = "none";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+/**
+ * Copy text and always say what happened: a "Copied" toast and, on the button that was pressed, a short
+ * "Copied" label. The async clipboard API can stall without an answer (no permission prompt shown, page
+ * not focused), so it gets a short time limit before the textarea fallback is tried.
+ */
 export async function copyText(text, toastFn) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toastFn?.("Copied.", "success");
-  } catch {
+  const btn = typeof HTMLButtonElement !== "undefined" && document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+  let ok = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      ok = await Promise.race([
+        navigator.clipboard.writeText(text).then(() => true),
+        new Promise((resolve) => setTimeout(() => resolve(false), 1200)),
+      ]);
+    } catch { ok = false; }
+  }
+  if (!ok) {
+    ok = legacyCopy(text);
+    btn?.focus();
+  }
+  if (ok) {
+    toastFn?.("Copied", "success");
+    if (btn && btn.childElementCount === 0 && !btn.dataset.copiedLabel) {
+      btn.dataset.copiedLabel = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => { if (btn.dataset.copiedLabel) { btn.textContent = btn.dataset.copiedLabel; delete btn.dataset.copiedLabel; } }, 1600);
+    }
+  } else {
     toastFn?.("Copy did not work here. Select the text and copy it by hand.", "error");
   }
 }

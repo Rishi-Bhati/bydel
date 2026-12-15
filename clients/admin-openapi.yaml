@@ -532,6 +532,19 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
         - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scheduled_at:
+                  type: [string, "null"]
+                  description: UTC ISO-8601 send time, or null to send on the next cron run.
+                allow_empty:
+                  type: boolean
+                  description: Must be true to queue when the audience has 0 confirmed subscribers.
       responses:
         "200":
           description: Campaign queued
@@ -539,6 +552,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "409":
+          description: "`no_recipients`: the audience has 0 confirmed subscribers and `allow_empty` was not true."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/campaigns/{id}/cancel:
     post:
       summary: Cancel a queued or sending campaign

@@ -1391,7 +1391,7 @@ function renderSuppressionsTab(canvas, f) {
   const rows = d.rows || [];
   const scopeNote = isProj && d.globalTotal !== null
     ? el("p", { class: "prose-note" }, `Showing suppressions caused by this project (${fmtNum(d.total)}). All ${fmtNum(d.globalTotal)} global suppressions on the instance protect every project.`)
-    : el("p", { class: "prose-note" }, "Suppressions are instance-wide (rule 5.10): a bounced or complained address is never mailed by any project.");
+    : el("p", { class: "prose-note" }, "Suppressions are instance-wide: a bounced or complained address is never mailed by any project.");
 
   if (!rows.length) {
     canvas.appendChild(row("0", el("div", { class: "stack-sm" }, scopeNote, emptyState({ title: "No suppressed addresses", body: "Hard bounces, complaints, repeated failures and manual entries appear here." }))));

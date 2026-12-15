@@ -54,6 +54,7 @@
   --ink: #ecedee;
   --ink-2: #b6bac0;
   --muted: #8d9299;        /* AA on bg, bg-2, surface and raised */
+  --placeholder: var(--muted); /* example text in empty inputs: italic, so it never reads as a value */
   --on-ink: #0b0c0e;       /* text on an ink fill (primary button) */
 
   /* The one accent: the signal */
@@ -891,8 +892,10 @@ a.section-meta:hover { color: var(--ink); }
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  /* Link tabs (Email dashboard) must not inherit the link underline: only the selected tab is underlined. */
+  text-decoration: none;
 }
-.tab:hover { color: var(--ink); }
+.tab:hover { color: var(--ink); text-decoration: none; }
 .tab[aria-selected="true"] { color: var(--ink); }
 .tab[aria-selected="true"]::after {
   content: "";
@@ -938,6 +941,10 @@ table.data-table th:first-child,
 table.data-table td:first-child { padding-left: 0; }
 table.data-table th:last-child,
 table.data-table td:last-child { padding-right: 0; }
+/* A right-aligned last column keeps a small inset so its last glyph never sits on the panel edge. */
+table.data-table th.num:last-child,
+table.data-table td.num:last-child { padding-right: 6px; }
+table.data-table .cell-muted { color: var(--muted); }
 
 table.data-table tbody tr { transition: background-color var(--dur-1) ease; }
 table.data-table tbody tr.is-clickable { cursor: pointer; }
@@ -1016,7 +1023,9 @@ textarea {
   line-height: 1.4;
   transition: border-color var(--dur-1) ease, box-shadow var(--dur-1) ease;
 }
-input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+/* One shared placeholder style: muted and italic, so example text in an empty field never looks like a
+   saved value (which is upright ink). Contrast is checked in scripts/check-contrast.mjs. */
+input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; font-style: italic; font-weight: 400; }
 input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--ink-2); }
 input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: none;
@@ -1202,6 +1211,7 @@ textarea.mono-area {
 .kv-tight { margin-top: 14px; }
 .kv-spaced { margin-top: 18px; }
 .kv-val { font-family: var(--font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.kv-val .kv-note { display: block; margin-top: 2px; font-family: var(--font-text); font-size: 12px; font-variant-numeric: normal; letter-spacing: normal; color: var(--muted); }
 
 /* --- 13. Drawer, modal, toast ------------------------------------------- */
 
@@ -1359,6 +1369,7 @@ textarea.mono-area {
 .alert-title { margin: 0; font-weight: 500; }
 .alert-code { margin: 2px 0 0; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
 .result-line { font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); }
+.result-line.is-warn { color: var(--wait); }
 
 .skel { display: grid; gap: 10px; }
 .skel-line {
@@ -1745,6 +1756,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--signal); width
 .host-list li .mono { flex: 1; min-width: 0; }
 .steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; color: var(--ink-2); }
 .check-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.check-block { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.45; color: var(--ink-2); }
+.check-block input { margin-top: 2px; flex: none; }
 .check-group { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .fieldset legend { margin-bottom: 8px; }

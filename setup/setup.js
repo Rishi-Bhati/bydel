@@ -14,7 +14,83 @@ const state = {
   message: "",
   error: "",
   busy: false,
+  errorField: null,
+  // What the operator typed, by input id. Kept across re-renders so a failed save never
+  // replaces the typed value with the last saved one.
+  drafts: {},
 };
+
+// Every error code the setup API (and the sign-in and password routes it calls) can answer,
+// as a sentence the operator can act on. Unknown codes fall back to a generic sentence that
+// still names the code for support.
+const ERROR_MESSAGES = {
+  invalid_password: "That password is wrong.",
+  invalid_credentials: "That password or code is wrong.",
+  password_required: "Enter the admin password.",
+  totp_required: "Enter the code from your authenticator app.",
+  invalid_totp: "That two-factor code is wrong or was already used.",
+  account_locked: "Too many wrong attempts. Sign-in is locked for a while; try again later.",
+  too_many_attempts: "Too many attempts. Wait a few minutes and try again.",
+  password_too_short: "The new password must be at least 12 characters.",
+  password_too_long: "The new password must be at most 200 characters.",
+  password_not_new: "Choose a new password: it cannot be 'bydel' or the current password.",
+  password_change_required: "Change the default admin password first.",
+  unauthorized: "Your session ended. Reload the page and sign in again.",
+  forbidden: "This request was refused. Reload the page and try again.",
+  invalid_body: "The request could not be read. Reload the page and try again.",
+  bad_response: "The server gave an unexpected answer. Check that Bydel is running and try again.",
+  setup_already_done: "Setup is already finished. Open the admin instead.",
+  name_required: "Enter a name.",
+  invalid_public_url:
+    "Enter the public URL as an origin only: http:// or https:// followed by the host and an optional port " +
+    "(for example https://mail.example.com). No user name or password, path, query (?) or fragment (#).",
+  adapter_required: "Choose a delivery adapter.",
+  invalid_connection: "The connection settings are not valid.",
+  invalid_project_slug:
+    "Use 'default' or a slug of 2 to 32 lowercase letters, digits and hyphens that starts and ends with a letter or digit (for example acme).",
+  invalid_preset: "Choose one of the category presets.",
+  invalid_from_address: "Enter a valid sender From address, such as news@example.com.",
+  invalid_reply_to: "Enter a valid Reply-To address, or leave it empty.",
+  invalid_site_url: "The site URL must start with http:// or https://.",
+  invalid_recipient: "Enter a valid email address for the test recipient.",
+  unknown_project: "That project does not exist yet. Save the project step first.",
+  not_found: "That setup step is not available. Reload the page.",
+  internal_error: "Something went wrong on the server. Try again; if it keeps failing, check the Worker logs.",
+};
+
+function errorMessage(data) {
+  const code = (data && data.error) || "bad_response";
+  let text = ERROR_MESSAGES[code] || `The server refused this (${code}).`;
+  if (code === "invalid_connection" && Array.isArray(data.problems) && data.problems.length) {
+    const details = data.problems
+      .map((p) => (typeof p === "string" ? p : p && (p.message || p.field || p.code)))
+      .filter(Boolean);
+    if (details.length) text += ` ${details.join(" ")}`;
+  }
+  if ((code === "account_locked" || code === "too_many_attempts") && data.retry_after) {
+    const mins = Math.max(1, Math.ceil(Number(data.retry_after) / 60));
+    text = text.replace(/try again later\.|Wait a few minutes and try again\./, `Try again in about ${mins} minute${mins === 1 ? "" : "s"}.`);
+  }
+  return text;
+}
+
+// Keeps an input's typed value in state.drafts and restores it on re-render. Password inputs
+// are restored too (the page never sends them anywhere else); they are cleared only on success.
+function keep(input, fallback = "") {
+  const id = input.id;
+  if (Object.prototype.hasOwnProperty.call(state.drafts, id)) input.value = state.drafts[id];
+  else if (fallback !== undefined && fallback !== null) input.value = String(fallback);
+  const save = () => {
+    state.drafts[id] = input.value;
+  };
+  input.addEventListener("input", save);
+  input.addEventListener("change", save);
+  return input;
+}
+
+function clearDrafts(...ids) {
+  for (const id of ids) delete state.drafts[id];
+}
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -51,13 +127,38 @@ function el(tag, attrs = {}, ...children) {
 }
 
 function field(id, labelText, inputEl, hint = "") {
+  if (hint) inputEl.setAttribute("aria-describedby", `${id}-hint`);
+  if (state.errorField === id) inputEl.setAttribute("aria-invalid", "true");
   return el(
     "div",
     { class: "field" },
     el("label", { class: "field-label", for: id }, labelText),
     inputEl,
-    hint ? el("p", { class: "field-hint" }, hint) : null,
+    hint ? el("p", { class: "field-hint", id: `${id}-hint` }, hint) : null,
   );
+}
+
+// The input each error code is about, so a failed save marks and focuses that field.
+const ERROR_FIELDS = {
+  invalid_password: "login-pw",
+  invalid_credentials: "login-pw",
+  password_required: "login-pw",
+  password_too_short: "new-pw",
+  password_too_long: "new-pw",
+  password_not_new: "new-pw",
+  name_required: null, // instance or project name: set per step below
+  invalid_public_url: "inst-url",
+  adapter_required: "conn-adapter",
+  invalid_project_slug: "proj-slug",
+  invalid_from_address: "proj-from-addr",
+  invalid_reply_to: "proj-reply-to",
+  invalid_recipient: "test-to",
+};
+
+function failWith(data, prefix, nameField) {
+  state.error = `${prefix} ${errorMessage(data)}`;
+  const code = data && data.error;
+  state.errorField = code === "name_required" ? nameField : ERROR_FIELDS[code] || null;
 }
 
 async function refreshStatus() {
@@ -103,31 +204,38 @@ function stepHeader(num, title, subtitle) {
 
 function renderAuthStep() {
   if (!state.authed) {
-    const pw = el("input", {
-      id: "login-pw",
-      class: "input",
-      type: "password",
-      autocomplete: "current-password",
-      value: "",
-      placeholder: "Default password is bydel",
-      required: true,
-    });
+    const pw = keep(
+      el("input", {
+        id: "login-pw",
+        class: "input",
+        type: "password",
+        autocomplete: "current-password",
+        placeholder: "Default password is bydel",
+        required: true,
+      }),
+    );
     const form = el("form", {
       class: "login-form",
         onsubmit: async (e) => {
           e.preventDefault();
           state.error = "";
+          state.errorField = null;
           state.message = "";
           state.busy = true;
           render();
           const res = await api("/login", { method: "POST", body: { password: pw.value } });
           state.busy = false;
           if (!res.data.ok) {
-            state.error = `Sign-in failed: ${res.data.error || "invalid_password"}`;
+            failWith(res.data, "Sign-in failed.");
+            // Only the wrong password itself is cleared; nothing else on this form is typed.
+            if (res.data.error === "invalid_password" || res.data.error === "invalid_credentials") {
+              clearDrafts("login-pw");
+            }
             render();
             return;
           }
           state.currentPassword = pw.value;
+          clearDrafts("login-pw");
           await refreshStatus();
         },
       },
@@ -142,27 +250,32 @@ function renderAuthStep() {
     return [stepHeader(1, "Sign in to Bydel", "Sign in with the default password to begin setup."), form];
   }
 
-  const nextPw = el("input", {
-    id: "new-pw",
-    class: "input",
-    type: "password",
-    autocomplete: "new-password",
-    minlength: 12,
-    required: true,
-  });
-  const confirmPw = el("input", {
-    id: "confirm-pw",
-    class: "input",
-    type: "password",
-    autocomplete: "new-password",
-    minlength: 12,
-    required: true,
-  });
+  const nextPw = keep(
+    el("input", {
+      id: "new-pw",
+      class: "input",
+      type: "password",
+      autocomplete: "new-password",
+      minlength: 12,
+      required: true,
+    }),
+  );
+  const confirmPw = keep(
+    el("input", {
+      id: "confirm-pw",
+      class: "input",
+      type: "password",
+      autocomplete: "new-password",
+      minlength: 12,
+      required: true,
+    }),
+  );
   const form = el("form", {
       class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
+        state.errorField = null;
         if (nextPw.value !== confirmPw.value) {
           state.error = "Passwords do not match.";
           render();
@@ -176,10 +289,11 @@ function renderAuthStep() {
         });
         state.busy = false;
         if (!res.data.ok) {
-          state.error = `Could not update password: ${res.data.error}`;
+          failWith(res.data, "Could not update the password.");
           render();
           return;
         }
+        clearDrafts("new-pw", "confirm-pw");
         state.message = "Admin password updated.";
         state.step = 2;
         await refreshStatus();
@@ -199,19 +313,22 @@ function renderAuthStep() {
 
 function renderInstanceStep() {
   const inst = state.status?.instance || { name: "Bydel", public_url: location.origin };
-  const nameIn = el("input", { id: "inst-name", class: "input", type: "text", value: inst.name || "Bydel", required: true });
-  const urlIn = el("input", {
-    id: "inst-url",
-    class: "input",
-    type: "url",
-    value: inst.public_url === "https://example.com" ? location.origin : inst.public_url,
-    required: true,
-  });
+  const nameIn = keep(el("input", { id: "inst-name", class: "input", type: "text", required: true }), inst.name || "Bydel");
+  const urlIn = keep(
+    el("input", {
+      id: "inst-url",
+      class: "input",
+      type: "url",
+      required: true,
+    }),
+    inst.public_url === "https://example.com" ? location.origin : inst.public_url,
+  );
   const form = el("form", {
       class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
+        state.errorField = null;
         state.busy = true;
         render();
         const res = await api("/setup/instance", {
@@ -220,17 +337,23 @@ function renderInstanceStep() {
         });
         state.busy = false;
         if (!res.data.ok) {
-          state.error = `Could not save instance: ${res.data.error}`;
+          failWith(res.data, "Could not save the instance.", "inst-name");
           render();
           return;
         }
+        clearDrafts("inst-name", "inst-url");
         state.message = "Instance saved.";
         state.step = 3;
         await refreshStatus();
       },
     },
     field("inst-name", "Instance name", nameIn, "Shown in the admin and system emails."),
-    field("inst-url", "Public URL", urlIn, "Base URL for subscribe, confirm, and unsubscribe links."),
+    field(
+      "inst-url",
+      "Public URL",
+      urlIn,
+      "Base URL for subscribe, confirm, and unsubscribe links: http:// or https://, the host and an optional port, nothing after it.",
+    ),
     ...noticeBlock(),
     el(
       "div",
@@ -243,30 +366,38 @@ function renderInstanceStep() {
 
 function renderConnectionStep() {
   const adapters = state.status?.adapters || [{ kind: "outbox", label: "Outbox (local)" }];
-  const adapterSel = el(
-    "select",
-    { id: "conn-adapter", class: "input" },
-    ...adapters.map((a) => el("option", { value: a.kind }, `${a.label} (${a.kind})`)),
+  const adapterSel = keep(
+    el(
+      "select",
+      { id: "conn-adapter", class: "input" },
+      ...adapters.map((a) => el("option", { value: a.kind }, `${a.label} (${a.kind})`)),
+    ),
+    adapters[0]?.kind,
   );
-  const labelIn = el("input", { id: "conn-label", class: "input", type: "text", value: "Primary delivery" });
-  const apiKeyIn = el("input", {
-    id: "conn-key",
-    class: "input",
-    type: "password",
-    placeholder: "API key (leave blank for Outbox)",
-  });
-  const baseUrlIn = el("input", {
-    id: "conn-url",
-    class: "input",
-    type: "url",
-    placeholder: "Optional base URL (e.g. for Unsent HTTP)",
-  });
+  const labelIn = keep(el("input", { id: "conn-label", class: "input", type: "text" }), "Primary delivery");
+  const apiKeyIn = keep(
+    el("input", {
+      id: "conn-key",
+      class: "input",
+      type: "password",
+      placeholder: "API key (leave blank for Outbox)",
+    }),
+  );
+  const baseUrlIn = keep(
+    el("input", {
+      id: "conn-url",
+      class: "input",
+      type: "url",
+      placeholder: "Optional base URL (e.g. for Unsent HTTP)",
+    }),
+  );
 
   const form = el("form", {
       class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
+        state.errorField = null;
         state.busy = true;
         render();
         const adapter = adapterSel.value;
@@ -278,10 +409,11 @@ function renderConnectionStep() {
         });
         state.busy = false;
         if (!res.data.ok) {
-          state.error = `Connection error: ${res.data.error}`;
+          failWith(res.data, "Could not save the connection.");
           render();
           return;
         }
+        clearDrafts("conn-key");
         state.message = res.data.check?.ok
           ? `Connection saved and tested (${res.data.connection.adapter}).`
           : `Connection saved (test note: ${res.data.check?.detail || "unchecked"}).`;
@@ -304,35 +436,43 @@ function renderConnectionStep() {
 }
 
 function renderProjectStep() {
-  const slugIn = el("input", { id: "proj-slug", class: "input", type: "text", value: "default", required: true });
-  const nameIn = el("input", { id: "proj-name", class: "input", type: "text", value: "My Project", required: true });
-  const presetSel = el(
-    "select",
-    { id: "proj-preset", class: "input" },
-    el("option", { value: "newsletter" }, "Newsletter (Updates, Promotions)"),
-    el("option", { value: "release" }, "Software releases (Updates, Important)"),
-    el("option", { value: "empty" }, "Empty (system categories only)"),
+  const slugIn = keep(el("input", { id: "proj-slug", class: "input", type: "text", required: true }), "default");
+  const nameIn = keep(el("input", { id: "proj-name", class: "input", type: "text", required: true }), "My Project");
+  const presetSel = keep(
+    el(
+      "select",
+      { id: "proj-preset", class: "input" },
+      el("option", { value: "newsletter" }, "Newsletter (Updates, Promotions)"),
+      el("option", { value: "release" }, "Software releases (Updates, Important)"),
+      el("option", { value: "empty" }, "Empty (system categories only)"),
+    ),
+    "newsletter",
   );
-  const fromNameIn = el("input", { id: "proj-from-name", class: "input", type: "text", value: "My Project" });
-  const fromAddrIn = el("input", {
-    id: "proj-from-addr",
-    class: "input",
-    type: "email",
-    value: "news@example.com",
-    required: true,
-  });
-  const replyToIn = el("input", {
-    id: "proj-reply-to",
-    class: "input",
-    type: "email",
-    placeholder: "hello@example.com (optional)",
-  });
+  const fromNameIn = keep(el("input", { id: "proj-from-name", class: "input", type: "text" }), "My Project");
+  const fromAddrIn = keep(
+    el("input", {
+      id: "proj-from-addr",
+      class: "input",
+      type: "email",
+      required: true,
+    }),
+    "news@example.com",
+  );
+  const replyToIn = keep(
+    el("input", {
+      id: "proj-reply-to",
+      class: "input",
+      type: "email",
+      placeholder: "hello@example.com (optional)",
+    }),
+  );
 
   const form = el("form", {
       class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
+        state.errorField = null;
         state.busy = true;
         render();
         const id = slugIn.value.trim().toLowerCase() || "default";
@@ -349,7 +489,7 @@ function renderProjectStep() {
         });
         state.busy = false;
         if (!res.data.ok) {
-          state.error = `Could not save project: ${res.data.error}`;
+          failWith(res.data, "Could not save the project.", "proj-name");
           render();
           return;
         }
@@ -376,18 +516,21 @@ function renderProjectStep() {
 }
 
 function renderTestAndFinishStep() {
-  const toIn = el("input", {
-    id: "test-to",
-    class: "input",
-    type: "email",
-    value: "operator@example.com",
-    required: true,
-  });
+  const toIn = keep(
+    el("input", {
+      id: "test-to",
+      class: "input",
+      type: "email",
+      required: true,
+    }),
+    "operator@example.com",
+  );
   const form = el("form", {
       class: "login-form",
       onsubmit: async (e) => {
         e.preventDefault();
         state.error = "";
+        state.errorField = null;
         state.busy = true;
         render();
         const res = await api("/setup/test-email", {
@@ -396,7 +539,10 @@ function renderTestAndFinishStep() {
         });
         state.busy = false;
         if (!res.data.ok) {
-          state.error = `Test email failed: ${res.data.outcome?.error || res.data.error}`;
+          state.error = res.data.outcome?.error
+            ? `The test email failed: ${res.data.outcome.error}`
+            : `The test email failed. ${errorMessage(res.data)}`;
+          state.errorField = res.data.error === "invalid_recipient" ? "test-to" : null;
         } else {
           state.message = `Test email sent (${res.data.outcome?.status || "ok"}).`;
         }
@@ -417,12 +563,13 @@ function renderTestAndFinishStep() {
           disabled: state.busy,
           onclick: async () => {
             state.error = "";
+            state.errorField = null;
             state.busy = true;
             render();
             const res = await api("/setup/complete", { method: "POST", body: {} });
             state.busy = false;
             if (!res.data.ok) {
-              state.error = `Could not complete setup: ${res.data.error}`;
+              failWith(res.data, "Could not finish setup.");
               render();
               return;
             }
@@ -459,6 +606,10 @@ function render() {
   else if (state.step === 5) nodes = renderTestAndFinishStep();
   else nodes = renderDoneStep();
   for (const n of nodes) root.appendChild(n);
+  if (state.errorField) {
+    const bad = document.getElementById(state.errorField);
+    if (bad) bad.focus();
+  }
 }
 
 refreshStatus();
