@@ -101,6 +101,14 @@ import {
 import { revertConfigHistoryEntry } from "../admin-config-io";
 import { resolvePageTexts } from "../pages";
 import { buildMonitoringReport, normalizeWindow } from "../security-monitoring";
+import {
+  createProjectApiKey,
+  deleteProjectApiKey,
+  getProjectApiKey,
+  listProjectApiKeys,
+  revokeProjectApiKey,
+  updateProjectApiKey,
+} from "../send-api";
 
 const SUB_STATUSES: SubscriberStatus[] = [
   "pending",
@@ -217,7 +225,8 @@ export async function handleProjectAdmin(
     if (method === "PATCH") return patchProjectSubscriber(request, env, db, id);
     if (method === "DELETE") {
       const email = await db.deleteSubscriber(id);
-      if (email) await finalizeProjectPersonErasure(env, project.id, email);
+      if (!email) return fail("not_found", 404);
+      await finalizeProjectPersonErasure(env, project.id, email);
       return ok({ id, deleted: true });
     }
   }
@@ -403,6 +412,57 @@ export async function handleProjectAdmin(
       to_address: row.to_address,
       created_at: row.created_at,
     });
+  }
+
+  // --- project send API keys (F2-1, design/12-send-api.md) --------------
+  if (subPath === "/send-keys") {
+    if (method === "GET") {
+      const rows = await listProjectApiKeys(env, project.id);
+      return json({ ok: true, rows });
+    }
+    if (method === "POST") {
+      const body = await readJson(request);
+      if (!body) return fail("invalid_body");
+      const res = await createProjectApiKey(env, project.id, {
+        label: body.label,
+        categories: body.categories,
+      });
+      if (!res.ok) {
+        return fail(res.problems[0]?.code ?? "validation_failed", 400, { problems: res.problems });
+      }
+      return json({ ok: true, api_key: res.apiKey, key: res.key }, 201);
+    }
+  }
+  const sendKeyMatch = /^\/send-keys\/([a-f0-9-]{36})(\/revoke)?$/.exec(subPath);
+  if (sendKeyMatch) {
+    const keyId = sendKeyMatch[1]!;
+    const action = sendKeyMatch[2] ?? "";
+    if (action === "" && method === "GET") {
+      const apiKey = await getProjectApiKey(env, project.id, keyId);
+      return apiKey ? json({ ok: true, api_key: apiKey }) : fail("not_found", 404);
+    }
+    if (action === "" && method === "PATCH") {
+      const body = await readJson(request);
+      if (!body) return fail("invalid_body");
+      const res = await updateProjectApiKey(env, project.id, keyId, {
+        ...(body.label !== undefined ? { label: body.label } : {}),
+        ...(body.categories !== undefined ? { categories: body.categories } : {}),
+      });
+      if (!res.ok) {
+        const status = res.notFound ? 404 : res.revoked ? 409 : 400;
+        return fail(res.problems[0]?.code ?? "validation_failed", status, { problems: res.problems });
+      }
+      return json({ ok: true, api_key: res.apiKey });
+    }
+    if (action === "" && method === "DELETE") {
+      const deleted = await deleteProjectApiKey(env, project.id, keyId);
+      return deleted ? ok({ id: keyId, deleted: true }) : fail("not_found", 404);
+    }
+    if (action === "/revoke" && method === "POST") {
+      const res = await revokeProjectApiKey(env, project.id, keyId);
+      if (!res.ok) return fail("not_found", 404);
+      return json({ ok: true, api_key: res.apiKey });
+    }
   }
 
   // --- project-scoped suppressions ---------------------------------------

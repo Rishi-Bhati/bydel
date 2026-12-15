@@ -100,7 +100,10 @@ describe("22.3 bydel CLI", () => {
       }
 
       // Require Bearer auth for all other admin endpoints
-      if (req.headers.authorization !== `Bearer ${issuedToken}`) {
+      const authHeader = req.headers.authorization ?? "";
+      const readToken = "bydel_at_fake_read_token_0123456789abcdef0123";
+      const isReadToken = authHeader === `Bearer ${readToken}`;
+      if (authHeader !== `Bearer ${issuedToken}` && !isReadToken) {
         return send(401, { ok: false, error: "unauthorized" });
       }
 
@@ -152,6 +155,48 @@ describe("22.3 bydel CLI", () => {
       }
       if (url.pathname === "/api/admin/projects/alpha/categories") {
         return send(200, { ok: true, rows: [{ id: "updates", type: "topic", label: "Updates" }] });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/subscribers" && req.method === "GET") {
+        const all = [
+          {
+            id: "sub-1",
+            email: "alice@example.com",
+            name: "Alice",
+            status: "subscribed",
+            created_at: "2026-12-14T00:00:00Z",
+          },
+          {
+            id: "sub-2",
+            email: "bob@example.com",
+            name: "Bob",
+            status: "unsubscribed",
+            created_at: "2026-12-14T01:00:00Z",
+          },
+        ];
+        const status = url.searchParams.get("status");
+        const q = (url.searchParams.get("query") ?? "").toLowerCase();
+        const limit = Number.parseInt(url.searchParams.get("limit") ?? "25", 10);
+        const filtered = all
+          .filter((r) => (!status || r.status === status))
+          .filter((r) => (!q || r.email.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)))
+          .slice(0, limit);
+        return send(200, { ok: true, page: 1, limit, total: filtered.length, rows: filtered });
+      }
+      if (url.pathname === "/api/admin/projects/alpha/subscribers" && req.method === "POST") {
+        if (isReadToken) {
+          return send(403, { ok: false, error: "insufficient_scope", required_scope: "admin" });
+        }
+        return send(201, { ok: true, id: "sub-new-1", email: body.email, name: body.name ?? null });
+      }
+      if (url.pathname.startsWith("/api/admin/projects/alpha/subscribers/") && req.method === "DELETE") {
+        if (isReadToken) {
+          return send(403, { ok: false, error: "insufficient_scope", required_scope: "admin" });
+        }
+        const id = decodeURIComponent(url.pathname.split("/").pop() ?? "");
+        if (id === "sub-missing") {
+          return send(404, { ok: false, error: "not_found" });
+        }
+        return send(200, { ok: true, id, deleted: true });
       }
       if (url.pathname === "/api/admin/projects/alpha/campaigns" && req.method === "POST") {
         return send(201, { ok: true, campaign: { id: "camp-1", subject: body.subject, status: "draft" } });
@@ -698,5 +743,92 @@ describe("22.3 bydel CLI", () => {
     } finally {
       rmSync(baseDir, { recursive: true, force: true });
     }
+  });
+
+  it("F4-2: subscribers list/add/remove support filters, consent check, and token scopes", async () => {
+    const adminEnv = { BYDEL_URL: baseUrl, BYDEL_TOKEN: issuedToken };
+    const readEnv = { BYDEL_URL: baseUrl, BYDEL_TOKEN: "bydel_at_fake_read_token_0123456789abcdef0123" };
+
+    // Read token can list with filters (--status, --search, --limit, --json)
+    const outList: string[] = [];
+    const listCode = await runCli(
+      ["subscribers", "list", "-p", "alpha", "--status", "subscribed", "--search", "alice", "--limit", "10", "--json"],
+      { stdout: (s) => outList.push(s), stderr: () => {}, env: readEnv },
+    );
+    assert.equal(listCode, 0);
+    const listed = JSON.parse(outList.join("\n")) as { ok: boolean; rows: { id: string; email: string }[] };
+    assert.equal(listed.ok, true);
+    assert.equal(listed.rows.length, 1);
+    assert.equal(listed.rows[0]!.email, "alice@example.com");
+
+    // Human table output works too
+    const outTable: string[] = [];
+    const tableCode = await runCli(["subscribers", "list", "-p", "alpha"], {
+      stdout: (s) => outTable.push(s),
+      stderr: () => {},
+      env: readEnv,
+    });
+    assert.equal(tableCode, 0);
+    assert.ok(outTable.join("\n").includes("alice@example.com"));
+    assert.ok(outTable.join("\n").includes("bob@example.com"));
+
+    // Adding without --consented is rejected locally before calling the API
+    const errNoConsent: string[] = [];
+    const noConsentCode = await runCli(["subscribers", "add", "carol@example.com", "--name", "Carol", "-p", "alpha"], {
+      stdout: () => {},
+      stderr: (s) => errNoConsent.push(s),
+      env: adminEnv,
+    });
+    assert.equal(noConsentCode, 1);
+    assert.ok(errNoConsent.join("\n").includes("--consented"));
+
+    // Read token cannot add or remove (403 insufficient_scope)
+    const errReadAdd: string[] = [];
+    const readAddCode = await runCli(
+      ["subscribers", "add", "carol@example.com", "--consented", "--name", "Carol", "-p", "alpha"],
+      { stdout: () => {}, stderr: (s) => errReadAdd.push(s), env: readEnv },
+    );
+    assert.equal(readAddCode, 1);
+    assert.ok(errReadAdd.join("\n").includes("insufficient_scope"));
+
+    const errReadRm: string[] = [];
+    const readRmCode = await runCli(["subscribers", "remove", "sub-1", "-p", "alpha"], {
+      stdout: () => {},
+      stderr: (s) => errReadRm.push(s),
+      env: readEnv,
+    });
+    assert.equal(readRmCode, 1);
+    assert.ok(errReadRm.join("\n").includes("insufficient_scope"));
+
+    // Admin token can add and remove
+    const outAdd: string[] = [];
+    const addCode = await runCli(
+      ["subscribers", "add", "carol@example.com", "--consented", "--name", "Carol", "-p", "alpha", "--json"],
+      { stdout: (s) => outAdd.push(s), stderr: () => {}, env: adminEnv },
+    );
+    assert.equal(addCode, 0);
+    const added = JSON.parse(outAdd.join("\n")) as { ok: boolean; id: string; email: string; name: string };
+    assert.equal(added.ok, true);
+    assert.equal(added.id, "sub-new-1");
+    assert.equal(added.name, "Carol");
+
+    const outRm: string[] = [];
+    const rmCode = await runCli(["subscribers", "remove", "sub-1", "-p", "alpha"], {
+      stdout: (s) => outRm.push(s),
+      stderr: () => {},
+      env: adminEnv,
+    });
+    assert.equal(rmCode, 0);
+    assert.ok(outRm.join("\n").includes("Removed subscriber sub-1"));
+
+    // Removing a missing id surfaces 404 not_found
+    const errMissing: string[] = [];
+    const missingCode = await runCli(["subscribers", "remove", "sub-missing", "-p", "alpha"], {
+      stdout: () => {},
+      stderr: (s) => errMissing.push(s),
+      env: adminEnv,
+    });
+    assert.equal(missingCode, 1);
+    assert.ok(errMissing.join("\n").includes("not_found"));
   });
 });

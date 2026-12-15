@@ -138,6 +138,17 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
       error: "invalid_email",
       message: "Enter a valid email address.",
     });
+    const badJsonRes = await SELF.fetch("https://bydel.example.com/p/single-proj/v1/subscribe", {
+      method: "POST",
+      headers: ipHeaders("10.0.2.99", { "content-type": "application/json" }),
+      body: "not json",
+    });
+    expect(badJsonRes.status).toBe(400);
+    expect(await badJsonRes.json()).toEqual({
+      ok: false,
+      error: "invalid_body",
+      message: "Invalid request body.",
+    });
     expect((await (await post({ email: "ok@example.com", name: "Bad\nName" }, {}, "10.0.2.2")).json())).toEqual({
       ok: false,
       error: "invalid_name",
