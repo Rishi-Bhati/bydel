@@ -27,6 +27,9 @@ Running several apps, sites, or newsletters usually means either paying per-seat
 
 Prefer not to run the commands yourself? Copy the prompt below into your AI coding agent (for example Claude Code, Codex or Cursor) and it will walk you through the choices, run the install for the path you pick, and verify the instance is up:
 
+<details>
+<summary><strong>Copy-paste setup prompt</strong> (click to expand)</summary>
+
 ```text
 Set up a Bydel instance for me from https://github.com/Rishi-Bhati/bydel, following the
 README and guide/03-install-cloudflare.md, guide/04-install-node-docker.md and
@@ -91,6 +94,8 @@ anything you remember about Bydel.
    relevant log lines with secrets redacted, and propose the smallest fix for my
    approval before applying it.
 ```
+
+</details>
 
 ### Option 2: Cloudflare Workers (recommended)
 
