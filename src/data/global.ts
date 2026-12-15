@@ -6,6 +6,7 @@
  */
 import type { Env } from "../env";
 import { now, requireSecret } from "../env";
+import { chunkForIn, sqlPlaceholders } from "./sql";
 import type {
   ConfigHistoryRow,
   DeliveryEventRow,
@@ -743,11 +744,15 @@ export async function listDisposableDomains(
 
 export async function hasAnyDisposableDomain(env: Env, domains: string[]): Promise<boolean> {
   if (!domains.length) return false;
-  const placeholders = domains.map(() => "?").join(",");
-  const row = await env.DB.prepare(`SELECT 1 AS hit FROM disposable_domains WHERE domain IN (${placeholders}) LIMIT 1`)
-    .bind(...domains)
-    .first<{ hit: number }>();
-  return row?.hit === 1;
+  for (const chunk of chunkForIn(domains, 0)) {
+    const row = await env.DB.prepare(
+      `SELECT 1 AS hit FROM disposable_domains WHERE domain IN (${sqlPlaceholders(chunk.length)}) LIMIT 1`,
+    )
+      .bind(...chunk)
+      .first<{ hit: number }>();
+    if (row?.hit === 1) return true;
+  }
+  return false;
 }
 
 export async function addDisposableDomains(

@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { chunkForIn, sqlPlaceholders } from "./sql";
 
 const KEY_HASH = "admin_password_hash";
 const KEY_SET_AT = "admin_password_set_at";
@@ -201,14 +202,18 @@ export interface StoredAdminSecuritySettings {
 
 export async function readAdminSecuritySettings(env: Env): Promise<StoredAdminSecuritySettings> {
   const keys = Object.values(ADMIN_SETTING_KEYS);
-  const placeholders = keys.map(() => "?").join(", ");
-  const [{ results }, recoveryRes] = await Promise.all([
-    env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`)
-      .bind(...keys)
-      .all<{ key: string; value: string }>(),
+  const [settingsChunks, recoveryRes] = await Promise.all([
+    Promise.all(
+      chunkForIn(keys, 0).map((chunk) =>
+        env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${sqlPlaceholders(chunk.length, ", ")})`)
+          .bind(...chunk)
+          .all<{ key: string; value: string }>(),
+      ),
+    ),
     env.DB.prepare("SELECT hash FROM admin_recovery_codes").all<{ hash: string }>(),
   ]);
-  const map = new Map((results ?? []).map((r) => [r.key, r.value]));
+  const results = settingsChunks.flatMap((res) => res.results ?? []);
+  const map = new Map(results.map((r) => [r.key, r.value]));
 
   // Migration 0021 moved any legacy JSON list into admin_recovery_codes; the table is the only source.
   const recoveryHashes: string[] = (recoveryRes.results ?? [])
@@ -246,10 +251,11 @@ export async function writeAdminSettings(env: Env, entries: [string, string][]):
 
 export async function deleteAdminSettings(env: Env, keys: string[]): Promise<void> {
   if (!keys.length) return;
-  const placeholders = keys.map(() => "?").join(", ");
-  await env.DB.prepare(`DELETE FROM settings WHERE key IN (${placeholders})`)
-    .bind(...keys)
-    .run();
+  for (const chunk of chunkForIn(keys, 0)) {
+    await env.DB.prepare(`DELETE FROM settings WHERE key IN (${sqlPlaceholders(chunk.length, ", ")})`)
+      .bind(...chunk)
+      .run();
+  }
 }
 
 /**

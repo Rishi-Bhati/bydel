@@ -1,7 +1,7 @@
 // SMTP delivery adapter (design 7.1, 7.2, 18).
 // Uses Cloudflare Workers TCP sockets (`cloudflare:sockets`, lazily imported) behind `SmtpTransport`.
 
-import { checkOutboundHost, isOutboundHostAllowListed, isPrivateAddress } from "../net";
+import { checkOutboundHost, isNonCanonicalIpv4, isOutboundHostAllowListed, isPrivateAddress } from "../net";
 import type {
   Adapter,
   Capabilities,
@@ -137,6 +137,7 @@ function isValidHostname(host: string): boolean {
   if (!host || host.length > 253) return false;
   if (/[\s/@?#"'\r\n\0]/.test(host)) return false;
   if (host.includes("://")) return false;
+  if (isNonCanonicalIpv4(host)) return false;
   // Reject host:port while still allowing valid IPv6 literals (e.g. [2001:db8::1] or 2001:db8::1).
   if (host.includes(":")) {
     const bare = host.replace(/^\[|\]$/g, "");
@@ -147,14 +148,6 @@ function isValidHostname(host: string): boolean {
       return false;
     }
   }
-  // Reject non-canonical IPv4 aliases (decimal, octal, hex, short forms like 2130706433, 0177.0.0.1, 0x7f000001, 127.1)
-  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return false;
-  if (/^(?:0[0-7]+|\d+|0x[0-9a-f]+)(?:\.(?:0[0-7]+|\d+|0x[0-9a-f]+)){1,3}$/i.test(host)) {
-    // Allow strictly canonical dotted-quad IPv4 (no leading zeros)
-    const parts = host.split(".");
-    if (parts.length !== 4) return false;
-    return parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
-  }
   return true;
 }
 
@@ -164,17 +157,17 @@ export function validateSmtpConfig(settings: ConnectionSettings, secrets: Connec
   const rawHost = typeof settings.host === "string" ? settings.host.trim() : "";
   if (!rawHost) {
     problems.push({ field: "host", code: "required", message: "SMTP host is required." });
+  } else if (isNonCanonicalIpv4(rawHost) || !isValidHostname(rawHost)) {
+    problems.push({
+      field: "host",
+      code: "invalid_host",
+      message: "SMTP host must be a bare hostname or canonical IP address (no protocol, port or path).",
+    });
   } else if (!isOutboundHostAllowListed(rawHost) && isPrivateAddress(rawHost)) {
     problems.push({
       field: "host",
       code: "private_host",
       message: "SMTP host must not point to a private, loopback or metadata address.",
-    });
-  } else if (!isValidHostname(rawHost)) {
-    problems.push({
-      field: "host",
-      code: "invalid_host",
-      message: "SMTP host must be a bare hostname (no protocol, port or path).",
     });
   } else {
     const hostErr = checkOutboundHost(rawHost);

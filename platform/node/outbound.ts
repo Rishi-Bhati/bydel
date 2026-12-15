@@ -16,8 +16,10 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import {
+  isNonCanonicalIpv4,
   isPrivateAddress,
   type OutboundHostGuard,
+  parseCanonicalIpv4,
   setOutboundFetchHook,
   setOutboundHostGuard,
 } from "../../src/adapters/net";
@@ -26,10 +28,11 @@ const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export class OutboundBlockedError extends Error {
-  readonly code = "blocked_host";
-  constructor(message: string) {
+  readonly code: "blocked_host" | "invalid_host";
+  constructor(message: string, code: "blocked_host" | "invalid_host" = "blocked_host") {
     super(message);
     this.name = "OutboundBlockedError";
+    this.code = code;
   }
 }
 
@@ -51,9 +54,10 @@ function normalizeHost(raw: string): string {
   return raw.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 }
 
-/** True for a canonical IPv4 dotted quad or any colon-containing IPv6 literal. */
+/** True for a strictly canonical IPv4 dotted quad or a valid colon-containing IPv6 literal. */
 export function isIpLiteral(host: string): boolean {
-  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
+  const clean = normalizeHost(host);
+  return parseCanonicalIpv4(clean) !== null || (clean.includes(":") && !isNonCanonicalIpv4(clean));
 }
 
 export function parseAllowPrivateHosts(raw: string | undefined): Set<string> {
@@ -81,7 +85,13 @@ export async function resolveVettedAddress(
   policy: OutboundPolicy = {},
 ): Promise<VettedAddress | null> {
   const host = normalizeHost(hostRaw);
-  if (!host) throw new OutboundBlockedError("Outbound host is empty.");
+  if (!host) throw new OutboundBlockedError("Outbound host is empty.", "invalid_host");
+  if (isNonCanonicalIpv4(host)) {
+    throw new OutboundBlockedError(
+      "Outbound host must be a valid hostname or canonical IP address.",
+      "invalid_host",
+    );
+  }
   const allowPrivate = isPrivateHostAllowed(host, policy);
 
   if (!allowPrivate) {
@@ -128,6 +138,9 @@ export function createNodeOutboundHostGuard(policy: OutboundPolicy = {}): Outbou
   const guard: OutboundHostGuard = (hostname, opts = {}) => {
     const host = normalizeHost(hostname);
     if (!host) return "Host is empty.";
+    if (isNonCanonicalIpv4(host)) {
+      return "Host must be a valid hostname or canonical IP address.";
+    }
     if (opts.allowPrivate || isPrivateHostAllowed(host, policy)) return null;
     if (isPrivateAddress(host)) {
       return "The host points to a private, loopback or metadata address.";

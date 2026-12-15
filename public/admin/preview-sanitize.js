@@ -35,6 +35,56 @@ function isUnsafeUrl(name, value) {
   return !(IMAGE_ATTRS.has(name) && DATA_IMAGE.test(compact));
 }
 
+/**
+ * Parse every candidate URL from an HTML `srcset` attribute following the WHATWG srcset
+ * parsing rules (preserving interior commas such as `data:image/png;base64,...`).
+ */
+function parseSrcsetUrls(value) {
+  const input = String(value || "");
+  const urls = [];
+  let pos = 0;
+  const len = input.length;
+  const isWs = (ch) => ch === " " || ch === "\t" || ch === "\n" || ch === "\f" || ch === "\r";
+  while (pos < len) {
+    while (pos < len && (isWs(input[pos]) || input[pos] === ",")) pos++;
+    if (pos >= len) break;
+    const urlStart = pos;
+    while (pos < len && !isWs(input[pos])) pos++;
+    let url = input.slice(urlStart, pos);
+    if (url.endsWith(",")) {
+      url = url.replace(/,+$/, "");
+      if (url) urls.push(url);
+      continue;
+    }
+    if (url) urls.push(url);
+    let inParens = false;
+    while (pos < len) {
+      const ch = input[pos];
+      if (ch === "(") inParens = true;
+      else if (ch === ")" && inParens) inParens = false;
+      else if (ch === "," && !inParens) {
+        pos++;
+        break;
+      }
+      pos++;
+    }
+  }
+  return urls;
+}
+
+function isUnsafeUrlAttr(name, value) {
+  if (name === "srcset") {
+    return parseSrcsetUrls(value).some((candidate) => isUnsafeUrl(name, candidate));
+  }
+  if (name === "ping") {
+    return String(value || "")
+      .split(/[ \t\n\f\r]+/)
+      .filter(Boolean)
+      .some((candidate) => isUnsafeUrl(name, candidate));
+  }
+  return isUnsafeUrl(name, value);
+}
+
 /** Remove active elements and attributes from every element under `root` (root itself kept). */
 export function sanitizePreviewTree(root) {
   for (const element of root.querySelectorAll("*")) {
@@ -54,7 +104,7 @@ export function sanitizePreviewAttributes(element) {
     const value = attr.value || "";
     if (name.startsWith("on") || name === "srcdoc" || name === "is") {
       element.removeAttribute(attr.name);
-    } else if (URL_ATTRS.has(name) && isUnsafeUrl(name, value)) {
+    } else if (URL_ATTRS.has(name) && isUnsafeUrlAttr(name, value)) {
       element.removeAttribute(attr.name);
     } else if (name === "style" && UNSAFE_STYLE.test(value.replace(CONTROL_OR_SPACE, " "))) {
       element.removeAttribute(attr.name);
