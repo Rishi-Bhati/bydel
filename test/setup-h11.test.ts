@@ -151,6 +151,15 @@ describe("H11: /setup first-run flow (routes, 1-hour token, Precision page, test
     };
     expect(testMailBody.ok).toBe(true);
     expect(testMailBody.project_id).toBe("acme");
+
+    // Setup test email must be stored with category/purpose "test", not "confirm".
+    const msgRow = await env.DB.prepare(
+      "SELECT category_id, to_address FROM messages WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
+    )
+      .bind("acme")
+      .first<{ category_id: string; to_address: string }>();
+    expect(msgRow?.to_address).toBe("owner@example.com");
+    expect(msgRow?.category_id).toBe("test");
     expect(testMailBody.outcome.ok).toBe(true);
 
     // Verify test email landed in acme's outbox (and NOT default's outbox)

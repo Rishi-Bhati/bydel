@@ -488,7 +488,7 @@ export async function handleSetupApi(
 
     const outcome = await sendImmediateMessage(env, {
       projectId,
-      categoryId: "confirm",
+      categoryId: "test",
       to,
       subject,
       html: htmlBody,

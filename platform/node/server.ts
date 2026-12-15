@@ -34,15 +34,17 @@ import { clearAdminPassword } from "../../src/data/admin-auth";
 import { deriveSetupCode } from "../../src/setup-code";
 import type { Env } from "../../src/env";
 
-function setupBanner(code: string, origin: string | null): string {
+function setupBanner(code: string, origin: string): string {
   const rule = "=".repeat(72);
+  const base = origin.replace(/\/+$/, "");
   return [
     "",
     rule,
     "  Bydel first-run setup",
     `  Setup code: ${code}`,
-    `  Open ${origin ? `${origin}/setup` : "/setup"}, sign in with this code and choose your admin password.`,
+    `  Open ${base}/setup, sign in with this code and choose your admin password.`,
     "  The code stops working once a password is set.",
+    `  Docs: ${base}/docs`,
     rule,
     "",
   ].join("\n");
@@ -97,7 +99,8 @@ async function main(): Promise<void> {
     );
   }
   if (running.setupCode) {
-    const origin = process.env.SITE_ORIGIN?.trim() || null;
+    const displayHost = running.host === "0.0.0.0" || running.host === "::" ? "127.0.0.1" : running.host;
+    const origin = process.env.SITE_ORIGIN?.trim() || `http://${displayHost}:${running.port}`;
     console.log(setupBanner(running.setupCode, origin));
   }
 

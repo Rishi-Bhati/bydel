@@ -22,7 +22,7 @@ head_sampling_rate = 1
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/admin", "/admin/*", "/setup", "/setup/*"]
+run_worker_first = ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"]
 
 [[d1_databases]]
 binding = "DB"

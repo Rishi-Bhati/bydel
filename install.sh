@@ -295,7 +295,7 @@ const cfg = {
   assets: {
     directory: "./public",
     binding: "ASSETS",
-    run_worker_first: ["/admin", "/admin/*", "/setup", "/setup/*"],
+    run_worker_first: ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"],
   },
   d1_databases: [
     {
@@ -606,6 +606,7 @@ main() {
     log "Local setup complete. Start Bydel with: npm run dev"
     log "Then open http://127.0.0.1:8787/setup and sign in with this one-time setup code:"
     print_setup_code local
+    log "Documentation: http://127.0.0.1:8787/docs"
     return
   fi
 
@@ -671,6 +672,7 @@ main() {
   log "Bydel is ready."
   log "  Setup: ${base_url}/setup"
   log "  Admin: ${base_url}/admin"
+  log "  Docs:  ${base_url}/docs"
   if [ "$STACK_WIRED" -eq 1 ]; then
     log "  Unsent: ${UNSENT_URL}"
     log "The Unsent connection 'unsent-primary' is already configured and set as default."

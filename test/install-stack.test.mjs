@@ -133,8 +133,8 @@ test("--unsent-url must be https", () => {
   assert.match(output(result), /Invalid Unsent URL/);
 });
 
-test("wrangler.example.jsonc and install.sh set run_worker_first for /admin and /setup", () => {
-  const expected = ["/admin", "/admin/*", "/setup", "/setup/*"];
+test("wrangler.example.jsonc and install.sh set run_worker_first for /admin, /setup and /docs", () => {
+  const expected = ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"];
 
   // 1. Check wrangler.example.jsonc template (also used by scripts/make-config.mjs)
   const rawTemplate = readFileSync(join(repo, "wrangler.example.jsonc"), "utf8");

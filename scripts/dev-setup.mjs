@@ -81,6 +81,7 @@ if (state && !state.claimed) {
       `  Setup code: ${code}`,
       "  Open /setup on the address Wrangler prints below (http://127.0.0.1:8787/setup",
       "  by default), sign in with this code and choose your admin password.",
+      "  Docs: http://127.0.0.1:8787/docs (or /docs on the address Wrangler prints below).",
       rule,
       "",
     ].join("\n"),

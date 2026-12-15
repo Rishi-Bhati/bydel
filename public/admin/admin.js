@@ -450,17 +450,65 @@ function render() {
   } else {
     screen.render(canvas);
   }
-  // The setup banner goes under the screen's page header, so the <h1> stays first on the page.
+  // The setup banner (or one-time post-setup docs notice) goes under the screen's page header, so the <h1> stays first.
   const banner = setupBanner();
   if (banner) {
     const head = canvas.querySelector(".row-head");
     if (head) head.after(banner);
     else canvas.prepend(banner);
+  } else {
+    const notice = docsNotice();
+    if (notice) {
+      const head = canvas.querySelector(".row-head");
+      if (head) head.after(notice);
+      else canvas.prepend(notice);
+    }
   }
   state.switcherOpen = false;
   appEl.replaceChildren(el("div", { class: "shell" }, buildTopbar(), buildRail(), canvas));
 }
 setRenderer(render);
+
+const DOCS_NOTICE_KEY = "bydel_docs_notice_seen";
+let docsNoticeActive = false;
+
+/**
+ * Shown once in the admin after first-run setup is complete so the operator knows where this instance's
+ * built-in documentation lives. Marked seen in localStorage on first display so reloads do not repeat it.
+ */
+function docsNotice() {
+  const inst = state.instance?.instance;
+  if (!inst || !inst.setup_done_at) return null;
+  if (!docsNoticeActive) {
+    try {
+      if (localStorage.getItem(DOCS_NOTICE_KEY) === "1") return null;
+      localStorage.setItem(DOCS_NOTICE_KEY, "1");
+    } catch {
+      return null;
+    }
+    docsNoticeActive = true;
+  }
+  const docsUrl = `${window.location.origin}/docs`;
+  return row("DOCS", el("div", { class: "alert", role: "region", "aria-label": "Instance documentation", id: "docs-notice" },
+    el("div", { class: "stack-sm" },
+      el("p", { class: "prose-note" },
+        "Your instance's user guide is always available at ",
+        el("a", { href: "/docs", target: "_blank", rel: "noopener" }, docsUrl),
+        ".",
+      ),
+      el("div", { class: "btn-group" },
+        el("button", {
+          class: "btn btn-sm",
+          type: "button",
+          onClick: () => {
+            docsNoticeActive = false;
+            document.getElementById("docs-notice")?.closest(".row")?.remove();
+          },
+        }, "Dismiss"),
+      ),
+    ),
+  ));
+}
 
 /**
  * Until first-run setup is finished (design 14.3), every screen says so: the project the admin shows is the

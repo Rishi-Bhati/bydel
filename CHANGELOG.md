@@ -5,8 +5,14 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ## [Unreleased]
 
+### Added
+- **One-click and zero-config install paths**: rewritten `README.md` with admin screenshot, architecture diagram, SDK table, and three quick-start paths: "Deploy to Cloudflare" button (backed by a clean, ID-free `wrangler.toml` and `.dev.vars.example`), Docker (`docker run` / `docker compose` with GHCR publish + smoke-test workflow in `.github/workflows/docker.yml`), and zero-step local `npm install && npm run dev` (`scripts/dev-setup.mjs` creates `wrangler.jsonc`, mode-`0600` `.dev.vars`, and migrates local D1 automatically).
+- **Node/Docker auto-generated secrets**: the Node runtime (`platform/node/secrets.ts`) now generates missing `SESSION_SECRET`, `MANAGE_SECRET`, and `SECRETS_KEY` on first boot into `<data-dir>/bydel-secrets.json` (mode `0600`, never logged, reused across restarts) and supports `setup-code` and `reset-password` CLI subcommands.
+- **Built-in `/docs` discovery**: every fresh first start now prints or links `<instance-origin>/docs` in `install.sh`, `npm run dev`, Node/Docker first-boot logs, the first `/setup` screen, and a one-time notice in `/admin` after setup; `/docs` and `/docs/*` are included in `assets.run_worker_first`.
+
 ### Security
 
+- **First-run claim protection**: removed the well-known default admin password `bydel` so a stranger who finds a newly deployed URL cannot claim the instance. First sign-in now requires a 64-bit one-time setup code derived via HMAC-SHA256 from `SESSION_SECRET` (`src/setup-code.ts`), printed to install output and server logs, compared in constant time, rate-limited, atomically single-use under concurrent claims, never returned by any HTTP endpoint, and regenerated on `reset-password`.
 - Admin sign-in lockout & rate limiting: made login failure counting atomic in SQL (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`), added an atomic pre-secret attempt gate on both per-subject and global buckets (refunded on success) across login, password change, TOTP/recovery verification, and password-gated security routes so parallel bursts cannot outrun lockout, and grouped IPv6 clients by their canonical `/64` prefix (mapping `::ffff:` IPv4-mapped addresses to IPv4) across Worker and Node runtimes.
 - Updating a subscriber via `PATCH /api/admin/projects/:id/subscribers/:sid` or legacy `PATCH /api/admin/subscribers/:sid` now refuses setting a bounced, complained, manually suppressed, or erased address back to `subscribed` with `409 suppressed` without stamping consent.
 - Adding a subscriber by hand in the admin now refuses suppressed or erased addresses with `409 suppressed`, so a suppression can never be undone by re-adding the person.
@@ -15,6 +21,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Admin email preview sanitizer: validated every candidate URL in multi-URL `srcset` (preserving commas inside safe `data:image/*` base64 payloads) and `ping` attributes instead of only the leading URL.
 
 ### Fixed
+- Setup test email (`POST /api/admin/setup/test-email`) now records `category_id` / purpose as `"test"` instead of `"confirm"`.
 - Project-scoped send API key routes (`/api/admin/projects/:id/send-keys`, `/:keyId`, `/:keyId/revoke`) are now implemented with full per-project isolation and token scope enforcement (`read` for GET, `admin` for writes), matching `clients/admin-openapi.yaml` (which now also documents `categories` instead of `category_ids` and `admin` scope for subscriber writes).
 - `DELETE /api/admin/projects/:id/subscribers/:sid` and legacy `DELETE /api/admin/subscribers/:sid` now return `404 not_found` when no matching subscriber exists in that project (including cross-project IDs, missing IDs, and repeat DELETE calls) instead of `200 deleted: true`.
 - Device-code CLI sign-in (`bydel login --no-browser --label ...`) now carries the sanitized, HTML-escaped label (plus requested scope and project) through to the `/admin/cli-auth` approval form and minted token instead of defaulting to `"bydel CLI"`.

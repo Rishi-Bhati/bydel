@@ -259,9 +259,17 @@ function renderAuthStep() {
         el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Sign in"),
       ),
     );
+    const docsUrl = `${window.location.origin}/docs`;
     return [
       stepHeader(1, "Sign in to Bydel", "Only the person who installed this instance has its setup code. Enter it to begin."),
       form,
+      el(
+        "p",
+        { class: "prose-note" },
+        "Docs for this instance are at ",
+        el("a", { href: "/docs", target: "_blank", rel: "noopener" }, docsUrl),
+        ".",
+      ),
     ];
   }
 

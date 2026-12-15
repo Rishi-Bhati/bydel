@@ -1,76 +1,137 @@
 # Bydel
 
-Self-hosted, multi-project email engine for Cloudflare Workers and D1: subscribers, consent, and every
-kind of email your projects send.
+Self-hosted, multi-project email engine for Cloudflare Workers + D1 or Node + SQLite: signups, consent, campaigns, sequences, and transactional email from one deployment.
 
-> **Status: pre-alpha, not ready to deploy.** The code here is a working single-project newsletter engine that
-> is being turned into Bydel.
+[![CI](https://github.com/Rishi-Bhati/bydel/actions/workflows/ci.yml/badge.svg)](https://github.com/Rishi-Bhati/bydel/actions/workflows/ci.yml)
+[![Docker](https://github.com/Rishi-Bhati/bydel/actions/workflows/docker.yml/badge.svg)](https://github.com/Rishi-Bhati/bydel/pkgs/container/bydel)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
-## What it will do
+![Bydel admin overview](.github/assets/admin-overview.png)
 
-- Collect signups for many projects from one deployment: a hosted signup page, a drop-in website
-  form, and client libraries for apps. Each project's subscribers, consent and settings stay separate.
-- Confirmation emails (double opt-in) on or off, per instance, project or signup source.
-- Stable and beta channels, topics subscribers can turn off, and per-platform build facts for apps.
-- Send any category of email, named as you like: updates, promotions, marketing, important notices, misc,
-  release notes, and (later) one-to-one transactional email. Each category picks a type that sets its rules
-  (can people turn it off, does it need an unsubscribe link).
-- Write and send from an admin dashboard, with per-project senders, categories, layouts and templates.
-- Deliver through a connection of your choice: [Unsent](https://github.com/Rishi-Bhati/unsent) (recommended:
-  provider failover, per-provider limits, a delivery queue), Resend, Postmark, Amazon SES or SMTP.
-- Runs in your own Cloudflare account. No telemetry, nothing calls home.
+## Why Bydel
 
-## Development
+Running several apps, sites, or newsletters usually means either paying per-seat SaaS bills for each project or stitching together separate signup forms, unsubscribe links, and transactional mailers. Bydel gives you one self-hosted instance that keeps every project's subscribers, consent records, senders, templates, and delivery limits strictly isolated—with zero telemetry and no vendor lock-in.
 
-Needs Node.js 20 or later.
+## Features
+
+- **Multi-project isolation**: run many newsletters, apps, and products on one deployment with separate subscribers, consent histories, senders, categories, layouts, and custom project hosts.
+- **Flexible signups & consent**: hosted `/subscribe` pages, a drop-in `<script>` widget (`embed/v1.js`), and public API v1 for apps—with double opt-in configurable per instance, project, or signup source, plus stable/beta channels and per-topic opt-outs.
+- **Campaigns, sequences & transactional email**: draft, preview, schedule, and send campaigns; build multi-step drip sequences; or trigger one-to-one transactional emails through scoped per-project send API keys.
+- **Bring your own delivery provider**: built-in adapters for [Unsent](https://github.com/Rishi-Bhati/unsent) (with Cloudflare Service Binding or private Docker network support), Resend, Postmark, Amazon SES, SendGrid, Mailgun, SMTP, and a local Outbox for testing.
+- **Runs anywhere**: deploy serverless on Cloudflare Workers + D1 or run as a single container on Node.js + SQLite with zero external database dependencies.
+- **CLI & OpenAPI**: manage instances, projects, subscribers, and campaigns from the terminal (`@bydel/cli`) or against the documented OpenAPI 3.1 specs.
+
+## Quick start
+
+### Option 1: Cloudflare Workers (recommended)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Rishi-Bhati/bydel)
+
+The button creates a D1 database, asks for `SESSION_SECRET`, `MANAGE_SECRET`, and `SECRETS_KEY` (run `openssl rand -hex 32` three times), and deploys Bydel to your Cloudflare account. Keep your `SESSION_SECRET` or check **Workers & Pages → your Worker → Logs** for the first-run setup code.
+
+Prefer the terminal? One script creates the D1 database, generates secrets, runs migrations, and deploys:
 
 ```sh
+git clone https://github.com/Rishi-Bhati/bydel.git && cd bydel
+./install.sh
+```
+
+### Option 2: Docker (Node + SQLite)
+
+Start a container with a persistent volume—missing secrets are generated automatically into `/data/bydel-secrets.json` (mode `0600`):
+
+```sh
+docker run -d --name bydel -p 8787:8787 -v bydel-data:/data ghcr.io/rishi-bhati/bydel:latest
+docker logs bydel   # prints your one-time setup code and docs URL
+```
+
+Or use Docker Compose (includes an optional `--profile unsent` service):
+
+```sh
+docker compose up -d
+docker compose logs bydel
+```
+
+On a public server, run Bydel behind HTTPS and set `SITE_ORIGIN=https://mail.example.com` (plus `TRUST_PROXY=true` if behind a reverse proxy).
+
+### Option 3: Local development
+
+Requires Node.js 20 or later:
+
+```sh
+git clone https://github.com/Rishi-Bhati/bydel.git && cd bydel
 npm install
-npm run setup:config          # creates wrangler.jsonc (gitignored) from wrangler.example.jsonc
-npm run migrate:local         # local D1 in .bydel-data/ (set BYDEL_DATA_DIR to put it elsewhere)
-npm run dev                   # http://127.0.0.1:8787, admin at /admin
-npm run check                 # typecheck + repo rules
+npm run dev
 ```
 
-Local secrets go in `.dev.vars` (gitignored):
+`npm run dev` creates `wrangler.jsonc`, generates `.dev.vars` (mode `0600`), migrates the local D1 database in `.bydel-data/`, prints your one-time setup code, and starts Bydel at `http://127.0.0.1:8787`.
+
+## What happens next
+
+1. **Copy the one-time setup code** printed by `./install.sh`, `npm run dev`, `docker logs`, or Cloudflare Workers Logs (you can also run `npm run setup-code` locally or `docker exec bydel node dist-node/server.mjs setup-code`).
+2. **Open `<your-instance-origin>/setup`** and sign in with the setup code to set your own admin password (12+ characters). The code is single-use and stops working immediately once claimed.
+3. **Configure your instance**: name your instance and public URL, add a delivery connection (or keep `outbox` to test locally), and create your first project from a preset (`newsletter`, `release`, or `empty`).
+4. **Send a test email and finish**: `/setup` locks itself (`410 Gone`) and hands you off to `/admin`.
+
+## Documentation
+
+- **User guide**: read [`guide/README.md`](guide/README.md) in this repository.
+- **Built-in `/docs`**: every running Bydel instance serves the same user guide at `<your-instance-origin>/docs`.
+
+## Client libraries, embed & CLI
+
+| Package | Path | What it provides | License |
+|---|---|---|---|
+| Drop-in form | [`embed/`](embed/) | Shadow-DOM `<script>` signup widget (`embed/v1.js`) served from your instance | AGPL-3.0-only |
+| TypeScript / React | [`clients/typescript/`](clients/typescript/) | Public API v1 client, offline queue, prompt state machine, and React component | MIT |
+| Kotlin / Android | [`clients/kotlin/`](clients/kotlin/) | Public API v1 client for JVM & Android (API 21+) | MIT |
+| Rust | [`clients/rust/`](clients/rust/) | Public API v1 client with optional `ureq` HTTP transport | AGPL-3.0-only |
+| CLI | [`clients/cli/`](clients/cli/) | `@bydel/cli` (`bydel`) for admin automation and device-code login | AGPL-3.0-only |
+| Contracts & specs | [`clients/`](clients/) | [`SPEC.md`](clients/SPEC.md), [`openapi.yaml`](clients/openapi.yaml), [`admin-openapi.yaml`](clients/admin-openapi.yaml), and conformance fixtures | AGPL-3.0-only |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Apps["Websites, Apps & CLI<br/>(embed/v1.js, SDKs, REST)"] --> Runtime
+  Admin["Operator<br/>(/setup, /admin, /docs)"] --> Runtime
+
+  subgraph Runtime["Bydel (Cloudflare Worker or Node.js)"]
+    API["Public API v1 & Admin API"]
+    Data["Scoped Data Layer (src/data/)"]
+    Delivery["Delivery Pipeline & Cron"]
+    API --> Data
+    Delivery --> Data
+  end
+
+  Data --> DB[("Cloudflare D1 or SQLite")]
+  Delivery --> Providers["Unsent · Resend · Postmark<br/>SES · SendGrid · Mailgun · SMTP · Outbox"]
+  Providers --> Inbox["Subscribers"]
+```
+
+## Security
+
+- **Protected first-run claim**: fresh instances have no default password. First sign-in requires a 64-bit one-time setup code derived from `SESSION_SECRET` (`HMAC-SHA256`), compared in constant time, rate-limited, single-use under concurrent requests, and never returned by any HTTP endpoint. Forgot your password? `npm run reset-password:remote` (or `reset-password:local` / `node dist-node/server.mjs reset-password`) clears it and derives a fresh code.
+- **Admin hardening**: PBKDF2 password hashing, optional TOTP two-factor authentication with atomic replay protection and single-use recovery codes, `HttpOnly`/`Secure`/`SameSite=Strict` sessions with idle & absolute timeouts, and login lockout.
+- **Secrets & outbound safety**: delivery credentials are encrypted at rest with AES-256-GCM (`SECRETS_KEY`); the Node runtime resolves and pins outbound hosts against IANA special-purpose/private ranges to prevent SSRF and DNS rebinding.
+- **Signup abuse controls**: per-project Turnstile verification, honeypot and timing checks, confirmation throttling, rate-limit tiers, automatic attack mode, and disposable-domain filtering.
+- **Strict headers & repo rules**: strict CSP (`frame-ancestors 'none'`, no `unsafe-inline`) on `/admin` and `/setup`; `npm run check` enforces data-layer isolation (`env.DB` only in `src/data/`) and blocks accidental commits of account IDs, database IDs, or local paths.
+
+## Contributing
+
+Contributions are welcome. Before opening a pull request, make sure the checks and tests pass and sign off your commits (`git commit -s`):
 
 ```sh
-SESSION_SECRET=...            # openssl rand -hex 32
-MANAGE_SECRET=...             # openssl rand -hex 32
-SECRETS_KEY=...               # openssl rand -hex 32 (AES-256-GCM key for connection secrets; falls back to SESSION_SECRET with a warning)
-MAIL_MODE=outbox
-SITE_ORIGIN=http://127.0.0.1:8787
+npm run check
+npm test
+npm run test:node
+npm run test:install
 ```
-
-## Admin password
-
-Every new instance starts with the admin password **`bydel`**. The first sign-in at `/admin` asks for a new
-password (at least 12 characters), and nothing else in the admin works until it is set. Changing it signs out
-every other session.
-
-Set your own password right after the first deploy: until you do, anyone who finds the address can sign in
-with the default.
-
-Forgot it? `npm run reset-password:remote` (or `reset-password:local`) puts the instance back on the default
-password, so sign in and set a new one at once.
-
-## Repo rules
-
-`npm run check:rules` (also run in CI) keeps the repo safe to publish: no Cloudflare account or database ids,
-no concrete `workers.dev` hosts, no local machine paths, and only the data layer may touch the database. If you
-run your own instance, put the names of your own projects and domains in a gitignored `.operator-denylist`
-file (one per line) so they can never be committed by accident.
 
 ## License
 
-Bydel is free software under the **GNU Affero General Public License v3.0** (AGPL-3.0-only). See
-[LICENSE](LICENSE).
+Bydel is free software licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [LICENSE](LICENSE).
 
-- You can use, self-host, change and share it, for free, including for commercial work.
-- If you change Bydel and let other people use your changed version, including only over the network as a
-  hosted service, you must offer them the source code of your version under the same license.
-- Client libraries that apps and websites embed (`clients/`, added later) are MIT licensed, so any app or
-  website can use them whatever its own license is.
-
-Copyright (c) 2026 Rishi Bhati. The admin fonts are under the SIL Open Font License 1.1
-([details](public/admin/fonts/README.md)).
+- The TypeScript (`clients/typescript/LICENSE`) and Kotlin (`clients/kotlin/LICENSE`) client libraries are **MIT** licensed so apps and websites can embed them regardless of their own license.
+- The Rust client (`clients/rust/`) and CLI (`clients/cli/`) are **AGPL-3.0-only**.
+- Admin fonts are licensed under the SIL Open Font License 1.1 ([details](public/admin/fonts/README.md)).

@@ -1,9 +1,9 @@
 // Creates wrangler.jsonc from wrangler.example.jsonc if it does not exist yet, and makes sure
 // an existing wrangler.jsonc has everything this version of Bydel needs.
 //
-// Currently managed key: assets.run_worker_first = ["/admin", "/admin/*", "/setup", "/setup/*"].
-// Without it the assets layer answers /admin/* and /setup/* before the Worker, so /setup is a
-// 404 and the admin security headers rely on public/_headers alone (design 14.3, 17.6).
+// Currently managed key: assets.run_worker_first = ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"].
+// Without it the assets layer answers /admin/*, /setup/* and /docs/* before the Worker, so /setup
+// is a 404 and security headers rely on public/_headers alone (design 14.3, 14.8, 17.6).
 // Run `npm run setup:config` after upgrading an existing deployment.
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureRunWorkerFirst, REQUIRED_RUN_WORKER_FIRST } from "./lib/wrangler-config.mjs";
