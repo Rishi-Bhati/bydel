@@ -4,13 +4,21 @@ Every Bydel instance serves two public entry pages at the root of its domain: a 
 
 ## The root landing page (`/`)
 
-Visiting the root address of your instance (for example `https://mail.example.com/`) shows a short, static, script-free landing page containing:
+Visiting the root address of your instance (for example `https://mail.example.com/`) shows a short, static, script-free landing page that matches the hosted subscribe and preferences pages, in light and dark mode. From top to bottom it contains:
 
-- Your instance name (or a custom plain-text title up to 120 characters) and a short line of text (default: "Subscribe for updates or manage your email preferences.", up to 280 characters).
-- A **Subscribe** button linking to the resolved project's `/subscribe` page.
-- A **Manage** link opening `{p}/manage` (without a `?t=...` token, `/manage` shows an info page explaining how to open the personal preferences link at the bottom of any recent email, plus a link to subscribe).
-- A **Docs** link to the built-in user guide at `/docs`.
-- A permanent **"Built with Bydel"** footer (which also appears on hosted `/subscribe`, `/subscribe/confirm`, `/manage` and `/unsubscribe` pages).
+- A header with your instance name.
+- A hero with your instance name (or a custom plain-text title up to 120 characters), a short line of text (up to 280 characters) and a **Subscribe** button linking to the resolved project's `/subscribe` page.
+- A **Start here** row of cards:
+  - **Subscribe**, linking to `/subscribe`.
+  - **Manage subscription**, opening `{p}/manage`. Without a `?t=...` token, `/manage` shows an info page explaining how to open the personal preferences link at the bottom of any recent email, plus a link to subscribe.
+  - **Docs**, linking to the built-in user guide at `/docs`.
+- A short **How it works** strip: Subscribe, Get updates, Stay in control.
+- **Public lists**, only when at least one project is shown on the landing page (see below). With no listed projects the section is left out.
+- A permanent **"Built with Bydel"** footer (which also appears on hosted `/subscribe`, `/subscribe/confirm`, `/manage` and `/unsubscribe` pages), with a note that the page uses no scripts or tracking.
+
+The page loads only its own stylesheet and fonts from your instance: no external images, fonts or trackers.
+
+When you have not set a custom line of text, the default line matches the links you show: "Subscribe for updates or manage your email preferences." with both Subscribe and Manage on, "Subscribe for updates by email." with only Subscribe, "Manage your email preferences." with only Manage, and "Updates by email." with neither. A custom line of text is always shown exactly as you wrote it.
 
 ### Project visibility
 
@@ -22,7 +30,7 @@ In the admin UI, open **Instance** and expand **Advanced** at the bottom to reac
 
 - turn **Show public landing page at `/`** off (when off, `/` returns a `302` redirect to the resolved project's `/subscribe` page),
 - set a custom **Title** and **Line of text**, and
-- individually toggle the **Subscribe button**, **Manage subscription link** and **Docs link**.
+- individually toggle the **Subscribe button**, **Manage subscription link** and **Docs link**. Turning one off removes it everywhere on the page: the hero button, its card and its step in **How it works** (the strip is left out when fewer than two steps remain). With all three off, the page shows only the hero and the footer.
 
 The **"Built with Bydel"** footer is always shown.
 

@@ -1,9 +1,9 @@
 /**
  * Public landing page at `/` (design/14-self-hosting.md 14.8).
  *
- * - Serves a short, static, accessible landing page at `/` with the instance name, one line of
- *   text, Subscribe/Manage/Docs links for the resolved project, and the permanent "Built with Bydel"
- *   footer.
+ * - Serves a short, static, accessible landing page at `/` (header, hero, Subscribe/Manage/Docs
+ *   cards, a "How it works" strip, optional public lists) for the resolved project, with the
+ *   permanent "Built with Bydel" footer. Rendering lives in `src/home-page.ts`.
  * - When turned off in instance settings (`defaults.landing_page.enabled === false`), returns null
  *   so `/` falls back to the 302 redirect to the resolved project's `/subscribe`.
  * - Privacy: never lists project names unless an admin explicitly turned on `list_on_home` for that
