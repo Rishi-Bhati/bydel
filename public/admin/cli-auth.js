@@ -37,6 +37,12 @@ const hasInvalidRedirectUri = Boolean(redirectUri && !isValidLocalhostRedirectUr
 const isCallbackMode = Boolean(!hasInvalidRedirectUri && redirectUri && state && codeChallenge);
 
 const statusEl = document.getElementById("cli-auth-status");
+const statusTextEl = document.getElementById("cli-auth-status-text");
+const statusCodeEl = document.getElementById("cli-auth-status-code");
+const signinErrorEl = document.getElementById("cli-signin-error");
+const signinBtn = document.getElementById("cli-signin-btn");
+const approveBtn = document.getElementById("cli-approve-btn");
+const passwordInput = document.getElementById("cli-password");
 const subtitleEl = document.getElementById("cli-auth-subtitle");
 const signinForm = document.getElementById("cli-signin-form");
 const totpRow = document.getElementById("cli-totp-row");
@@ -47,15 +53,66 @@ const scopeSelect = document.getElementById("cli-scope");
 const projectSelect = document.getElementById("cli-project");
 const denyBtn = document.getElementById("cli-deny-btn");
 
-function showStatus(msg) {
+// Page-level notice above the form card. Errors are announced at once (role="alert"); confirmations and
+// neutral notices are polite (role="status"). The role is set before the text so the change is announced.
+function showStatus(msg, kind = "error", code = "") {
   if (!statusEl) return;
-  statusEl.textContent = msg;
+  statusEl.classList.toggle("is-error", kind === "error");
+  statusEl.classList.toggle("is-ok", kind === "ok");
+  statusEl.setAttribute("role", kind === "error" ? "alert" : "status");
+  if (statusTextEl) statusTextEl.textContent = msg;
+  if (statusCodeEl) {
+    statusCodeEl.textContent = code ? `Error code: ${code}` : "";
+    statusCodeEl.hidden = !code;
+  }
   statusEl.hidden = false;
 }
 
 function hideStatus() {
   if (!statusEl) return;
   statusEl.hidden = true;
+}
+
+// Sign-in failures sit inside the sign-in form, next to the fields they are about (like the main sign-in).
+function showSigninError(msg) {
+  if (signinErrorEl) signinErrorEl.textContent = msg;
+}
+
+// One request at a time: the buttons stay disabled and busy until the request settles, so a double click
+// cannot spend a recovery code twice, add a second lockout strike, or approve a device twice.
+function setBusy(buttons, busy) {
+  for (const btn of buttons) {
+    if (!btn) continue;
+    btn.disabled = busy;
+    if (busy) btn.setAttribute("aria-busy", "true");
+    else btn.removeAttribute("aria-busy");
+  }
+}
+
+// Plain-English text for the approve and deny endpoints' error codes. Unknown codes fall back to a generic
+// line and the raw code is shown underneath, so it can still be quoted when asking for help.
+const APPROVAL_ERRORS = {
+  session_required: "Your admin session has ended. Reload this page and sign in again.",
+  unauthorized: "Your admin session has ended. Reload this page and sign in again.",
+  forbidden: "This request was refused. Reload this page and try again.",
+  rate_limited: "Too many attempts. Wait a minute and try again.",
+  invalid_body: "The request could not be read. Reload this page and try again.",
+  invalid_user_code: "Enter the 8-character code shown in your terminal, like ABCD-1234.",
+  not_found: "No waiting request matches that code. Check the code in your terminal.",
+  expired_token: "That request has expired. Run the sign-in command in your terminal again.",
+  code_already_used: "That request was already approved or denied. Run the sign-in command again for a new one.",
+  invalid_scope: "Choose a permission scope from the list.",
+  unknown_project: "That project no longer exists. Choose another project or All projects.",
+  invalid_expires_in: "Choose an expiry from the list.",
+  invalid_redirect_uri: "The CLI sent an invalid callback. Run the sign-in command in your terminal again.",
+  invalid_state: "The CLI sent an invalid request. Run the sign-in command in your terminal again.",
+  invalid_code_challenge: "The CLI sent an invalid request. Run the sign-in command in your terminal again.",
+  invalid_code_challenge_method: "The CLI sent an invalid request. Run the sign-in command in your terminal again.",
+};
+
+function showApprovalError(prefix, code) {
+  const known = APPROVAL_ERRORS[code];
+  showStatus(known || `${prefix} Try again.`, "error", known ? "" : code || "unknown_error");
 }
 
 async function apiJson(path, opts = {}) {
@@ -105,26 +162,28 @@ async function showApproveForm() {
 
 async function init() {
   if (hasInvalidRedirectUri) {
-    showStatus("Invalid callback URL: only local loopback HTTP callbacks are allowed.");
+    showStatus("Invalid callback URL: only local loopback HTTP callbacks are allowed.", "error");
     return;
   }
   const { data } = await apiJson("/api/admin/session");
   if (data.ok && data.admin) {
     if (data.must_change_password) {
-      showStatus("Change the default admin password in /admin before authorizing CLI tokens.");
+      showStatus("Change the default admin password in /admin before authorizing CLI tokens.", "info");
       return;
     }
     await showApproveForm();
   } else {
     if (signinForm) signinForm.hidden = false;
+    passwordInput?.focus?.();
   }
 }
 
 if (signinForm) {
   signinForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (signinBtn?.disabled) return;
     hideStatus();
-    const passwordInput = document.getElementById("cli-password");
+    showSigninError("");
     const codeInput = document.getElementById("cli-totp");
     const password = passwordInput?.value || "";
     // Same routing as the main sign-in (auth-code.js): six digits are an authenticator code, anything
@@ -133,33 +192,42 @@ if (signinForm) {
     const payload = { password, ...(codeShown ? secondFactorPayload(codeInput?.value) : {}) };
     passwordInput?.removeAttribute("aria-invalid");
     codeInput?.removeAttribute("aria-invalid");
-    const { status, data } = await apiJson("/api/admin/login", { method: "POST", body: payload });
-    if (!data.ok) {
-      const outcome = describeLoginError({ code: data.error || "unknown_error", status, firstPrompt: !codeShown });
-      showStatus(outcome.message);
-      if (outcome.needsCode && totpRow) {
-        totpRow.hidden = false;
-        codeInput?.setAttribute("aria-invalid", outcome.codeInvalid ? "true" : "false");
-        if (outcome.passwordInvalid) passwordInput?.setAttribute("aria-invalid", "true");
-        codeInput?.select?.();
-        codeInput?.focus?.();
-      } else {
-        passwordInput?.setAttribute("aria-invalid", "true");
-        passwordInput?.focus?.();
+    setBusy([signinBtn], true);
+    try {
+      const { status, data } = await apiJson("/api/admin/login", { method: "POST", body: payload });
+      if (!data.ok) {
+        const outcome = describeLoginError({ code: data.error || "unknown_error", status, firstPrompt: !codeShown });
+        showSigninError(outcome.message);
+        if (outcome.needsCode && totpRow) {
+          totpRow.hidden = false;
+          codeInput?.setAttribute("aria-invalid", outcome.codeInvalid ? "true" : "false");
+          if (outcome.passwordInvalid) passwordInput?.setAttribute("aria-invalid", "true");
+          codeInput?.select?.();
+          codeInput?.focus?.();
+        } else {
+          passwordInput?.setAttribute("aria-invalid", "true");
+          passwordInput?.select?.();
+          passwordInput?.focus?.();
+        }
+        return;
       }
-      return;
+      if (data.must_change_password) {
+        // Signed in, but nothing can be authorized yet: hide the form so it is not submitted again.
+        signinForm.hidden = true;
+        showStatus("Change the default admin password in /admin before authorizing CLI tokens.", "info");
+        return;
+      }
+      await showApproveForm();
+    } finally {
+      setBusy([signinBtn], false);
     }
-    if (data.must_change_password) {
-      showStatus("Change the default admin password in /admin before authorizing CLI tokens.");
-      return;
-    }
-    await showApproveForm();
   });
 }
 
 if (approveForm) {
   approveForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (approveBtn?.disabled) return;
     hideStatus();
     const label = document.getElementById("cli-label")?.value || "bydel CLI";
     const scope = scopeSelect?.value || "draft";
@@ -167,14 +235,43 @@ if (approveForm) {
     const expiresRaw = document.getElementById("cli-expires")?.value || "";
     const expiresIn = expiresRaw ? Number.parseInt(expiresRaw, 10) : null;
 
-    if (isCallbackMode) {
-      const { data } = await apiJson("/api/admin/cli-auth/approve", {
+    setBusy([approveBtn, denyBtn], true);
+    let leaving = false;
+    try {
+      if (isCallbackMode) {
+        const { data } = await apiJson("/api/admin/cli-auth/approve", {
+          method: "POST",
+          body: {
+            redirect_uri: redirectUri,
+            state,
+            code_challenge: codeChallenge,
+            code_challenge_method: codeChallengeMethod,
+            label,
+            scope,
+            project_id: projectId,
+            expires_in: expiresIn,
+          },
+        });
+        if (!data.ok) {
+          showApprovalError("Authorization failed.", data.error);
+          return;
+        }
+        if (!isValidLocalhostRedirectTarget(data.redirect_to)) {
+          showStatus("Refused redirect to non-loopback callback URL.", "error");
+          return;
+        }
+        showStatus("Authorized. Returning you to the CLI…", "ok");
+        // Keep the buttons disabled while the browser leaves for the CLI callback.
+        leaving = true;
+        window.location.assign(data.redirect_to);
+        return;
+      }
+
+      const userCode = userCodeInput?.value || "";
+      const { data } = await apiJson("/api/admin/cli-auth/device/approve", {
         method: "POST",
         body: {
-          redirect_uri: redirectUri,
-          state,
-          code_challenge: codeChallenge,
-          code_challenge_method: codeChallengeMethod,
+          user_code: userCode,
           label,
           scope,
           project_id: projectId,
@@ -182,62 +279,60 @@ if (approveForm) {
         },
       });
       if (!data.ok) {
-        showStatus(`Authorization failed: ${data.error || "unknown_error"}`);
+        showApprovalError("Approval failed.", data.error);
+        if (data.error === "invalid_user_code" || data.error === "not_found") {
+          userCodeInput?.setAttribute("aria-invalid", "true");
+          userCodeInput?.focus?.();
+        }
         return;
       }
-      if (!isValidLocalhostRedirectTarget(data.redirect_to)) {
-        showStatus("Refused redirect to non-loopback callback URL.");
-        return;
-      }
-      showStatus("Authorized! Redirecting back to CLI...");
-      window.location.assign(data.redirect_to);
-      return;
+      userCodeInput?.removeAttribute("aria-invalid");
+      approveForm.hidden = true;
+      showStatus("Device authorized. You can close this tab and return to your terminal.", "ok");
+    } finally {
+      if (!leaving) setBusy([approveBtn, denyBtn], false);
     }
-
-    const userCode = userCodeInput?.value || "";
-    const { data } = await apiJson("/api/admin/cli-auth/device/approve", {
-      method: "POST",
-      body: {
-        user_code: userCode,
-        label,
-        scope,
-        project_id: projectId,
-        expires_in: expiresIn,
-      },
-    });
-    if (!data.ok) {
-      showStatus(`Approval failed: ${data.error || "unknown_error"}`);
-      return;
-    }
-    approveForm.hidden = true;
-    showStatus("Device authorized. You can close this tab and return to your terminal.");
   });
 }
 
 if (denyBtn) {
   denyBtn.addEventListener("click", async () => {
+    if (denyBtn.disabled) return;
     hideStatus();
     if (isCallbackMode) {
       if (!isValidLocalhostRedirectUri(redirectUri)) {
-        showStatus("Refused redirect to non-loopback callback URL.");
+        showStatus("Refused redirect to non-loopback callback URL.", "error");
         return;
       }
+      // Keep both buttons disabled while the browser leaves for the CLI callback.
+      setBusy([approveBtn, denyBtn], true);
       const target = `${redirectUri}?error=access_denied&state=${encodeURIComponent(state)}`;
       window.location.assign(target);
       return;
     }
     const userCode = userCodeInput?.value || "";
-    const { data } = await apiJson("/api/admin/cli-auth/device/deny", {
-      method: "POST",
-      body: { user_code: userCode },
-    });
-    if (!data.ok) {
-      showStatus(`Deny failed: ${data.error || "unknown_error"}`);
-      return;
+    setBusy([approveBtn, denyBtn], true);
+    try {
+      const { data } = await apiJson("/api/admin/cli-auth/device/deny", {
+        method: "POST",
+        body: { user_code: userCode },
+      });
+      if (!data.ok) {
+        showApprovalError("Deny failed.", data.error);
+        return;
+      }
+      if (approveForm) approveForm.hidden = true;
+      showStatus("Authorization request denied.", "ok");
+    } finally {
+      setBusy([approveBtn, denyBtn], false);
     }
-    if (approveForm) approveForm.hidden = true;
-    showStatus("Authorization request denied.");
   });
 }
+
+// Coming back with the browser's Back button restores this page from cache with the buttons still disabled
+// from the redirect above; turn them back on.
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) setBusy([signinBtn, approveBtn, denyBtn], false);
+});
 
 init();

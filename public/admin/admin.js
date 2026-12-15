@@ -104,7 +104,7 @@ function renderLogin() {
   const errEl = el("div", { class: "field-error", id: "login-error", role: "alert" }, state.loginError || "");
   const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Sign in");
   // Second step when two-factor sign-in is on (S4): a 6-digit app code, or one of the recovery codes.
-  const codeInput = el("input", { id: "login-code", type: "text", inputmode: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false });
+  const codeInput = el("input", { id: "login-code", class: "mono", type: "text", inputmode: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false });
   const codeField = fieldWrap("login-code", "Code from your authenticator app", codeInput, "Or one of your recovery codes.");
   codeField.hidden = !state.loginNeedsCode;
 
@@ -116,6 +116,7 @@ function renderLogin() {
         e.preventDefault();
         if (!pwInput.value) { errEl.textContent = "Enter the admin password."; pwInput.setAttribute("aria-invalid", "true"); pwInput.focus(); return; }
         submitBtn.disabled = true;
+        submitBtn.setAttribute("aria-busy", "true");
         errEl.textContent = "";
         pwInput.removeAttribute("aria-invalid");
         try {
@@ -149,6 +150,7 @@ function renderLogin() {
           pwInput.select();
         } finally {
           submitBtn.disabled = false;
+          submitBtn.removeAttribute("aria-busy");
         }
       },
     },
@@ -182,8 +184,8 @@ function renderPasswordChange() {
   const currentInput = el("input", { id: "pw-current", type: "password", autocomplete: "current-password", required: true });
   const newInput = el("input", { id: "pw-new", type: "password", autocomplete: "new-password", minlength: "12", required: true, "aria-describedby": "pw-new-hint" });
   const repeatInput = el("input", { id: "pw-repeat", type: "password", autocomplete: "new-password", minlength: "12", required: true });
-  const codeInput = el("input", { id: "pw-code", type: "text", inputmode: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false, placeholder: "123456 or recovery code" });
-  const codeField = fieldWrap("pw-code", "Authenticator or recovery code", codeInput, "Required because two-factor sign-in is on.");
+  const codeInput = el("input", { id: "pw-code", class: "mono", type: "text", inputmode: "text", autocomplete: "one-time-code", maxlength: 32, spellcheck: false });
+  const codeField = fieldWrap("pw-code", "Code from your authenticator app", codeInput, "Or one of your recovery codes. Required because two-factor sign-in is on.");
   codeField.hidden = !state.totpEnabled;
   const errEl = el("div", { class: "field-error", role: "alert" }, "");
   const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, required ? "Set password" : "Change password");
@@ -197,9 +199,11 @@ function renderPasswordChange() {
         e.preventDefault();
         errEl.textContent = "";
         currentInput.removeAttribute("aria-invalid");
+        newInput.removeAttribute("aria-invalid");
+        repeatInput.removeAttribute("aria-invalid");
         codeInput.removeAttribute("aria-invalid");
-        if (newInput.value.length < 12) { errEl.textContent = PASSWORD_ERRORS.password_too_short; newInput.focus(); return; }
-        if (newInput.value !== repeatInput.value) { errEl.textContent = "The two new passwords do not match."; repeatInput.focus(); return; }
+        if (newInput.value.length < 12) { errEl.textContent = PASSWORD_ERRORS.password_too_short; newInput.setAttribute("aria-invalid", "true"); newInput.focus(); return; }
+        if (newInput.value !== repeatInput.value) { errEl.textContent = "The two new passwords do not match."; repeatInput.setAttribute("aria-invalid", "true"); repeatInput.focus(); return; }
         const codeRaw = codeInput.value.trim();
         if (!codeField.hidden && !codeRaw) {
           errEl.textContent = PASSWORD_ERRORS.totp_required;
@@ -209,6 +213,7 @@ function renderPasswordChange() {
         }
         const second = secondFactorPayload(codeRaw);
         submitBtn.disabled = true;
+        submitBtn.setAttribute("aria-busy", "true");
         try {
           const res = await api("/password", {
             method: "POST",
@@ -240,13 +245,19 @@ function renderPasswordChange() {
             codeInput.select();
             codeInput.focus();
           } else if (err.code === "invalid_password") {
+            // Same as the Sign-in screen (markFailedFields): a wrong password is cleared, not kept.
             currentInput.setAttribute("aria-invalid", "true");
-            currentInput.select();
+            currentInput.value = "";
             currentInput.focus();
+          } else if (err.code === "password_too_short" || err.code === "password_too_long" || err.code === "password_not_new") {
+            newInput.setAttribute("aria-invalid", "true");
+            newInput.select();
+            newInput.focus();
           }
           errEl.textContent = PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
         } finally {
           submitBtn.disabled = false;
+          submitBtn.removeAttribute("aria-busy");
         }
       },
     },
@@ -419,12 +430,17 @@ function render() {
   const title = screen.title ? screen.title() : screen.label;
   document.title = `${title}${state.route.scope === "project" && p ? ` · ${p.name}` : ""} · Bydel admin`;
   const canvas = el("main", { class: "canvas", id: "main", tabindex: "-1" });
-  const banner = setupBanner();
-  if (banner) canvas.appendChild(banner);
   if (state.route.scope === "project" && !state.projectId) {
     canvas.appendChild(el("div", { class: "skel" }));
   } else {
     screen.render(canvas);
+  }
+  // The setup banner goes under the screen's page header, so the <h1> stays first on the page.
+  const banner = setupBanner();
+  if (banner) {
+    const head = canvas.querySelector(".row-head");
+    if (head) head.after(banner);
+    else canvas.prepend(banner);
   }
   state.switcherOpen = false;
   appEl.replaceChildren(el("div", { class: "shell" }, buildTopbar(), buildRail(), canvas));
@@ -441,11 +457,13 @@ export function setupBanner() {
   if (!inst || inst.setup_done_at) return null;
   const pid = "default";
   const defaultName = state.projects?.find((p) => p.id === pid)?.name || "Bydel";
-  return row("SETUP", el("div", { class: "alert is-warn", role: "status", id: "setup-banner" },
+  // A labelled region, not a live region: it is rebuilt on every render and must not be re-announced on every
+  // navigation. Its link is a secondary button so it never competes with the screen's own primary action.
+  return row("SETUP", el("div", { class: "alert is-warn", role: "region", "aria-label": "First-run setup", id: "setup-banner" },
     el("div", { class: "stack-sm" },
       el("p", { class: "alert-title" }, "First-run setup is not finished"),
       el("p", { class: "prose-note" }, `The project "${defaultName}" is the built-in default project, created with the instance. Setup gives it its real name and sender address, adds the delivery connection and sets the public URL.`),
-      el("div", { class: "btn-group" }, el("a", { class: "btn btn-primary btn-sm", href: "/setup" }, "Continue setup")),
+      el("div", { class: "btn-group" }, el("a", { class: "btn btn-sm", href: "/setup" }, "Continue setup")),
     ),
   ), { node: "wait" });
 }

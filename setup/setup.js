@@ -278,6 +278,8 @@ function renderAuthStep() {
         state.errorField = null;
         if (nextPw.value !== confirmPw.value) {
           state.error = "Passwords do not match.";
+          // Marks the confirm field invalid and moves focus to it (see the end of render()).
+          state.errorField = "confirm-pw";
           render();
           return;
         }

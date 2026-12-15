@@ -420,7 +420,8 @@ export function renderEmailVolumeChart(container, series, { granularity = "day",
   if (legendEl) {
     // Native replaceChildren() turns null into the text "null", so drop absent items first.
     legendEl.replaceChildren(...[
-      el("span", { class: "legend-item legend-total" }, "Handed ", el("b", {}, fmt(totals.total)), ":"),
+      // The colon sits inside <b> so .legend-item's flex gap does not open a space before it ("Handed 3:").
+      el("span", { class: "legend-item" }, "Handed ", el("b", {}, `${fmt(totals.total)}:`)),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-vol-delivered", "aria-hidden": "true" }), "Delivered ", el("b", {}, fmt(totals.delivered))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch", "aria-hidden": "true" }), "No result yet ", el("b", {}, fmt(totals.handed))),
       el("span", { class: "legend-item" }, el("span", { class: "legend-swatch is-fail", "aria-hidden": "true" }), "Bounced/compl. ", el("b", {}, fmt(totals.bounced))),

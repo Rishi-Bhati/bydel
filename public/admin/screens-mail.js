@@ -332,7 +332,8 @@ function renderSubscribersResults() {
             : "The first ones arrive from the signup form. Integrate has the hosted form link and snippets; you can also add someone who already agreed by hand.",
           action: el("div", { class: "btn-group" },
             el("a", { class: "btn btn-sm", href: href("integrate") }, "Open Integrate"),
-            addSubscriberButton({ small: true, id: "sub-add-empty" }),
+            // Secondary here: the page header's "Add subscriber" is the one primary action on this screen.
+            addSubscriberButton({ small: true, primary: false, id: "sub-add-empty" }),
           ),
         })));
     return;
@@ -362,8 +363,8 @@ function renderSubscribersResults() {
   resultsSlot.replaceChildren(row(`${d.page}/${totalPages}`, el("div", {}, table, pager)));
 }
 
-function addSubscriberButton({ small = false, id = "sub-add" } = {}) {
-  const btn = el("button", { type: "button", id, class: `btn btn-primary${small ? " btn-sm" : ""}`, onClick: () => openAddSubscriberDrawer(btn) }, icon("plus"), "Add subscriber");
+function addSubscriberButton({ small = false, primary = true, id = "sub-add" } = {}) {
+  const btn = el("button", { type: "button", id, class: `btn${primary ? " btn-primary" : ""}${small ? " btn-sm" : ""}`, onClick: () => openAddSubscriberDrawer(btn) }, icon("plus"), "Add subscriber");
   return btn;
 }
 
@@ -386,10 +387,12 @@ function openAddSubscriberDrawer(trigger) {
     e.preventDefault();
     errEl.textContent = "";
     emailInput.removeAttribute("aria-invalid");
+    consent.removeAttribute("aria-invalid");
     const email = emailInput.value.trim();
     if (!email || !emailInput.checkValidity()) { errEl.textContent = ADD_SUB_ERRORS.invalid_email; emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); return; }
-    if (!consent.checked) { errEl.textContent = "Confirm that this person agreed to get email from this project."; consent.focus(); return; }
+    if (!consent.checked) { errEl.textContent = "Confirm that this person agreed to get email from this project."; consent.setAttribute("aria-invalid", "true"); consent.focus(); return; }
     saveBtn.disabled = true;
+    saveBtn.setAttribute("aria-busy", "true");
     try {
       await papi("/subscribers", { method: "POST", body: { email, name: nameInput.value.trim() || undefined, channel } });
       toast(`${email} added.`, "success");
@@ -402,7 +405,7 @@ function openAddSubscriberDrawer(trigger) {
     } catch (err) {
       errEl.textContent = ADD_SUB_ERRORS[err.code] || errText(err, "Could not add the subscriber");
       if (err.code === "invalid_email" || err.code === "subscriber_exists" || err.code === "suppressed") { emailInput.setAttribute("aria-invalid", "true"); emailInput.focus(); }
-    } finally { saveBtn.disabled = false; }
+    } finally { saveBtn.disabled = false; saveBtn.removeAttribute("aria-busy"); }
   } },
     fieldWrap("add-sub-email", "Email", emailInput),
     fieldWrap("add-sub-name", "Name", nameInput),
@@ -623,12 +626,14 @@ export function renderCampaignComposer(canvas) {
     }
   };
   const emptyAudienceAlert = comp.emptyAudience && (c.status === "draft" || c.status === "cancelled")
-    ? el("div", { class: "alert is-warn", role: "alertdialog", "aria-labelledby": "c-empty-title", "aria-describedby": "c-empty-body" },
+    // An inline warning, not a dialog: a labelled region (no focus trap is implied). Focus moves to "Keep as
+    // draft", which carries the explanation as its description, so it is read out on arrival.
+    ? el("div", { class: "alert is-warn", role: "region", "aria-labelledby": "c-empty-title" },
       el("div", { class: "stack-sm" },
         el("p", { class: "alert-title", id: "c-empty-title" }, "Nobody will receive this campaign"),
         el("p", { class: "prose-note", id: "c-empty-body" }, `The audience has 0 confirmed subscribers${c.audience && c.audience !== "all" ? ` in "${audienceLabel(c.audience)}"` : ""}${c.platform ? ` on ${c.platform}` : ""}. Queueing now sends 0 emails, and people who confirm later are not added.`),
         el("div", { class: "btn-group" },
-          el("button", { type: "button", class: "btn btn-sm", id: "c-empty-keep", onClick: () => { comp.emptyAudience = false; render(); document.getElementById("c-queue")?.focus(); } }, "Keep as draft"),
+          el("button", { type: "button", class: "btn btn-sm", id: "c-empty-keep", "aria-describedby": "c-empty-body", onClick: () => { comp.emptyAudience = false; render(); document.getElementById("c-queue")?.focus(); } }, "Keep as draft"),
           el("button", { type: "button", class: "btn btn-danger btn-sm", onClick: () => queueCampaign(true) }, "Queue for 0 recipients"),
         ),
       ),

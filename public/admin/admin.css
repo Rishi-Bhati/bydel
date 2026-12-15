@@ -1034,6 +1034,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 input:disabled, select:disabled, textarea:disabled { opacity: 0.6; cursor: not-allowed; background: var(--bg-2); }
 input[aria-invalid="true"] { border-color: var(--fail); }
+input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--fail); outline-offset: 1px; }
 
 select {
   appearance: none;
@@ -1478,6 +1479,8 @@ textarea.mono-area {
 }
 .login-form .btn-primary { width: 100%; min-height: 38px; }
 .login-form .btn-row .btn { flex: 1; min-height: 38px; }
+/* CLI sign-in page: page-level notices sit above the form card with room to breathe */
+.cli-auth-status { margin-bottom: var(--s-4); }
 .login-foot { margin-top: 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 
 /* --- 16. Responsive, motion -------------------------------------------- */

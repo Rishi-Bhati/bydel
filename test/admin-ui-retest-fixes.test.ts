@@ -50,7 +50,8 @@ describe("Admin UI retest fixes", () => {
     expect(src).toContain('e.code === "no_recipients"');
     expect(src).toContain("allow_empty: true");
     expect(src).toContain("Nobody will receive this campaign");
-    expect(src).toContain('role: "alertdialog"');
+    // An inline labelled region, not a dialog (UI review 3, item 6).
+    expect(src).not.toContain('role: "alertdialog"');
     // The flag lands on the live composer, not one replaced by a reload during the save.
     expect(src).toContain("if (local.composer) local.composer.emptyAudience = true;");
   });
