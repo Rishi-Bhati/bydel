@@ -53,6 +53,33 @@ export async function writeAdminPassword(env: Env, hash: string, setAt: number):
   ]);
 }
 
+/**
+ * Forget the admin password so the instance is unclaimed again: the next sign-in needs a fresh setup code
+ * (the session generation is kept, so the old code stays dead). Same as `npm run reset-password:*`.
+ */
+export async function clearAdminPassword(env: Env): Promise<void> {
+  await env.DB.prepare("DELETE FROM settings WHERE key IN (?, ?)").bind(KEY_HASH, KEY_SET_AT).run();
+}
+
+/**
+ * First-run claim (design 14.3, 17.6): store the first admin password only while none is stored, in one
+ * transaction. Returns false when another request set a password first, so the one-time setup code can be
+ * turned into a password exactly once, even when two claims race.
+ */
+export async function claimAdminPassword(env: Env, hash: string, setAt: number): Promise<boolean> {
+  const upsertIfOurs =
+    "INSERT INTO settings (key, value) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM settings WHERE key = ? AND value = ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE settings.value = ''",
+    ).bind(KEY_HASH, hash),
+    env.DB.prepare(upsertIfOurs).bind(KEY_SET_AT, String(setAt), KEY_HASH, hash),
+    env.DB.prepare(upsertIfOurs).bind(KEY_SESSION_GEN, String(setAt), KEY_HASH, hash),
+  ]);
+  return Number(results[0]?.meta?.changes ?? 0) > 0;
+}
+
 export async function writeAdminSessionGeneration(env: Env, generation: number): Promise<void> {
   await env.DB.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",

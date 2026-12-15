@@ -4,8 +4,8 @@
  * idempotency, category refusal (topic, important, system, unlisted, disabled), and safety rules.
  */
 import { beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { SELF, env } from "cloudflare:test";
-import { DEFAULT_ADMIN_PASSWORD } from "../src/auth";
 import { addSuppression, scope } from "../src/data";
 import { createValidatedCategory, upsertValidatedTemplate } from "../src/email-config";
 import { createProjectApiKey, hashApiKey } from "../src/send-api";
@@ -21,7 +21,7 @@ async function adminLogin(): Promise<string> {
   const loginRes = await SELF.fetch("https://example.com/api/newsletter/admin/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ password: DEFAULT_ADMIN_PASSWORD }),
+    body: JSON.stringify({ password: await firstRunCode() }),
   });
   const loginCookie = ADMIN_COOKIE_RE.exec(loginRes.headers.get("set-cookie") ?? "")![1]!;
   const changeRes = await SELF.fetch("https://example.com/api/newsletter/admin/password", {
@@ -32,7 +32,7 @@ async function adminLogin(): Promise<string> {
       "x-bydel-admin": "1",
     },
     body: JSON.stringify({
-      current_password: DEFAULT_ADMIN_PASSWORD,
+      current_password: await firstRunCode(),
       new_password: TEST_PASSWORD,
     }),
   });

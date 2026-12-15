@@ -28,7 +28,7 @@ try {
 }
 
 if (hasRequiredRunWorkerFirst(config)) {
-  console.log("wrangler.jsonc has assets.run_worker_first for /admin and /setup.");
+  console.log("wrangler.jsonc has assets.run_worker_first for /admin, /setup and /docs.");
 } else {
   console.error(
     [

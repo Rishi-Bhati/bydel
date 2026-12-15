@@ -154,7 +154,7 @@ function renderLogin() {
         }
       },
     },
-    fieldWrap("login-password", "Password", pwInput),
+    fieldWrap("login-password", "Password", pwInput, "New instance? Enter its setup code from the install output or server log."),
     codeField,
     errEl,
     submitBtn,
@@ -168,7 +168,8 @@ const PASSWORD_ERRORS = {
   invalid_password: "The current password is wrong.",
   password_too_short: "Use at least 12 characters.",
   password_too_long: "Use at most 200 characters.",
-  password_not_new: "Choose a password that is not the default or your current one.",
+  password_not_new: "Choose a password that is not the setup code or your current one.",
+  password_already_set: "A password was already set for this instance. Sign in with it.",
   totp_required: "Enter a 6-digit authenticator code or a recovery code.",
   invalid_totp: "That code did not work. Codes change every 30 seconds.",
   invalid_recovery_code: "That recovery code did not work.",
@@ -244,6 +245,13 @@ function renderPasswordChange() {
             codeInput.setAttribute("aria-invalid", "true");
             codeInput.select();
             codeInput.focus();
+          } else if (err.code === "password_already_set") {
+            state.passwordForm = null;
+            state.defaultPasswordTyped = "";
+            state.authed = false;
+            state.loginError = PASSWORD_ERRORS.password_already_set;
+            render();
+            return;
           } else if (err.code === "invalid_password") {
             // Same as the Sign-in screen (markFailedFields): a wrong password is cleared, not kept.
             currentInput.setAttribute("aria-invalid", "true");
@@ -254,14 +262,21 @@ function renderPasswordChange() {
             newInput.select();
             newInput.focus();
           }
-          errEl.textContent = PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
+          errEl.textContent =
+            required && err.code === "invalid_password"
+              ? "The setup code is wrong."
+              : PASSWORD_ERRORS[err.code] || `Could not save the password (${err.code}).`;
         } finally {
           submitBtn.disabled = false;
           submitBtn.removeAttribute("aria-busy");
         }
       },
     },
-    knowsCurrent ? null : fieldWrap("pw-current", "Current password", currentInput),
+    knowsCurrent
+      ? null
+      : required
+        ? fieldWrap("pw-current", "Setup code", currentInput, "The one-time code from the install output or server log.")
+        : fieldWrap("pw-current", "Current password", currentInput),
     fieldWrap("pw-new", "New password", newInput, "12 characters or more."),
     fieldWrap("pw-repeat", "New password again", repeatInput),
     codeField,
@@ -271,7 +286,7 @@ function renderPasswordChange() {
 
   const title = required ? "Set your admin password" : "Change admin password";
   const note = required
-    ? "This instance still uses the default password. Choose your own before you continue."
+    ? "You signed in with the one-time setup code. Choose your own password before you continue."
     : "Changing the password signs out every other session.";
   appEl.replaceChildren(authScreen(title, note, form));
   (knowsCurrent ? newInput : currentInput).focus();
@@ -437,17 +452,65 @@ function render() {
   } else {
     screen.render(canvas);
   }
-  // The setup banner goes under the screen's page header, so the <h1> stays first on the page.
+  // The setup banner (or one-time post-setup docs notice) goes under the screen's page header, so the <h1> stays first.
   const banner = setupBanner();
   if (banner) {
     const head = canvas.querySelector(".row-head");
     if (head) head.after(banner);
     else canvas.prepend(banner);
+  } else {
+    const notice = docsNotice();
+    if (notice) {
+      const head = canvas.querySelector(".row-head");
+      if (head) head.after(notice);
+      else canvas.prepend(notice);
+    }
   }
   state.switcherOpen = false;
   appEl.replaceChildren(el("div", { class: "shell" }, buildTopbar(), buildRail(), canvas));
 }
 setRenderer(render);
+
+const DOCS_NOTICE_KEY = "bydel_docs_notice_seen";
+let docsNoticeActive = false;
+
+/**
+ * Shown once in the admin after first-run setup is complete so the operator knows where this instance's
+ * built-in documentation lives. Marked seen in localStorage on first display so reloads do not repeat it.
+ */
+function docsNotice() {
+  const inst = state.instance?.instance;
+  if (!inst || !inst.setup_done_at) return null;
+  if (!docsNoticeActive) {
+    try {
+      if (localStorage.getItem(DOCS_NOTICE_KEY) === "1") return null;
+      localStorage.setItem(DOCS_NOTICE_KEY, "1");
+    } catch {
+      return null;
+    }
+    docsNoticeActive = true;
+  }
+  const docsUrl = `${window.location.origin}/docs`;
+  return row("DOCS", el("div", { class: "alert", role: "region", "aria-label": "Instance documentation", id: "docs-notice" },
+    el("div", { class: "stack-sm" },
+      el("p", { class: "prose-note" },
+        "Your instance's user guide is always available at ",
+        el("a", { href: "/docs", target: "_blank", rel: "noopener" }, docsUrl),
+        ".",
+      ),
+      el("div", { class: "btn-group" },
+        el("button", {
+          class: "btn btn-sm",
+          type: "button",
+          onClick: () => {
+            docsNoticeActive = false;
+            document.getElementById("docs-notice")?.closest(".row")?.remove();
+          },
+        }, "Dismiss"),
+      ),
+    ),
+  ));
+}
 
 /**
  * Until first-run setup is finished (design 14.3), every screen says so: the project the admin shows is the

@@ -1,26 +1,28 @@
-# Optional Docker Compose stack running Bydel alongside Unsent on a shared private
-# Docker network, each with its own /data SQLite volume (design 14.6).
+# Bydel with Docker Compose (design 14.6).
 #
-# Quick start:
-#   1. Export required secrets (or place them in a local .env file, which is gitignored):
-#        SESSION_SECRET=$(openssl rand -hex 32)
-#        MANAGE_SECRET=$(openssl rand -hex 32)
-#        SECRETS_KEY=$(openssl rand -hex 32)
-#        SITE_ORIGIN=https://mail.example.com
-#   2. Standalone Bydel (direct adapters: Resend, Postmark, SES, SendGrid, Mailgun, SMTP, outbox):
-#        docker compose up -d bydel
-#   3. Paired Bydel + Unsent stack on a private internal network:
-#        UNSENT_IMAGE=ghcr.io/example/unsent:latest docker compose --profile unsent up -d
-#      In Bydel's admin (/setup or Connections), add an `unsent` connection with
-#      Service binding name = `UNSENT` (backed by UNSENT_URL below; admin-entered URLs
-#      continue to enforce full SSRF checks).
+# Quick start (no configuration needed):
+#   docker compose up -d
+#   docker compose logs bydel        # shows the one-time setup code
+#   open http://localhost:8787/setup and sign in with that code
+#
+# SESSION_SECRET, MANAGE_SECRET and SECRETS_KEY are generated on first start and kept in the data volume
+# (/data/bydel-secrets.json, mode 0600). To manage them yourself, set them here or in a local .env file
+# (gitignored), each from `openssl rand -hex 32`. On a public server, put Bydel behind HTTPS and set
+# SITE_ORIGIN (for example https://mail.example.com) and TRUST_PROXY=true when a reverse proxy sets
+# X-Forwarded-* headers.
+#
+# Paired Bydel + Unsent stack on a private internal network:
+#   UNSENT_IMAGE=<your Unsent image> docker compose --profile unsent up -d
+# In Bydel's admin (/setup or Connections), add an `unsent` connection with Service binding name = `UNSENT`
+# (backed by UNSENT_URL below; admin-entered URLs keep their full SSRF checks).
 
 services:
   bydel:
+    # The published image. `docker compose build` builds it from this checkout instead.
+    image: "${BYDEL_IMAGE:-ghcr.io/rishi-bhati/bydel:latest}"
     build:
       context: .
       dockerfile: Dockerfile
-    image: bydel:local
     restart: unless-stopped
     ports:
       - "${BYDEL_PORT:-8787}:8787"
@@ -31,8 +33,9 @@ services:
       ENVIRONMENT: "${ENVIRONMENT:-production}"
       SITE_ORIGIN: "${SITE_ORIGIN:-http://127.0.0.1:8787}"
       TRUST_PROXY: "${TRUST_PROXY:-false}"
-      SESSION_SECRET: "${SESSION_SECRET:?Set SESSION_SECRET (openssl rand -hex 32)}"
-      MANAGE_SECRET: "${MANAGE_SECRET:?Set MANAGE_SECRET (openssl rand -hex 32)}"
+      # Optional: generated on first start into /data when empty.
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      MANAGE_SECRET: "${MANAGE_SECRET:-}"
       SECRETS_KEY: "${SECRETS_KEY:-}"
       MAIL_MODE: "${MAIL_MODE:-outbox}"
       MAIL_FROM: "${MAIL_FROM:-Bydel <news@example.com>}"

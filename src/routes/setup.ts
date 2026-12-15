@@ -23,6 +23,7 @@ import {
   timingSafeEqual,
 } from "../auth";
 import { enforceAdminRoutePolicy } from "../admin-scopes";
+import { logSetupCodeOnce } from "../setup-code";
 import { DEFAULT_PROJECT_CONFIG, isValidProjectSlug, parseProjectConfig } from "../config";
 import { listAdapters } from "../adapters/registry";
 import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
@@ -150,6 +151,11 @@ export async function handleSetupPage(request: Request, env: Env, url: URL): Pro
       }),
     );
   }
+
+  // While the instance is unclaimed, opening /setup prints the setup code to the runtime log, where only
+  // the deployer can read it (Cloudflare Workers Logs or `wrangler tail`; Node and Docker process output).
+  const pwState = await adminPasswordState(env);
+  if (pwState.isDefault) await logSetupCodeOnce(env, pwState.generation);
 
   const token = url.searchParams.get("token")?.trim();
   if (token) {
@@ -482,7 +488,7 @@ export async function handleSetupApi(
 
     const outcome = await sendImmediateMessage(env, {
       projectId,
-      categoryId: "confirm",
+      categoryId: "test",
       to,
       subject,
       html: htmlBody,

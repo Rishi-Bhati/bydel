@@ -146,7 +146,7 @@ describe("scripts/make-config.mjs adds assets.run_worker_first to an existing wr
       const updated = readFileSync(configPath, "utf8");
       expect(updated).toContain("comments must survive");
       expect(updated).toContain('"binding": "ASSETS"');
-      expect(updated).toContain('"run_worker_first": ["/admin","/admin/*","/setup","/setup/*"]');
+      expect(updated).toContain('"run_worker_first": ["/admin","/admin/*","/setup","/setup/*","/docs","/docs/*"]');
       expect(first.stdout).toContain("Updated wrangler.jsonc");
       expect(first.stderr).toContain("IMPORTANT: wrangler.jsonc was missing assets.run_worker_first");
 

@@ -295,7 +295,7 @@ const cfg = {
   assets: {
     directory: "./public",
     binding: "ASSETS",
-    run_worker_first: ["/admin", "/admin/*", "/setup", "/setup/*"],
+    run_worker_first: ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"],
   },
   d1_databases: [
     {
@@ -362,6 +362,25 @@ ensure_d1_database() {
   create_out="$(run_wrangler d1 create "$DB_NAME")"
   RESOLVED_DB_ID="$(printf '%s' "$create_out" | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 || true)"
   [ -n "$RESOLVED_DB_ID" ] || die "Could not parse database_id from wrangler d1 create output."
+}
+
+# Print the first-run setup code (design 14.3, 17.6). It is derived from SESSION_SECRET and the admin
+# session generation in D1; it exists only while no admin password is set.
+print_setup_code() {
+  local mode="$1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] Would print the first-run setup code: node scripts/setup-code.mjs${mode:+ --$mode}"
+    return
+  fi
+  local env_file=".env"
+  [ "$mode" = "local" ] && env_file=".dev.vars"
+  if [ "$mode" = "remote" ]; then
+    node scripts/setup-code.mjs --remote --env-file "$env_file" | sed 's/^/[bydel]   /' || \
+      warn "Could not read the setup code; run: npm run setup-code:remote"
+  else
+    node scripts/setup-code.mjs --env-file "$env_file" | sed 's/^/[bydel]   /' || \
+      warn "Could not read the setup code; run: npm run setup-code"
+  fi
 }
 
 upload_worker_secrets() {
@@ -585,7 +604,9 @@ main() {
       npm run migrate:local
     fi
     log "Local setup complete. Start Bydel with: npm run dev"
-    log "Open http://127.0.0.1:8787/setup and sign in with the default password 'bydel' to set your own."
+    log "Then open http://127.0.0.1:8787/setup and sign in with this one-time setup code:"
+    print_setup_code local
+    log "Documentation: http://127.0.0.1:8787/docs"
     return
   fi
 
@@ -651,11 +672,14 @@ main() {
   log "Bydel is ready."
   log "  Setup: ${base_url}/setup"
   log "  Admin: ${base_url}/admin"
+  log "  Docs:  ${base_url}/docs"
   if [ "$STACK_WIRED" -eq 1 ]; then
     log "  Unsent: ${UNSENT_URL}"
     log "The Unsent connection 'unsent-primary' is already configured and set as default."
   fi
-  log "Sign in now with the default password 'bydel' and set your own, then finish setup at /setup."
+  log "Open ${base_url}/setup now and sign in with this one-time setup code, then choose your admin password:"
+  print_setup_code remote
+  log "Only someone with this code (derived from SESSION_SECRET in .env) can claim the instance."
 }
 
 main

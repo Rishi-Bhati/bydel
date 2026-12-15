@@ -4,6 +4,7 @@
 // R4-L1 (isPrivateAddress against the IANA IPv4 and IPv6 special-purpose registries),
 // R4-L2 (an unverified turnstile_token does not raise the subscribe:pre tier).
 import { SELF, env } from "cloudflare:test";
+import { firstRunCode } from "./helpers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkOutboundUrl, isPrivateAddress, setOutboundHostGuard } from "../src/adapters/net";
 import { smtpAdapter } from "../src/adapters/smtp";
@@ -44,13 +45,13 @@ async function enableTotp(ip: string): Promise<string[]> {
   const login = await SELF.fetch("https://example.com/api/admin/login", {
     method: "POST",
     headers: { "content-type": "application/json", "cf-connecting-ip": ip },
-    body: JSON.stringify({ password: "bydel" }),
+    body: JSON.stringify({ password: await firstRunCode() }),
   });
   expect(login.status).toBe(200);
   const changed = await SELF.fetch("https://example.com/api/admin/password", {
     method: "POST",
     headers: { "content-type": "application/json", "x-bydel-admin": "1", "cf-connecting-ip": ip, cookie: extractCookie(login) },
-    body: JSON.stringify({ current_password: "bydel", new_password: PASS }),
+    body: JSON.stringify({ current_password: await firstRunCode(), new_password: PASS }),
   });
   expect(changed.status).toBe(200);
   const cookie = extractCookie(changed);

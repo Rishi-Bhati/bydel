@@ -1,14 +1,17 @@
 // Creates wrangler.jsonc from wrangler.example.jsonc if it does not exist yet, and makes sure
 // an existing wrangler.jsonc has everything this version of Bydel needs.
 //
-// Currently managed key: assets.run_worker_first = ["/admin", "/admin/*", "/setup", "/setup/*"].
-// Without it the assets layer answers /admin/* and /setup/* before the Worker, so /setup is a
-// 404 and the admin security headers rely on public/_headers alone (design 14.3, 17.6).
+// Currently managed key: assets.run_worker_first = ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"].
+// Without it the assets layer answers /admin/*, /setup/* and /docs/* before the Worker, so /setup
+// is a 404 and security headers rely on public/_headers alone (design 14.3, 14.8, 17.6).
 // Run `npm run setup:config` after upgrading an existing deployment.
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureRunWorkerFirst, REQUIRED_RUN_WORKER_FIRST } from "./lib/wrangler-config.mjs";
 
 const file = "wrangler.jsonc";
+// `--deploy` (npm run deploy, and the Deploy to Cloudflare button): never create wrangler.jsonc. Without one,
+// Wrangler uses the committed wrangler.toml, whose D1 id the Deploy button fills in for its own copy.
+const deployMode = process.argv.includes("--deploy");
 
 function warnAdded() {
   console.warn(
@@ -25,9 +28,18 @@ function warnAdded() {
   );
 }
 
-if (!existsSync(file)) {
+if (!existsSync(file) && deployMode) {
+  if (!existsSync("wrangler.toml")) {
+    console.error("No wrangler.jsonc or wrangler.toml. Run ./install.sh (or npm run setup:config) first.");
+    process.exit(1);
+  }
+  console.log("No wrangler.jsonc: deploying with the committed wrangler.toml.");
+} else if (!existsSync(file)) {
   copyFileSync("wrangler.example.jsonc", file);
-  console.log("Created wrangler.jsonc from the template. Fill in account_id and database_id before deploying.");
+  console.log(
+    "Created wrangler.jsonc (gitignored) from wrangler.example.jsonc for local development. " +
+      "To deploy your own instance, run ./install.sh: it fills in the database id.",
+  );
 } else {
   let text;
   try {

@@ -18,6 +18,15 @@ RUN npm run build:node
 FROM node:24-alpine AS runtime
 WORKDIR /app
 
+LABEL org.opencontainers.image.title="Bydel" \
+      org.opencontainers.image.description="Self-hosted, multi-project email engine (Node + SQLite runtime)" \
+      org.opencontainers.image.source="https://github.com/Rishi-Bhati/bydel" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
+
+# SESSION_SECRET, MANAGE_SECRET and SECRETS_KEY are optional: missing ones are generated on first start
+# into /data/bydel-secrets.json (mode 0600). The first-run setup code is printed to the container log
+# (`docker logs <container>`), or run `docker exec <container> node dist-node/server.mjs setup-code`.
+
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \

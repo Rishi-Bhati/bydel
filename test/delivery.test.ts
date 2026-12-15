@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { env } from "cloudflare:test";
 import worker from "../src/index";
 import { ADMIN_HEADER } from "../src/http";
@@ -176,7 +177,7 @@ describe("H3 delivery core", () => {
       new Request("https://example.com/api/newsletter/admin/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password: "bydel" }),
+        body: JSON.stringify({ password: await firstRunCode() }),
       }),
       env,
       {} as ExecutionContext,
@@ -192,7 +193,7 @@ describe("H3 delivery core", () => {
           cookie: initialCookie,
           [ADMIN_HEADER]: "1",
         },
-        body: JSON.stringify({ current_password: "bydel", new_password: "test-admin-password-123!" }),
+        body: JSON.stringify({ current_password: await firstRunCode(), new_password: "test-admin-password-123!" }),
       }),
       env,
       {} as ExecutionContext,

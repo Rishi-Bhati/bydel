@@ -1,0 +1,7 @@
+# Worker secrets. The "Deploy to Cloudflare" button asks for each one.
+# Give each a different random value: run `openssl rand -hex 32` three times and paste one output into each.
+# Keep SESSION_SECRET: the first-run setup code is derived from it.
+# For local development you do not need this file: `npm run dev` creates .dev.vars for you.
+SESSION_SECRET= # signs admin sessions; the setup code is derived from it
+MANAGE_SECRET= # signs subscribers' manage and unsubscribe links
+SECRETS_KEY= # encrypts delivery credentials (API keys, SMTP passwords) at rest

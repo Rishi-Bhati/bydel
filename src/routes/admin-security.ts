@@ -150,7 +150,7 @@ async function verifyCurrentPassword(
   const attempt = await beginAdminAuthAttempt(env, request);
   if (!attempt.allowed) return attempt.response!;
   const state = await adminPasswordState(env);
-  if (!(await checkAdminPassword(state, password))) {
+  if (!(await checkAdminPassword(env, state, password))) {
     const rec = await recordLoginFailure(env, request);
     if (rec.locked) {
       return json(

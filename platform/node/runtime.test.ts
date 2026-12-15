@@ -375,7 +375,7 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
     const loginRes = await fetch(`${running.origin}/api/admin/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ password: "bydel" }),
+      body: JSON.stringify({ password: running.setupCode }),
     });
     expect(loginRes.status).toBe(200);
     const loginBody = (await loginRes.json()) as { ok: boolean; must_change_password: boolean };
@@ -393,7 +393,7 @@ describe("Full Node runtime HTTP integration (port 8794)", () => {
         "x-bydel-admin": "1",
       },
       body: JSON.stringify({
-        current_password: "bydel",
+        current_password: running.setupCode,
         new_password: "a-strong-test-password-1234",
       }),
     });
@@ -630,7 +630,7 @@ describe("Node client IP resolution and production rate-limit/lockout isolation"
           "content-type": "application/json",
           "x-forwarded-for": "203.0.113.20",
         },
-        body: JSON.stringify({ password: "bydel" }),
+        body: JSON.stringify({ password: running.setupCode }),
       });
       expect(clientBRes.status).toBe(200);
     } finally {

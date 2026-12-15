@@ -1,11 +1,11 @@
 // Helpers for reading and updating the per-deployment wrangler.jsonc (JSONC with comments and
 // trailing commas) without depending on an external parser.
 //
-// The one key we manage is `assets.run_worker_first`: /admin/* and /setup/* must reach the
-// Worker so its security headers and the /setup gate apply (design 14.3, 17.6).
+// The one key we manage is `assets.run_worker_first`: /admin/*, /setup/* and /docs/* must reach
+// the Worker so its security headers and the /setup gate apply (design 14.3, 14.8, 17.6).
 
 /** Routes that must always be answered by the Worker before the static assets layer. */
-export const REQUIRED_RUN_WORKER_FIRST = ["/admin", "/admin/*", "/setup", "/setup/*"];
+export const REQUIRED_RUN_WORKER_FIRST = ["/admin", "/admin/*", "/setup", "/setup/*", "/docs", "/docs/*"];
 
 /** Remove // and /* *\/ comments and trailing commas so JSON.parse can read a wrangler.jsonc. */
 export function parseJsonc(text) {

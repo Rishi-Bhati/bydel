@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { SELF, env } from "cloudflare:test";
 import { ADMIN_HEADER } from "../src/http";
 import { ADMIN_SETTING_KEYS, scope, writeAdminSettings } from "../src/data";
@@ -42,7 +43,7 @@ describe("H11: /setup first-run flow (routes, 1-hour token, Precision page, test
     const loginRes = await SELF.fetch("https://example.com/api/admin/login", {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.70" },
-      body: JSON.stringify({ password: "bydel" }),
+      body: JSON.stringify({ password: await firstRunCode() }),
     });
     expect(loginRes.status).toBe(200);
     const defaultCookie = extractCookie(loginRes);
@@ -76,7 +77,7 @@ describe("H11: /setup first-run flow (routes, 1-hour token, Precision page, test
     const pwRes = await SELF.fetch("https://example.com/api/admin/password", {
       method: "POST",
       headers: { "content-type": "application/json", cookie: defaultCookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ current_password: "bydel", new_password: NEW_PW }),
+      body: JSON.stringify({ current_password: await firstRunCode(), new_password: NEW_PW }),
     });
     expect(pwRes.status).toBe(200);
     const cookie = extractCookie(pwRes);
@@ -150,6 +151,15 @@ describe("H11: /setup first-run flow (routes, 1-hour token, Precision page, test
     };
     expect(testMailBody.ok).toBe(true);
     expect(testMailBody.project_id).toBe("acme");
+
+    // Setup test email must be stored with category/purpose "test", not "confirm".
+    const msgRow = await env.DB.prepare(
+      "SELECT category_id, to_address FROM messages WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
+    )
+      .bind("acme")
+      .first<{ category_id: string; to_address: string }>();
+    expect(msgRow?.to_address).toBe("owner@example.com");
+    expect(msgRow?.category_id).toBe("test");
     expect(testMailBody.outcome.ok).toBe(true);
 
     // Verify test email landed in acme's outbox (and NOT default's outbox)
@@ -187,12 +197,12 @@ describe("H11: /setup first-run flow (routes, 1-hour token, Precision page, test
     const loginRes = await SELF.fetch("https://example.com/api/admin/login", {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.71" },
-      body: JSON.stringify({ password: "bydel" }),
+      body: JSON.stringify({ password: await firstRunCode() }),
     });
     const pwRes = await SELF.fetch("https://example.com/api/admin/password", {
       method: "POST",
       headers: { "content-type": "application/json", cookie: extractCookie(loginRes), [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ current_password: "bydel", new_password: NEW_PW }),
+      body: JSON.stringify({ current_password: await firstRunCode(), new_password: NEW_PW }),
     });
     const cookie = extractCookie(pwRes);
 

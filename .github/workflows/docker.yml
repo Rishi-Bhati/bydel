@@ -1,0 +1,125 @@
+name: Docker image
+
+# Builds the Node + SQLite image, smoke-tests a fresh container (health, /setup, /admin headers, first-run
+# setup code, secrets kept across a restart), and publishes it to GitHub Container Registry on pushes to
+# main and on version tags. Pull requests build and test only.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker-compose.yml
+      - .dockerignore
+      - package.json
+      - package-lock.json
+      - platform/node/**
+      - src/**
+      - migrations/**
+      - public/**
+      - scripts/smoke-first-run.mjs
+      - .github/workflows/docker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the image for the smoke test (amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: bydel:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test a fresh container
+        run: |
+          set -euo pipefail
+          docker volume create bydel-smoke-data
+          docker run -d --name bydel-smoke -p 8787:8787 -v bydel-smoke-data:/data bydel:smoke
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker logs bydel-smoke
+          code="$(docker logs bydel-smoke 2>&1 | sed -n 's/.*Setup code: \([0-9a-f-]*\).*/\1/p' | head -n 1)"
+          test -n "$code" || { echo "No setup code in the container log"; exit 1; }
+          # Secrets were generated into the volume, mode 0600, and no value reached the log.
+          test "$(docker exec bydel-smoke stat -c %a /data/bydel-secrets.json)" = "600"
+          for key in SESSION_SECRET MANAGE_SECRET SECRETS_KEY; do
+            value="$(docker exec bydel-smoke node -e "console.log(JSON.parse(require('fs').readFileSync('/data/bydel-secrets.json','utf8'))['$key'])")"
+            test "${#value}" -eq 64
+            if docker logs bydel-smoke 2>&1 | grep -q "$value"; then echo "$key leaked into the log"; exit 1; fi
+          done
+          # The CLI command prints the same code.
+          test "$(docker exec bydel-smoke node dist-node/server.mjs setup-code)" = "Setup code: $code"
+          BASE_URL=http://127.0.0.1:8787 SETUP_CODE="$code" node scripts/smoke-first-run.mjs
+          # After a restart the secrets (and so the code) are the same.
+          docker restart bydel-smoke
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          test "$(docker exec bydel-smoke node dist-node/server.mjs setup-code)" = "Setup code: $code"
+          # The container runs as the unprivileged node user.
+          test "$(docker exec bydel-smoke id -u)" != "0"
+
+      - name: Container log on failure
+        if: failure()
+        run: docker logs bydel-smoke || true
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          # metadata-action lower-cases the name, as GHCR requires.
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+
+      - name: Log in to GitHub Container Registry
+        # Only the upstream repository publishes; forks and copies made by the Deploy button do not.
+        if: github.event_name != 'pull_request' && github.repository == 'Rishi-Bhati/bydel'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish (amd64 + arm64)
+        if: github.event_name != 'pull_request' && github.repository == 'Rishi-Bhati/bydel'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

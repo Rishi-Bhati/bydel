@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { firstRunCode } from "./helpers";
 import { SELF, env } from "cloudflare:test";
 import { ADMIN_HEADER } from "../src/http";
 import { adminPasswordState, verifySessionDetailed } from "../src/auth";
@@ -35,7 +36,7 @@ async function loginAsAdmin(opts: {
 }
 
 async function bootstrapAdmin(ip = "198.51.100.10"): Promise<string> {
-  const first = await loginAsAdmin({ password: "bydel", ip });
+  const first = await loginAsAdmin({ password: await firstRunCode(), ip });
   expect(first.status).toBe(200);
   const cookie = extractCookie(first);
   const changed = await SELF.fetch("https://example.com/api/admin/password", {
@@ -46,7 +47,7 @@ async function bootstrapAdmin(ip = "198.51.100.10"): Promise<string> {
       [ADMIN_HEADER]: "1",
       "cf-connecting-ip": ip,
     },
-    body: JSON.stringify({ current_password: "bydel", new_password: PASSWORD }),
+    body: JSON.stringify({ current_password: await firstRunCode(), new_password: PASSWORD }),
   });
   expect(changed.status).toBe(200);
   return extractCookie(changed);
@@ -66,7 +67,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
   });
 
   it("sets HttpOnly, Secure, SameSite=Strict cookie, enforces CSRF header, and revokes on /logout", async () => {
-    const first = await loginAsAdmin({ password: "bydel", ip: "198.51.100.1" });
+    const first = await loginAsAdmin({ password: await firstRunCode(), ip: "198.51.100.1" });
     expect(first.status).toBe(200);
     const setCookie = first.headers.get("set-cookie") ?? "";
     expect(setCookie).toContain("HttpOnly");
@@ -77,7 +78,7 @@ describe("S4: Admin hardening (TOTP, lockout, sign-in alerts, session timeouts, 
     const changed = await SELF.fetch("https://example.com/api/admin/password", {
       method: "POST",
       headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
-      body: JSON.stringify({ current_password: "bydel", new_password: PASSWORD }),
+      body: JSON.stringify({ current_password: await firstRunCode(), new_password: PASSWORD }),
     });
     const sessionCookie = extractCookie(changed);
 
