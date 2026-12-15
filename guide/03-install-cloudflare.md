@@ -124,7 +124,7 @@ npm install
 npm run deploy
 ```
 
-`npm run deploy` applies new database migrations to the remote database first, then deploys the Worker. See [Backups, upgrades and operations](19-operations.md).
+`npm run deploy` applies new database migrations to the remote database first, then deploys the Worker. See [Backups, upgrades and operations](20-operations.md).
 
 ## Protect the admin with Cloudflare Access
 

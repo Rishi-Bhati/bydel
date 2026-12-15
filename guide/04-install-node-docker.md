@@ -73,7 +73,7 @@ docker compose up -d bydel
 docker compose logs -f bydel
 ```
 
-Bydel listens on port 8787 inside the container and the compose file publishes it on `${BYDEL_PORT:-8787}`. The database lives in the named volume `bydel-data`. Back it up (see [Backups, upgrades and operations](19-operations.md)).
+Bydel listens on port 8787 inside the container and the compose file publishes it on `${BYDEL_PORT:-8787}`. The database lives in the named volume `bydel-data`. Back it up (see [Backups, upgrades and operations](20-operations.md)).
 
 To update, pull the new code and rebuild:
 

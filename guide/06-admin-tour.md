@@ -69,7 +69,7 @@ The Settings screen collects a project's options:
 | **Sign-in** | Password, two-factor sign-in, session lengths, sign-in alerts and "log out everywhere". |
 | **People** | Look up one email address across all projects, export their data or erase them. |
 | **History** | An audit log of instance-level changes. |
-| **Instance** | The daily cap, the immediate-send reserve, default connection, fallback layout, confirmation on or off, data retention, complaint threshold and the alert email address. |
+| **Instance** | The daily cap, the immediate-send reserve, default connection, fallback layout, confirmation on or off, data retention, complaint threshold, the alert email address and [Public landing page](19-public-landing-and-docs.md) settings under **Settings → Advanced**. |
 
 ### Email dashboard
 

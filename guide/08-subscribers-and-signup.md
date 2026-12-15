@@ -154,7 +154,7 @@ On the preferences page a subscriber can change their name, switch topics on or 
 
 On **Subscribers**, add a person with an email address, an optional name, a channel (`stable` or `beta`) and a status. Bydel refuses an address that is on the suppression list. You can also edit names and statuses or delete a subscriber from the same screen.
 
-There is no CSV import in the admin. To load a list, call the admin API once per address (see [API reference overview](18-api-reference.md)), or have people sign up themselves. You should only import people who consented to hear from you.
+There is no CSV import in the admin. To load a list, use `bydel subscribers add --consented` from the [CLI](16-cli.md#subscribers), call the admin API once per address (see [API reference overview](18-api-reference.md)), or have people sign up themselves. You should only import people who consented to hear from you.
 
 ## Suppression
 

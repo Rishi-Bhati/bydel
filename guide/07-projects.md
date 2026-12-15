@@ -78,10 +78,10 @@ Several projects can send through the same connection. Each project can also pic
 
 ## Limiting what a project can send
 
-- A project's **daily share** (a percentage, default 90) limits how much of the instance's daily cap it may use.
-- Each category can have its own **daily share** too (a percentage).
+- A project's **daily share** (a daily message cap from 1 to 100,000, default 90, or unset) limits how many messages this project may send per day within the instance's daily cap.
+- Each category can have its own **daily share** too (an optional daily message cap from 1 to 100,000).
 - A **send window** limits the hours and days on which campaigns and sequences go out. See [Campaigns](10-campaigns.md#send-windows).
 
 ## Moving settings between instances
 
-**Settings → Export** downloads a project's configuration, and the CLI can export and import the whole instance's configuration without secrets or subscribers. See [Backups, upgrades and operations](19-operations.md#export-and-import-configuration).
+**Settings → Export** downloads a project's configuration, and the CLI can export and import the whole instance's configuration without secrets or subscribers. See [Backups, upgrades and operations](20-operations.md#export-and-import-configuration).

@@ -39,7 +39,7 @@ A category is a kind of email. Every message belongs to exactly one. Categories 
 | `transactional` | One recipient, through the [send API](12-transactional-send-api.md) | Receipts, password resets, alerts. Cannot be used for campaigns. |
 | `system` | The person who just did something | Confirmation and similar messages. Built in. |
 
-A category also has a label, a description, an on/off switch, an optional sender and layout of its own, a default audience, a priority (`normal` or `bulk`) and an optional **daily share**, a percentage of the daily cap that category may use.
+A category also has a label, a description, an on/off switch, an optional sender and layout of its own, a default audience, a priority (`normal` or `bulk`) and an optional **daily share**, a daily message cap (1 to 100,000) for that category.
 
 ### Categories a new project starts with
 

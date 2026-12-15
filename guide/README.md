@@ -41,10 +41,11 @@ This guide is also served by every Bydel instance at `/docs`, for example `https
 14. [Email dashboard](14-email-dashboard.md): delivery results, problems and suppressions.
 15. [Security](15-security.md): passwords, two-factor sign-in, tokens, attack mode and rate limits.
 16. [Command-line tool](16-cli.md): the `bydel` CLI.
-17. [Client SDKs](17-client-sdks.md): TypeScript, Rust and Kotlin libraries.
+17. [Client SDKs and embed script](17-client-sdks.md): TypeScript, Rust and Kotlin libraries, plus the website embed script.
 18. [API reference overview](18-api-reference.md): the public API and the admin API.
-19. [Backups, upgrades and operations](19-operations.md): keeping an instance healthy.
-20. [Troubleshooting and FAQ](20-troubleshooting-faq.md): common problems and quick answers.
+19. [Public landing page and `/docs`](19-public-landing-and-docs.md): the root landing page, project visibility and the built-in guide.
+20. [Backups, upgrades and operations](20-operations.md): keeping an instance healthy.
+21. [Troubleshooting and FAQ](21-troubleshooting-faq.md): common problems and quick answers.
 
 The machine-readable API descriptions are [clients/openapi.yaml](../clients/openapi.yaml) for the public API and [clients/admin-openapi.yaml](../clients/admin-openapi.yaml) for the admin API.
 

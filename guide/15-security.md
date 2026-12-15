@@ -1,0 +1,111 @@
+# Security
+
+Bydel is designed to sit on the public internet safely out of the box. It protects the admin with strong password hashing, optional two-factor sign-in, session controls, lockout and scoped API tokens, and protects public signup endpoints with Cloudflare Turnstile, automatic attack mode, rate limits, honeypots and disposable-email checks.
+
+![The Sign-in security screen](images/admin-signin-security.png)
+
+## Admin password
+
+A fresh instance starts with the default password `bydel`. When you sign in for the first time, Bydel blocks every other action until you set a new password of at least **12 characters**.
+
+- Passwords are stored with **PBKDF2-HMAC-SHA256** (100,000 iterations) and a random salt.
+- Changing the password increments the session generation, immediately signing out all other browser sessions.
+- If you ever forget the admin password, reset it from the server or Cloudflare CLI with `npm run reset-password:remote` (or `npm run reset-password:local` locally). That clears the stored hash so you can sign in with `bydel` and set a new password right away.
+
+## Two-factor sign-in
+
+Turn on time-based one-time passwords (TOTP, 6 digits, 30-second period) under **Instance → Sign-in**:
+
+1. Click **Set up two-factor** and scan the QR code (or enter the base32 secret) in any authenticator app.
+2. Enter a 6-digit code from the app along with your current password to enable it.
+3. Bydel shows **8 single-use recovery codes** once. Save them somewhere safe offline.
+
+### Recovery codes
+
+If you lose your authenticator app, enter one of your recovery codes on the sign-in screen. Each code works once and is consumed atomically. The **Sign-in** screen shows how many recovery codes remain. To get a fresh set, disable and re-enable two-factor sign-in (requires your current password and a valid TOTP or recovery code).
+
+## Sign-in lockout
+
+Failed admin sign-in attempts are locked out automatically:
+
+- **Per client**: 5 failed attempts within 15 minutes locks that client out for 15 minutes (backing off up to 1 hour on repeated lockouts).
+- **Instance-wide**: 25 failed attempts within 15 minutes across all clients triggers a global lockout.
+- IPv6 clients are grouped by their `/64` prefix so rotating host addresses cannot bypass lockouts or rate limits.
+
+## Sign-in alerts
+
+Under **Instance → Sign-in** (or **Instance** settings), set a **Security alert email** (`alert_email`) and enable **Alert on sign-in**. Bydel emails you whenever someone signs in to the admin, and also sends a daily summary if unusual signup activity or anomalies are detected. Leave `alert_email` blank to turn alerts off.
+
+## Sessions
+
+Admin browser sessions use `HttpOnly`, `Secure`, `SameSite` cookies signed with `SESSION_SECRET` and tracked in the database.
+
+| Setting | Default | Allowed range |
+| --- | --- | --- |
+| Idle timeout (`session_idle_sec`) | 24 hours (86,400 s) | 5 minutes to 30 days |
+| Absolute timeout (`session_absolute_sec`) | 7 days (604,800 s) | 15 minutes to 30 days |
+
+Under **Instance → Sign-in**, you can view active sessions, revoke any single session, or press **Log out everywhere** (`POST /api/admin/logout-all`) to invalidate all active sessions at once. Changing security settings (password, TOTP, timeouts, alert email) requires re-entering your current password from a browser session.
+
+## Admin API tokens
+
+Create personal or automation tokens under **Instance → API tokens** (or with `bydel login` / `bydel tokens create`). Tokens start with `bydel_at_`, are shown once at creation, are stored as SHA-256 hashes, and can have an expiration of up to 1 year.
+
+Every token has a **scope** and an optional **project restriction**:
+
+| Scope | What it can do |
+| --- | --- |
+| `read` | Read projects, subscribers, campaigns, sequences, senders, categories, email dashboard, monitoring and config export. Cannot see raw unsubscribe/confirm tokens in outbox bodies (they are redacted). |
+| `draft` | Everything in `read`, plus create/edit campaign drafts, preview and send tests, create/edit draft sequences and test-run them, manage senders/categories/layouts/templates/pages, and dry-run config import. Cannot queue campaigns, activate sequences, add/delete subscribers, or change security settings. |
+| `admin` | Full Admin API access: manage tokens, projects, connections, subscribers, queue/cancel campaigns, activate/pause/delete sequences, apply config imports, and manage security settings (interactive password/TOTP/session changes still require a browser session). |
+
+Restrict a token to a single project (for example `--project news`) whenever an automation only needs that project. Instance-level endpoints refuse project-restricted tokens with `403 project_forbidden`.
+
+Send API keys (`bydel_sk_...`) are separate from Admin API tokens; they only call `POST {p}/v1/send` for listed transactional categories. See [Transactional send API](12-transactional-send-api.md).
+
+## Turnstile
+
+Bydel integrates with [Cloudflare Turnstile](https://www.cloudflare.com/products/turnstile/) per project under **Project → Security**.
+
+1. Create a Turnstile widget in Cloudflare and copy its **Site key** and **Secret key** into your project's **Security** screen (the secret is encrypted with `SECRETS_KEY`).
+2. Choose when Turnstile is required (mode: `off`, `auto` or `always`, plus per-source rules).
+3. Bydel verifies tokens server-side against Turnstile's `siteverify` endpoint, checks that the returned hostname matches your project or allowed website, and rejects replayed tokens for 10 minutes.
+
+When a project disables double opt-in for a signup source, Bydel turns Turnstile checks on for that source to stop bots from subscribing strangers.
+
+When an app or API call hits a Turnstile requirement without a token, Bydel returns `403 challenge_required` with a `challenge_url` so the app can open the hosted challenge page in a browser.
+
+## Attack mode
+
+Each project has **attack mode** under **Project → Security**. While attack mode is active, every public signup (including from apps) requires a Turnstile bot check (`403 challenge_required`).
+
+- **Automatic attack mode** is on by default. Bydel compares each 60-second window's signup count against a rolling 15-window baseline. It trips automatically when signups reach at least `20` in a minute **and** `5x` the baseline. It clears automatically after `3` consecutive calm windows (at or below `max(5, 2x baseline)`).
+- **Manual attack mode** can be flipped on or off anytime in the admin UI or via `PUT /api/admin/projects/{project}/security/attack-mode`. Automatic cooldown never clears a manual switch.
+
+## Rate limits and bot checks
+
+Bydel enforces layered rate limits on every public endpoint without storing raw IP addresses (buckets are keyed with an HMAC using `SESSION_SECRET`, and IPv6 addresses are grouped by `/64`).
+
+| Endpoint | Default per-IP + project (10 min) | Default per-project overall (10 min) |
+| --- | --- | --- |
+| `POST /v1/subscribe` (no Turnstile token) | 10 | 300 |
+| `POST /v1/subscribe` (with Turnstile token) | 30 | 300 |
+| `POST /v1/events`, `/v1/status`, `GET /v1/config` | 120 | 2,000 |
+| Instance-wide per-IP public bucket (`global:public`) | 300 across all projects | — |
+| Hosted `/subscribe` page | 120 | 6,000 |
+| Hosted confirm / manage / unsubscribe `GET` | 60 | 6,000 |
+| Hosted confirm / manage `POST` | 30 | 3,000 |
+| One-click unsubscribe `POST` (RFC 8058) | 300 | 20,000 |
+
+Additional built-in protections:
+
+- **Confirmation throttle**: at most 1 confirmation email per address per project per 24 hours, and at most 3 per address across the whole instance per 24 hours.
+- **Honeypot (`hp`) and timing (`started_at`)**: submissions that fill the hidden `hp` field or arrive faster than `min_submit_ms` (default 1,500 ms) are rejected silently.
+- **Disposable emails**: known throwaway-address domains are blocked (`400 disposable_email`). Manage extra domains under `Instance` security settings (`/api/admin/security/disposable-domains`).
+- **Allowed websites (CORS)**: browser signups from unlisted origins are rejected (`403 origin_not_allowed`) and logged on the project's **Integrate** screen.
+- **Monitoring**: **Project → Security** shows hourly signups, confirmations, confirmation rate drops, blocked requests by reason, and plain-English anomaly alerts.
+
+## Protecting the admin with a second gate
+
+- On **Cloudflare**, put Cloudflare Access in front of `/admin`, `/setup`, `/api/admin/*` and `/api/newsletter/admin/*` while leaving public paths open. See [Installing on Cloudflare](03-install-cloudflare.md#protect-the-admin-with-cloudflare-access).
+- On **Node and Docker**, terminate TLS in your reverse proxy, set `TRUST_PROXY=true` only when the proxy strips client `X-Forwarded-*` headers, and optionally add IP allow-lists or SSO in front of admin paths. Outbound connections to private networks are blocked by default unless listed in `BYDEL_ALLOW_PRIVATE_HOSTS`.
