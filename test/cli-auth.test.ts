@@ -469,4 +469,74 @@ describe("22.2 CLI auth flows (approve page, PKCE localhost callback, device-cod
       expect(res.status, goodUri).toBe(200);
     }
   });
+
+  it("F4-1: device-code flow carries sanitized, escaped label, scope, and project to the approve page and minted token", async () => {
+    const startRes = await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        label: '  my-laptop <script>"x"\n\t  ',
+        scope: "read",
+        project_id: fx.projectA,
+      }),
+    });
+    expect(startRes.status).toBe(200);
+    const started = (await startRes.json()) as {
+      device_code: string;
+      user_code: string;
+      verification_uri_complete: string;
+    };
+    const verifyUrl = new URL(started.verification_uri_complete);
+    expect(verifyUrl.searchParams.get("user_code")).toBe(started.user_code);
+    expect(verifyUrl.searchParams.get("label")).toBe('my-laptop <script>"x"');
+    expect(verifyUrl.searchParams.get("scope")).toBe("read");
+    expect(verifyUrl.searchParams.get("project")).toBe(fx.projectA);
+
+    // Approve page pre-fills and HTML-escapes the label, and sets the default scope
+    const pageRes = await SELF.fetch(started.verification_uri_complete);
+    expect(pageRes.status).toBe(200);
+    const pageHtml = await pageRes.text();
+    expect(pageHtml).toContain('value="my-laptop &lt;script&gt;&quot;x&quot;"');
+    expect(pageHtml).not.toContain("<script>");
+    expect(pageHtml).toContain('data-default="read"');
+
+    // Overly long or invalid query params on GET /admin/cli-auth are length-capped and validated
+    const longLabel = "A".repeat(150);
+    const capRes = await SELF.fetch(
+      `https://example.com/admin/cli-auth?user_code=${encodeURIComponent(started.user_code)}&label=${encodeURIComponent(longLabel)}&scope=bogus`,
+    );
+    expect(capRes.status).toBe(200);
+    const capHtml = await capRes.text();
+    expect(capHtml).toContain(`value="${"A".repeat(80)}"`);
+    expect(capHtml).not.toContain("A".repeat(81));
+    expect(capHtml).toContain('data-default="draft"');
+
+    // Approving without explicitly sending label preserves the started device label
+    const approveRes = await SELF.fetch("https://example.com/api/admin/cli-auth/device/approve", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, [ADMIN_HEADER]: "1" },
+      body: JSON.stringify({
+        user_code: started.user_code,
+        scope: "read",
+        project_id: fx.projectA,
+      }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    const pollRes = await SELF.fetch("https://example.com/api/admin/cli-auth/device/poll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ device_code: started.device_code }),
+    });
+    expect(pollRes.status).toBe(200);
+    const polled = (await pollRes.json()) as {
+      ok: boolean;
+      token: string;
+      record: { label: string; scope: string; project_id: string | null };
+    };
+    expect(polled.ok).toBe(true);
+    expect(polled.record.label).toBe('my-laptop <script>"x"');
+    expect(polled.record.scope).toBe("read");
+    expect(polled.record.project_id).toBe(fx.projectA);
+  });
 });

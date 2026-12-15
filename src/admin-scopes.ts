@@ -180,6 +180,11 @@ function classifyProjectSubpath(method: string, subPath: string): {
     return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
   }
 
+  // Project send API keys: GET read, create/update/revoke/delete admin (matches /api-keys)
+  if (subPath === "/send-keys" || subPath.startsWith("/send-keys/")) {
+    return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };
+  }
+
   // History: GET read, POST revert admin
   if (subPath === "/history" || subPath.startsWith("/history/")) {
     return { requiredScope: m === "GET" || m === "HEAD" ? "read" : "admin" };

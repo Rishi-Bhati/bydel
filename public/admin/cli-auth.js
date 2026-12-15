@@ -50,9 +50,64 @@ const totpRow = document.getElementById("cli-totp-row");
 const approveForm = document.getElementById("cli-approve-form");
 const userCodeRow = document.getElementById("cli-user-code-row");
 const userCodeInput = document.getElementById("cli-user-code");
+const labelInput = document.getElementById("cli-label");
 const scopeSelect = document.getElementById("cli-scope");
 const projectSelect = document.getElementById("cli-project");
 const denyBtn = document.getElementById("cli-deny-btn");
+
+let pendingDeviceCodes = [];
+let labelDirty = false;
+let scopeDirty = false;
+let projectDirty = false;
+
+labelInput?.addEventListener("input", () => {
+  labelDirty = true;
+});
+scopeSelect?.addEventListener("change", () => {
+  scopeDirty = true;
+});
+projectSelect?.addEventListener("change", () => {
+  projectDirty = true;
+});
+
+function normalizeUserCodeInput(raw) {
+  const cleaned = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (cleaned.length !== 8) return "";
+  return `${cleaned.slice(0, 4)}-${cleaned.slice(4, 8)}`;
+}
+
+function applyPendingDeviceCode(rawCode) {
+  const normalized = normalizeUserCodeInput(rawCode);
+  if (!normalized) return;
+  const match = pendingDeviceCodes.find((r) => r.user_code === normalized);
+  if (!match) return;
+  if (labelInput && !labelDirty && typeof match.label === "string" && match.label.trim()) {
+    labelInput.value = match.label;
+  }
+  if (scopeSelect && !scopeDirty && (match.scope === "read" || match.scope === "draft" || match.scope === "admin")) {
+    scopeSelect.value = match.scope;
+  }
+  if (projectSelect && !projectDirty && typeof match.project_id === "string" && match.project_id) {
+    for (const opt of projectSelect.options) {
+      if (opt.value === match.project_id) {
+        projectSelect.value = match.project_id;
+        break;
+      }
+    }
+  }
+}
+
+async function loadPendingDeviceCodes() {
+  if (isCallbackMode) return;
+  const { data } = await apiJson("/api/admin/cli-auth/pending");
+  if (!data.ok || !Array.isArray(data.pending)) return;
+  pendingDeviceCodes = data.pending;
+  applyPendingDeviceCode(userCodeInput?.value || "");
+}
+
+userCodeInput?.addEventListener("input", () => {
+  applyPendingDeviceCode(userCodeInput.value);
+});
 
 // Page-level notice above the form card. Errors are announced at once (role="alert"); confirmations and
 // neutral notices are polite (role="status"). The role is set before the text so the change is announced.
@@ -168,6 +223,7 @@ async function showApproveForm() {
   const first = !isCallbackMode && userCodeInput && !userCodeInput.value ? userCodeInput : document.getElementById("cli-label");
   first?.focus?.();
   await loadProjects().catch(() => {});
+  await loadPendingDeviceCodes().catch(() => {});
 }
 
 async function init() {
