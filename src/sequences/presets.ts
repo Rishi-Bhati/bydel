@@ -120,7 +120,7 @@ export const SEQUENCE_PRESETS: readonly SequencePreset[] = [
     id: "reconfirm",
     name: "Re-confirm single opt-in",
     description:
-      "One-step manual sequence for single opt-in subscribers (section 11.5) asking them to review or confirm their subscription.",
+      "One-step manual sequence for subscribers who joined without a confirmation email (single opt-in), asking them to review or confirm their subscription.",
     trigger: "manual",
     trigger_filter: null,
     exit_channels: null,

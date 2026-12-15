@@ -649,6 +649,21 @@ function shortValue(v) {
   return t.length > 80 ? `${t.slice(0, 79)}…` : t;
 }
 
+/**
+ * One line naming what a "changed" entry changed ("name, public url"), so two entries for the same thing in
+ * the same minute (setup saving the instance details, then marking setup done) do not read as duplicates.
+ */
+export function changeSummary(r) {
+  if (!r.before_json || !r.after_json) return "";
+  const tops = [...new Set(changedPaths(parseEntry(r.before_json), parseEntry(r.after_json)).map(([path]) => path.split(".")[0]))];
+  if (!tops.length) return "no visible change";
+  const words = tops.slice(0, 3).map((k) => k.replace(/_/g, " "));
+  return `${words.join(", ")}${tops.length > 3 ? ` and ${tops.length - 3} more` : ""}`;
+}
+
+/** "2026-12-14 20:01:07 UTC": history rows show seconds, so entries made in one minute can be told apart. */
+const fmtSeconds = (iso) => (!iso || String(iso).length < 19 ? fmtDateTime(iso) : `${String(iso).slice(0, 10)} ${String(iso).slice(11, 19)} UTC`);
+
 function diffSection(entry) {
   if (!entry.before_json || !entry.after_json) return null;
   const diffs = changedPaths(parseEntry(entry.before_json), parseEntry(entry.after_json));
@@ -662,7 +677,7 @@ function diffSection(entry) {
 function historyDrawer(entry, rowEl, scope) {
   const revertPath = scope === "project" ? `${projectBase()}/history/${entry.id}/revert` : `/history/${entry.id}/revert`;
   openDrawer(`${entry.entity} · ${entry.entity_id}`, [
-    section("Change", kvList([["When", fmtDateTime(entry.changed_at)], ["Kind", changeKind(entry)], ["Project", entry.project_id || "instance"], ["Entry", `#${entry.id}`]])),
+    section("Change", kvList([["When", fmtSeconds(entry.changed_at)], ["Kind", changeKind(entry)], ["Project", entry.project_id || "instance"], ["Entry", `#${entry.id}`]])),
     diffSection(entry),
     section("Before", el("pre", { class: "plain-pre" }, prettyJson(entry.before_json))),
     section("After", el("pre", { class: "plain-pre" }, prettyJson(entry.after_json))),
@@ -703,9 +718,9 @@ function renderHistory(canvas, scope) {
   if (d.error) { canvas.appendChild(errorRow("History did not load.", d.error, () => loadHistory(scope))); return; }
   if (!d.rows.length) { canvas.appendChild(row("0", emptyState({ title: "No changes recorded", body: f.entity ? "Nothing of this kind changed yet." : "Changes made in the admin or through the API appear here." }))); return; }
   const cols = [
-    ["When", false, (r) => el("span", { class: "cell-mono" }, fmtDateTime(r.changed_at))],
+    ["When", false, (r) => el("span", { class: "cell-mono" }, fmtSeconds(r.changed_at))],
     ["What", false, (r) => el("div", {}, el("div", { class: "cell-primary" }, r.entity.replace("_", " ")), el("div", { class: "cell-secondary mono" }, r.entity_id))],
-    ["Change", false, (r) => changeKind(r)],
+    ["Change", false, (r) => { const sum = changeSummary(r); return el("div", {}, changeKind(r), sum ? el("div", { class: "cell-secondary" }, sum) : null); }],
   ];
   if (scope === "instance") cols.push(["Project", false, (r) => el("span", { class: "cell-mono" }, r.project_id || "instance")]);
   const totalPages = Math.max(1, Math.ceil(d.total / d.limit));

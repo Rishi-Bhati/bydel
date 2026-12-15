@@ -54,7 +54,7 @@ import {
   shouldRedactEmailTokens,
   type AdminPrincipal,
 } from "../admin-scopes";
-import { renderEmail, renderSystemEmail } from "../template";
+import { renderBuiltinConfirmEmail, renderEmail, renderSystemEmail } from "../template";
 import { linkToken, newReconfirmToken, nonceHash, randomNonce } from "../tokens";
 import { renderMarkdown, renderText } from "../markdown";
 import { sentToday } from "../mail";
@@ -1286,13 +1286,33 @@ async function previewTemplateRoute(
   const allowVars = cat.type === "transactional";
   const previewVars = allowVars ? (extractPreviewVars(body.vars) ?? {}) : undefined;
 
+  // No custom confirmation template and nothing typed yet: preview the built-in confirmation email,
+  // which is what subscribers get today ("Bydel uses its built-in wording").
+  const typed = ["subject", "preheader", "body_md"].some((k) => typeof body[k] === "string" && (body[k] as string).trim() !== "");
+  if (!tpl && !typed && categoryId === "confirm") {
+    const builtin = renderBuiltinConfirmEmail({
+      wordmark: cfg.brand.wordmark || project.name,
+      confirmUrl: `${origin}/p/${project.id}/subscribe/confirm?t=preview`,
+      footerAddress: cfg.brand.footer_address || "",
+    });
+    return json({
+      ok: true,
+      builtin: true,
+      subject: builtin.subject,
+      preheader: "",
+      html: builtin.html,
+      text: builtin.text,
+      resolved: summarizeResolvedConfig(resolved),
+    });
+  }
+
   let renderedTpl: ReturnType<typeof renderTemplate>;
   try {
     renderedTpl = renderTemplate(
       {
         subject: typeof body.subject === "string" ? body.subject : tpl?.subject ?? `${cat.label} preview`,
         preheader: typeof body.preheader === "string" ? body.preheader : tpl?.preheader ?? "",
-        body_md: typeof body.body_md === "string" ? body.body_md : tpl?.body_md ?? "_Nothing written yet._",
+        body_md: typeof body.body_md === "string" ? body.body_md : tpl?.body_md ?? "Nothing written yet.",
       },
       {
         brand: {
@@ -1716,7 +1736,7 @@ async function previewProjectCampaign(
       ? renderEmail({
           subject,
           preview,
-          markdown: markdown || "_Nothing written yet._",
+          markdown: markdown || "Nothing written yet.",
           name: str(body.name, LIMITS.name) || "Alex",
           manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
           unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
@@ -1727,8 +1747,8 @@ async function previewProjectCampaign(
           ...renderLayout(resolved.layout.value, {
             subject,
             preheader: preview,
-            contentHtml: renderMarkdown(markdown || "_Nothing written yet._"),
-            contentText: renderText(markdown || "_Nothing written yet._"),
+            contentHtml: renderMarkdown(markdown || "Nothing written yet."),
+            contentText: renderText(markdown || "Nothing written yet."),
             unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
             manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
             topicUnsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview&topic=${encodeURIComponent(row.category_id)}`,
@@ -1775,7 +1795,7 @@ async function testProjectCampaign(
   const rendered = renderEmail({
     subject: `[TEST] ${row.subject}`,
     preview: row.preview,
-    markdown: row.body_md || "_Nothing written yet._",
+    markdown: row.body_md || "Nothing written yet.",
     name: null,
     manageUrl: `${origin}/p/${project.id}/manage?t=preview`,
     unsubscribeUrl: `${origin}/p/${project.id}/unsubscribe?t=preview`,
@@ -1811,6 +1831,7 @@ async function queueProjectCampaign(
     const res = await queueCampaign(env, id, projectId, {
       scheduledAt: body.scheduled_at,
       hasScheduledAt,
+      allowEmpty: body.allow_empty === true,
     });
     return ok({
       id,

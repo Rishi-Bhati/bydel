@@ -133,7 +133,7 @@ describe("embed/v1.js script & no-JS data-bydel form flow (C2)", () => {
     expect(redirectToRes.status).toBe(303);
     expect(redirectToRes.headers.get("location")).toBe("https://site.example.com/thanks?bydel=check_email");
 
-    // Disallowed redirect_to -> MUST NOT redirect to evil origin; renders hosted confirmation page
+    // Disallowed redirect_to -> MUST NOT redirect to the evil origin; 303 to the hosted result page
     const evilRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/subscribe`, {
       method: "POST",
       headers: {
@@ -148,10 +148,12 @@ describe("embed/v1.js script & no-JS data-bydel form flow (C2)", () => {
       }).toString(),
       redirect: "manual",
     });
-    expect(evilRes.status).toBe(200);
-    expect(evilRes.headers.get("location")).toBeNull();
-    expect(evilRes.headers.get("content-type")).toContain("text/html");
-    const evilHtml = await evilRes.text();
+    // Post/Redirect/Get: a 303 to the project's own hosted result page, never to the evil origin.
+    expect(evilRes.status).toBe(303);
+    const evilLocation = evilRes.headers.get("location") ?? "";
+    expect(evilLocation).toBe(`https://bydel.example.com/p/${clash.projectA}/subscribe?bydel=check_email`);
+    expect(evilLocation).not.toContain("evil.example.com");
+    const evilHtml = await (await SELF.fetch(evilLocation)).text();
     expect(evilHtml).toContain("Check your inbox");
     expect(evilHtml).not.toContain("evil.example.com");
 

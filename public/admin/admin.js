@@ -26,6 +26,7 @@ import {
   el,
   icon,
   isDrawerOpen,
+  row,
   themeSwitch,
   toast,
   wordmark,
@@ -429,6 +430,8 @@ function render() {
   const title = screen.title ? screen.title() : screen.label;
   document.title = `${title}${state.route.scope === "project" && p ? ` · ${p.name}` : ""} · Bydel admin`;
   const canvas = el("main", { class: "canvas", id: "main", tabindex: "-1" });
+  const banner = setupBanner();
+  if (banner) canvas.appendChild(banner);
   if (state.route.scope === "project" && !state.projectId) {
     canvas.appendChild(el("div", { class: "skel" }));
   } else {
@@ -438,6 +441,25 @@ function render() {
   appEl.replaceChildren(el("div", { class: "shell" }, buildTopbar(), buildRail(), canvas));
 }
 setRenderer(render);
+
+/**
+ * Until first-run setup is finished (design 14.3), every screen says so: the project the admin shows is the
+ * built-in default project ("Bydel" until setup names it), not one the operator made. Nothing is hidden, so
+ * instances that skipped setup keep working; the banner goes away once setup is marked done.
+ */
+export function setupBanner() {
+  const inst = state.instance?.instance;
+  if (!inst || inst.setup_done_at) return null;
+  const pid = "default";
+  const defaultName = state.projects?.find((p) => p.id === pid)?.name || "Bydel";
+  return row("SETUP", el("div", { class: "alert is-warn", role: "status", id: "setup-banner" },
+    el("div", { class: "stack-sm" },
+      el("p", { class: "alert-title" }, "First-run setup is not finished"),
+      el("p", { class: "prose-note" }, `The project "${defaultName}" is the built-in default project, created with the instance. Setup gives it its real name and sender address, adds the delivery connection and sets the public URL.`),
+      el("div", { class: "btn-group" }, el("a", { class: "btn btn-primary btn-sm", href: "/setup" }, "Continue setup")),
+    ),
+  ), { node: "wait" });
+}
 
 /** Rebuild only the rail and top bar (counts changed) without touching the screen. */
 function refreshChrome() {

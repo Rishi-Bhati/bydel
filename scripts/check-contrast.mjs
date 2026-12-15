@@ -59,6 +59,8 @@ function adminPairs() {
   const pairs = [];
   for (const s of surfaces) for (const t of textTokens) pairs.push([t, s, "text"]);
   pairs.push(["on-ink", "ink", "text"], ["on-signal", "signal", "text"]);
+  // Input placeholders sit on the input surface (and bg-2 when the input is disabled).
+  pairs.push(["placeholder", "surface", "text"], ["placeholder", "bg-2", "text"]);
   for (const s of ["bg", "surface"]) pairs.push(["control", s, "ui"], ["focus", s, "ui"], ["viz-bar", s, "ui"], ["ok", s, "ui"], ["wait", s, "ui"], ["beta", s, "ui"]);
   pairs.push(["signal", "bg-2", "ui"], ["fail", "surface", "ui"]);
   return pairs;

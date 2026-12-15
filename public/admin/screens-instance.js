@@ -382,6 +382,12 @@ async function loadInstance(quiet = false) {
   }, { quiet });
 }
 
+const ORIGIN_SOURCE_WORDS = {
+  public_url: "From the Public URL above.",
+  site_origin: "From SITE_ORIGIN; set a Public URL above to change it here.",
+  default: "Placeholder: set a Public URL above.",
+};
+
 export const instanceScreen = {
   load: () => loadInstance(),
   title: () => "Instance",
@@ -415,7 +421,7 @@ export const instanceScreen = {
     canvas.appendChild(row("NAME", el("div", { class: "form-grid measure" },
       el("div", { class: "form-grid-2" },
         fieldWrap("in-name", "Instance name", txt("in-name", "name", { maxlength: 120 }), "Shown in the admin."),
-        fieldWrap("in-url", "Public URL", txt("in-url", "public_url", { type: "url", placeholder: "https://bydel.example.com" }), "Project URLs without their own host start with this."),
+        fieldWrap("in-url", "Public URL", txt("in-url", "public_url", { type: "url", placeholder: "https://bydel.example.com" }), "Links in email (confirm, manage, unsubscribe) start with this, unless a project has its own host. It wins over the deployment's SITE_ORIGIN."),
       ),
     )));
     canvas.appendChild(row("SEND", el("div", { class: "form-grid measure" },
@@ -448,7 +454,8 @@ export const instanceScreen = {
         ["Version", el("span", { class: "kv-val mono" }, d.version)],
         ["Schema version", el("span", { class: "kv-val mono" }, String(inst.schema_version ?? d.health?.instance?.schema_version ?? "—"))],
         ["Sent today", `${fmtNum(rt.sentToday)} / ${fmtNum(rt.dailyLimit)}`],
-        ["Site origin", el("span", { class: "kv-val mono" }, rt.siteOrigin || "—")],
+        ["Links in email", el("span", { class: "kv-val" }, el("span", { class: "mono" }, rt.emailLinkOrigin || rt.siteOrigin || "—"), el("span", { class: "kv-note" }, ORIGIN_SOURCE_WORDS[rt.emailLinkOriginSource] || ""))],
+        ["SITE_ORIGIN (deployment)", el("span", { class: "kv-val" }, el("span", { class: "mono" }, rt.siteOriginSet === false ? "not set" : rt.siteOrigin || "—"), el("span", { class: "kv-note" }, rt.emailLinkOriginSource === "public_url" ? "Set in wrangler.jsonc or .dev.vars. Not used for links while the Public URL is set." : "Set in wrangler.jsonc or .dev.vars."))],
         ["Set up", inst.setup_done_at ? fmtDateTime(inst.setup_done_at) : "not finished"],
       ])),
       el("div", { class: "pane" }, sectionHead("Sending today", el("span", { class: "section-meta" }, `${fmtNum(rt.sentToday)} / ${fmtNum(rt.dailyLimit)}`)), meterTicks(rt.sentToday || 0, rt.dailyLimit || 1)),
@@ -540,11 +547,14 @@ async function loadTokens(quiet = false) {
       api("/tokens?include_revoked=1"),
       api("/cli-auth/pending").catch(() => ({ pending: [] })),
     ]);
+    const tokens = tokRes.tokens || [];
+    // The one-time plaintext panel goes away once its token is revoked (or gone): it is useless then.
+    const keepNew = prev.newToken && tokens.some((t) => t.id === prev.newToken.record?.id && !t.revoked_at);
     return {
-      tokens: tokRes.tokens || [],
+      tokens,
       pending: pendRes.pending || [],
       filter: prev.filter || "all",
-      newToken: prev.newToken || null,
+      newToken: keepNew ? prev.newToken : null,
     };
   }, { quiet });
 }
@@ -666,6 +676,7 @@ export const apiTokensScreen = {
               onConfirm: async () => {
                 try {
                   await api(`/tokens/${encodeURIComponent(t.id)}/revoke`, { method: "POST", body: {} });
+                  if (state.data.tokens?.newToken?.record?.id === t.id) state.data.tokens.newToken = null;
                   toast(`Token "${t.label}" revoked.`, "success");
                   await loadTokens(true);
                 } catch (ex) { toast(errText(ex, "Revoke failed"), "error"); }

@@ -462,7 +462,8 @@ describe("22.1 Scoped Admin API tokens", () => {
     });
     expect(defDraft.status).toBe(201);
     const { id: defCampId } = (await defDraft.json()) as { id: string };
-    expect((await bearerFetch(adminTok, `/api/admin/campaigns/${defCampId}/queue`, { method: "POST", body: { scheduled_at: future1 } })).status).toBe(200);
+    // The default project has no subscribers here, so the empty audience is confirmed with allow_empty.
+    expect((await bearerFetch(adminTok, `/api/admin/campaigns/${defCampId}/queue`, { method: "POST", body: { scheduled_at: future1, allow_empty: true } })).status).toBe(200);
     const legacyDraftResched = await bearerFetch(draftTok, `/api/admin/campaigns/${defCampId}`, {
       method: "PATCH",
       body: { scheduled_at: null },

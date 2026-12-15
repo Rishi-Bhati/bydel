@@ -68,7 +68,7 @@ import {
   verifyTurnstileToken,
 } from "../turnstile";
 import { mailConfig } from "../settings";
-import { renderSystemEmail } from "../template";
+import { renderBuiltinConfirmEmail, renderSystemEmail } from "../template";
 import { renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
 import { authenticateSendApiKey, handleProjectSend } from "../send-api";
@@ -417,7 +417,8 @@ async function loadPageContext(
     preloadedCategories ? Promise.resolve(preloadedCategories) : db.listCategories(),
   ]);
   const texts = resolvePageTexts(rows, brand.wordmark, hasReleaseCategories(categories));
-  return { origin, basePath: resolved.basePath, brand, texts };
+  const apiBase = resolved.via === "default" ? `/p/${resolved.project.id}` : resolved.basePath;
+  return { origin, basePath: resolved.basePath, apiBase, brand, texts };
 }
 
 function formatChannelsForApi(config: ProjectConfig) {
@@ -797,15 +798,7 @@ async function deliverConfirmation(
     renderedHtml = laid.html;
     renderedText = laid.text;
   } else {
-    const rendered = renderSystemEmail({
-      heading: `Confirm your ${wordmark} subscription`,
-      body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
-      actionLabel: "Confirm subscription",
-      actionUrl: confirmUrl,
-      footnote: "This link works for 7 days.",
-      footerAddress,
-      reason: `You asked to confirm this address for ${wordmark} news.`,
-    });
+    const rendered = renderBuiltinConfirmEmail({ wordmark, confirmUrl, footerAddress });
     renderedHtml = rendered.html;
     renderedText = rendered.text;
   }
@@ -1059,22 +1052,14 @@ async function subscribeV1(
     if (target) {
       return redirect(`${target}?bydel=${encodeURIComponent(param)}`, 303);
     }
+    if (outcome.ok) {
+      // Post/Redirect/Get: a successful no-JS POST always ends on the project's own hosted result page,
+      // so reloading it never submits the form again. The location depends only on the outcome
+      // (check_email or done), which is the same for new and existing addresses.
+      return redirect(`${url.origin}${resolved.basePath}/subscribe?bydel=${encodeURIComponent(outcome.next)}`, 303);
+    }
 
     const ctx = await loadPageContext(env, url, db, resolved);
-    if (outcome.ok) {
-      const heading =
-        outcome.next === "done"
-          ? (ctx.texts.prompt.done_heading ?? "You're subscribed")
-          : (ctx.texts.prompt.check_email_heading ?? "Check your inbox");
-      const body =
-        outcome.next === "done"
-          ? (ctx.texts.prompt.done_body ?? "Thanks for signing up.")
-          : (ctx.texts.prompt.check_email_body ?? "Click the confirmation link we just sent you.");
-      return pageResponse(
-        simplePage({ origin: ctx.origin, brand: ctx.brand, title: heading, heading, body }),
-        200,
-      );
-    }
 
     return pageResponse(
       simplePage({
@@ -1866,6 +1851,18 @@ async function subscribeGet(
   const releaseMode = hasReleaseCategories(categories);
   const effectiveTurnstileMode = attackStatus.active ? "always" : (resolved.config.turnstile?.mode ?? "off");
   const bydelParam = url.searchParams.get("bydel") ?? "";
+  if (bydelParam === "check_email" || bydelParam === "done") {
+    // The result page a successful no-JS signup redirects to (Post/Redirect/Get).
+    const heading =
+      bydelParam === "done"
+        ? (ctx.texts.prompt.done_heading ?? "You're subscribed")
+        : (ctx.texts.prompt.check_email_heading ?? "Check your inbox");
+    const body =
+      bydelParam === "done"
+        ? (ctx.texts.prompt.done_body ?? "Thanks for signing up.")
+        : (ctx.texts.prompt.check_email_body ?? "Click the confirmation link we just sent you.");
+    return pageResponse(simplePage({ origin: ctx.origin, brand: ctx.brand, title: heading, heading, body }), 200);
+  }
   const errorMessage = lookupSubscribeErrorMessage(bydelParam);
   return pageResponse(
     subscribePage({

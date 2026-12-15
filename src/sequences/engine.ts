@@ -764,7 +764,7 @@ export async function previewSequenceStep(
   const target = await resolveDeliveryTarget(env, projectId, cat.id);
   const subject = oneLine(input.subject?.trim() || `${cat.label} preview`, LIMITS.subject);
   const preheader = oneLine(input.preheader ?? "", LIMITS.preview);
-  const bodyMd = input.bodyMd?.trim() ? input.bodyMd.slice(0, LIMITS.body) : "_Nothing written yet._";
+  const bodyMd = input.bodyMd?.trim() ? input.bodyMd.slice(0, LIMITS.body) : "Nothing written yet.";
   const rendered = await renderSequenceStepEmail(
     env,
     projectId,

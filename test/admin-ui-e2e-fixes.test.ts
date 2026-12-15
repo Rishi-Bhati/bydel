@@ -155,7 +155,7 @@ describe("Admin UI E2E bug & UX fixes", () => {
     const mailJs = await readAdminAsset("screens-mail.js");
     expect(mailJs).toContain("const releaseMode = hasReleaseCategories(");
     expect(mailJs).toContain('releaseMode ? "Release notes for 1.2" : "Weekly update"');
-    expect(mailJs).toContain("The first ones arrive from the signup form or an import.");
+    expect(mailJs).toContain("The first ones arrive from the signup form.");
 
     const seqJs = await readAdminAsset("screens-sequences.js");
     expect(seqJs).toContain('p.id !== "beta_onboarding"');

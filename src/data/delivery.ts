@@ -1067,11 +1067,18 @@ export async function getDashboardFigures(env: Env, f: DashboardFilter): Promise
 
 export interface DashboardSeriesPoint { bucket: string; status: string; count: number; }
 
-/** Volume series: hourly for short periods, daily for longer (21.2). */
+/**
+ * Volume series: hourly for short periods, daily for longer (21.2). Counts the same messages as the
+ * "Handed" headline figure (HANDED_STATUSES, same period and filters), so the chart total always equals
+ * it; in-flight messages (pending, sending, queued) are a separate snapshot figure and are not charted.
+ */
 export async function getDashboardSeries(env: Env, f: DashboardFilter, granularity: "hour" | "day"): Promise<DashboardSeriesPoint[]> {
+  const handedIn = `(${HANDED_STATUSES.map(() => "?").join(", ")})`;
   if (f.campaignId) {
     const mBucket = granularity === "hour" ? "substr(m.created_at, 1, 13) || ':00:00Z'" : "substr(m.created_at, 1, 10)";
     const { conds, args } = messageConds(f);
+    conds.push(`m.status IN ${handedIn}`);
+    args.push(...HANDED_STATUSES);
     const { results } = await env.DB.prepare(
       `SELECT ${mBucket} AS bucket, m.status AS status, COUNT(*) AS n FROM messages m ${messageJoin(f)} ${whereOf(conds)} GROUP BY bucket, m.status ORDER BY bucket ASC`,
     ).bind(...args).all<{ bucket: string; status: string; n: number }>();
@@ -1079,6 +1086,8 @@ export async function getDashboardSeries(env: Env, f: DashboardFilter, granulari
   }
   const bucketExpr = granularity === "hour" ? "substr(s.bucket_hour, 1, 13) || ':00:00Z'" : "substr(s.bucket_hour, 1, 10)";
   const { conds, args } = rollupConds(f);
+  conds.push(`s.status IN ${handedIn}`);
+  args.push(...HANDED_STATUSES);
   const { results } = await env.DB.prepare(
     `SELECT ${bucketExpr} AS bucket, s.status AS status, SUM(s.count) AS n FROM message_stats s ${rollupJoin(f)} ${whereOf(conds)} GROUP BY bucket, s.status ORDER BY bucket ASC`,
   ).bind(...args).all<{ bucket: string; status: string; n: number | null }>();

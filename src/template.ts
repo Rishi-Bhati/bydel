@@ -116,6 +116,28 @@ export function renderEmail(input: EmailInput): { subject: string; html: string;
   return { subject, html, text };
 }
 
+/**
+ * The built-in confirmation email, used when a project has no custom "confirm" template. The admin
+ * template preview renders the same thing, so "built-in wording" there is exactly what is sent.
+ */
+export function renderBuiltinConfirmEmail(opts: {
+  wordmark: string;
+  confirmUrl: string;
+  footerAddress: string;
+}): { subject: string; html: string; text: string } {
+  const subject = `Confirm your ${opts.wordmark} subscription`;
+  const rendered = renderSystemEmail({
+    heading: subject,
+    body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
+    actionLabel: "Confirm subscription",
+    actionUrl: opts.confirmUrl,
+    footnote: "This link works for 7 days.",
+    footerAddress: opts.footerAddress,
+    reason: `You asked to confirm this address for ${opts.wordmark} news.`,
+  });
+  return { subject, ...rendered };
+}
+
 /** Confirmation, welcome, and "already subscribed" messages are built here too. */
 export function renderSystemEmail(opts: {
   heading: string;

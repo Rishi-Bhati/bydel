@@ -1017,12 +1017,12 @@ async function previewCampaign(
   const preview = body.preview !== undefined ? str(body.preview, LIMITS.preview) : row.preview;
   const markdown = body.body_md !== undefined ? str(body.body_md, LIMITS.body) : row.body_md;
 
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const config = await mailConfig(env);
   const rendered = renderEmail({
     subject,
     preview,
-    markdown: markdown || "_Nothing written yet._",
+    markdown: markdown || "Nothing written yet.",
     name: str(body.name, LIMITS.name) || "Alex",
     manageUrl: `${origin}/subscribe/manage?t=preview`,
     unsubscribeUrl: `${origin}/subscribe/unsubscribe?t=preview`,
@@ -1043,12 +1043,12 @@ async function testCampaign(
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
 
-  const origin = siteOrigin(env);
+  const origin = effectivePublicOrigin(env, (await getInstance(env))?.public_url);
   const config = await mailConfig(env);
   const rendered = renderEmail({
     subject: `[TEST] ${row.subject}`,
     preview: row.preview,
-    markdown: row.body_md || "_Nothing written yet._",
+    markdown: row.body_md || "Nothing written yet.",
     name: null,
     manageUrl: `${origin}/subscribe/manage?t=preview`,
     unsubscribeUrl: `${origin}/subscribe/unsubscribe?t=preview`,
@@ -1075,6 +1075,7 @@ async function queue(request: Request, env: Env, projectId: string, id: string):
     const { total, scheduledAt } = await queueCampaign(env, id, projectId, {
       scheduledAt: body.scheduled_at,
       hasScheduledAt,
+      allowEmpty: body.allow_empty === true,
     });
     return ok({ id, total, scheduled_at: scheduledAt });
   } catch (error) {
@@ -1505,6 +1506,11 @@ async function setTurnstileRoute(
 
 // --- instance (global, design/13-admin.md & 14.5) ------------------------
 
+function publicUrlIsSet(publicUrl: string | null | undefined): boolean {
+  const pub = normalizePublicOrigin(publicUrl);
+  return pub !== null && pub !== "https://example.com";
+}
+
 async function buildInstancePayload(env: Env) {
   const [instance, defaults, sent, config, importantThreshold] = await Promise.all([
     getInstance(env),
@@ -1529,7 +1535,16 @@ async function buildInstancePayload(env: Env) {
     runtime: {
       sentToday: sent,
       dailyLimit: config.dailySendLimit,
+      // SITE_ORIGIN is the deployment variable; the operator's Public URL (when set) wins over it for
+      // links in email (env.ts effectivePublicOrigin). Both are reported so the admin can explain them.
       siteOrigin: siteOrigin(env),
+      siteOriginSet: normalizePublicOrigin(env.SITE_ORIGIN) !== null,
+      emailLinkOrigin: effectivePublicOrigin(env, instance?.public_url),
+      emailLinkOriginSource: publicUrlIsSet(instance?.public_url)
+        ? "public_url"
+        : normalizePublicOrigin(env.SITE_ORIGIN)
+          ? "site_origin"
+          : "default",
       environment: env.ENVIRONMENT ?? "dev",
     },
   };
