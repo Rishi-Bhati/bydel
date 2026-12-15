@@ -216,13 +216,17 @@ describe("first-run claim with a one-time setup code", () => {
     expect(await checkSetupCode(env as unknown as Env, 0, VECTOR_GEN0)).toBe(true);
   });
 
-  it("prints the code to the runtime log once per generation, for the deployer only", async () => {
+  it("prints the code and docs URL to the runtime log once per generation, for the deployer only", async () => {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
-    await logSetupCodeOnce(env as unknown as Env, 424242);
-    await logSetupCodeOnce(env as unknown as Env, 424242);
+    await logSetupCodeOnce(env as unknown as Env, 424242, "https://mail.example.com");
+    await logSetupCodeOnce(env as unknown as Env, 424242, "https://mail.example.com");
     const lines = spy.mock.calls.map((c) => String(c[0]));
     const expected = await deriveSetupCode(TEST_SECRET, 424242);
-    expect(lines.filter((l) => l.includes(expected))).toHaveLength(1);
+    const matching = lines.filter((l) => l.includes(expected));
+    expect(matching).toHaveLength(1);
+    // SITE_ORIGIN wins when set; the request origin is only a fallback.
+    expect(matching[0]).toContain("/setup");
+    expect(matching[0]).toContain("/docs");
   });
 
   it("clash: an unclaimed session reads neither of two projects with the same email and ids", async () => {

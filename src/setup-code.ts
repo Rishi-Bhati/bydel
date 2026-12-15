@@ -16,7 +16,7 @@
 //
 // and take the first 16 hex characters of the digest.
 import type { Env } from "./env";
-import { requireSecret } from "./env";
+import { normalizePublicOrigin, requireSecret } from "./env";
 
 export const SETUP_CODE_CONTEXT = "bydel-setup-code:v1:";
 export const SETUP_CODE_HEX_LENGTH = 16;
@@ -79,7 +79,7 @@ let lastLogged: string | null = null;
  * dashboard or `wrangler tail`; Node and Docker: the process output). Called only while no admin password
  * is set; logs each code at most once per isolate or process.
  */
-export async function logSetupCodeOnce(env: Env, generation: number): Promise<void> {
+export async function logSetupCodeOnce(env: Env, generation: number, requestOrigin?: string): Promise<void> {
   let code: string;
   try {
     code = await deriveSetupCode(env.SESSION_SECRET, generation);
@@ -89,8 +89,11 @@ export async function logSetupCodeOnce(env: Env, generation: number): Promise<vo
   const marker = `${generation}:${code}`;
   if (lastLogged === marker) return;
   lastLogged = marker;
+  const origin = normalizePublicOrigin(env.SITE_ORIGIN) ?? normalizePublicOrigin(requestOrigin) ?? null;
+  const setupPath = origin ? `${origin}/setup` : "/setup";
+  const docsPath = origin ? `${origin}/docs` : "/docs";
   console.log(
-    `[bydel] First-run setup code: ${code} (sign in with it at /setup and choose your admin password; ` +
-      "it stops working once a password is set)",
+    `[bydel] First-run setup code: ${code} (sign in with it at ${setupPath} and choose your admin password; ` +
+      `it stops working once a password is set). Docs: ${docsPath}`,
   );
 }

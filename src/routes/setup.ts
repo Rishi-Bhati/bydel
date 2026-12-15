@@ -155,7 +155,7 @@ export async function handleSetupPage(request: Request, env: Env, url: URL): Pro
   // While the instance is unclaimed, opening /setup prints the setup code to the runtime log, where only
   // the deployer can read it (Cloudflare Workers Logs or `wrangler tail`; Node and Docker process output).
   const pwState = await adminPasswordState(env);
-  if (pwState.isDefault) await logSetupCodeOnce(env, pwState.generation);
+  if (pwState.isDefault) await logSetupCodeOnce(env, pwState.generation, url.origin);
 
   const token = url.searchParams.get("token")?.trim();
   if (token) {

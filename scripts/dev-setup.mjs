@@ -70,7 +70,9 @@ console.log(`[bydel] Local database ${applied} (${persistTo}).`);
 
 const state = queryPasswordState("local", { wrangler, persistTo });
 if (state && !state.claimed) {
-  const secret = readDotenv(VARS).SESSION_SECRET;
+  const dotenv = readDotenv(VARS);
+  const secret = dotenv.SESSION_SECRET;
+  const origin = (dotenv.SITE_ORIGIN || "http://127.0.0.1:8787").replace(/\/+$/, "");
   const code = deriveSetupCode(secret, state.generation);
   const rule = "=".repeat(72);
   console.log(
@@ -79,9 +81,10 @@ if (state && !state.claimed) {
       rule,
       "  Bydel first-run setup",
       `  Setup code: ${code}`,
-      "  Open /setup on the address Wrangler prints below (http://127.0.0.1:8787/setup",
-      "  by default), sign in with this code and choose your admin password.",
-      "  Docs: http://127.0.0.1:8787/docs (or /docs on the address Wrangler prints below).",
+      `  Setup:      ${origin}/setup`,
+      `  Docs:       ${origin}/docs`,
+      "  Open /setup on the address Wrangler prints below, sign in with this code",
+      "  and choose your admin password.",
       rule,
       "",
     ].join("\n"),
