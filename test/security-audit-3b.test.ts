@@ -208,14 +208,30 @@ describe("Security audit 3b (F5-F9)", () => {
   it("F7: device/start validates project_id and scope, caps pending codes per IP, and sanitizes labels", async () => {
     const ctx = await createClashContext({ withAdmin: true });
 
-    // Unknown project_id -> 404 unknown_project
-    const badProj = await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+    // Invalid project_id syntax -> 400 invalid_project_slug (no existence check at unauthenticated start)
+    const badSlug = await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.70" },
+      body: JSON.stringify({ label: "Spoof", project_id: "INVALID SLUG!", scope: "read" }),
+    });
+    expect(badSlug.status).toBe(400);
+    expect(((await badSlug.json()) as { error: string }).error).toBe("invalid_project_slug");
+
+    // Syntax-valid unknown project_id -> 200 at unauthenticated start (no slug enumeration), 404 at authenticated approve
+    const unknownProjStart = await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.71" },
       body: JSON.stringify({ label: "Spoof", project_id: "does-not-exist", scope: "read" }),
     });
-    expect(badProj.status).toBe(404);
-    expect(((await badProj.json()) as { error: string }).error).toBe("unknown_project");
+    expect(unknownProjStart.status).toBe(200);
+    const unknownProjBody = (await unknownProjStart.json()) as { user_code: string };
+    const unknownProjApprove = await ctx.adminFetch("/api/admin/cli-auth/device/approve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_code: unknownProjBody.user_code, project_id: "does-not-exist", scope: "read" }),
+    });
+    expect(unknownProjApprove.status).toBe(404);
+    expect(((await unknownProjApprove.json()) as { error: string }).error).toBe("unknown_project");
 
     // Invalid scope -> 400 invalid_scope
     const badScope = await SELF.fetch("https://example.com/api/admin/cli-auth/device/start", {

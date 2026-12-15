@@ -26,6 +26,8 @@ import {
 
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const DEFAULT_OUTBOUND_TIMEOUT_MS = 30_000; // 30 s
 
 export class OutboundBlockedError extends Error {
   readonly code: "blocked_host" | "invalid_host";
@@ -43,6 +45,10 @@ export interface OutboundPolicy {
   allowPrivateHosts?: ReadonlySet<string>;
   /** Injectable resolver, used by tests. Defaults to `dns.promises.lookup`. */
   lookup?: DnsLookup;
+  /** Maximum buffered response body bytes before aborting. Defaults to 10 MiB. */
+  maxResponseBytes?: number;
+  /** Default socket idle timeout in ms when no AbortSignal is supplied. Defaults to 30 s. */
+  timeoutMs?: number;
 }
 
 export interface VettedAddress {
@@ -232,18 +238,62 @@ async function fetchOnce(url: URL, opts: OnceOptions): Promise<Response> {
     agent: false,
   };
 
+  const maxResponseBytes = opts.policy.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  const timeoutMs = opts.policy.timeoutMs ?? DEFAULT_OUTBOUND_TIMEOUT_MS;
+
   return await new Promise<Response>((resolve, reject) => {
     const transport = isHttps ? https : http;
+    let settled = false;
+    let onAbort: (() => void) | null = null;
+    const cleanup = () => {
+      if (opts.signal && onAbort) {
+        opts.signal.removeEventListener("abort", onAbort);
+        onAbort = null;
+      }
+    };
+    const finishResolve = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(response);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
     const req = transport.request(requestOptions, (res) => {
+      const contentLengthHeader = res.headers["content-length"];
+      const declaredLength =
+        typeof contentLengthHeader === "string" ? Number.parseInt(contentLengthHeader, 10) : Number.NaN;
+      if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
+        const err = new Error(`Outbound response body exceeded limit of ${maxResponseBytes} bytes.`);
+        req.destroy(err);
+        finishReject(err);
+        return;
+      }
+
       const chunks: Buffer[] = [];
+      let totalBytes = 0;
       res.on("data", (chunk) => {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.byteLength;
+        if (totalBytes > maxResponseBytes) {
+          const err = new Error(`Outbound response body exceeded limit of ${maxResponseBytes} bytes.`);
+          req.destroy(err);
+          finishReject(err);
+          return;
+        }
+        chunks.push(buf);
       });
-      res.on("error", reject);
+      res.on("error", finishReject);
       res.on("end", () => {
         const status = res.statusCode ?? 0;
         const bodyAllowed = status !== 204 && status !== 205 && status !== 304;
-        resolve(
+        finishResolve(
           new Response(bodyAllowed ? Buffer.concat(chunks) : null, {
             status,
             statusText: res.statusMessage,
@@ -252,12 +302,20 @@ async function fetchOnce(url: URL, opts: OnceOptions): Promise<Response> {
         );
       });
     });
-    req.on("error", reject);
+    req.on("error", finishReject);
     if (opts.signal) {
-      const onAbort = () => {
-        req.destroy(new DOMException("The operation was aborted.", "AbortError"));
+      onAbort = () => {
+        const err = new DOMException("The operation was aborted.", "AbortError");
+        req.destroy(err);
+        finishReject(err);
       };
       opts.signal.addEventListener("abort", onAbort, { once: true });
+    } else if (timeoutMs > 0) {
+      req.setTimeout(timeoutMs, () => {
+        const err = new Error(`Outbound request timed out after ${timeoutMs} ms.`);
+        req.destroy(err);
+        finishReject(err);
+      });
     }
     if (payload) req.write(payload);
     req.end();

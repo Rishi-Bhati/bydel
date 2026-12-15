@@ -594,6 +594,19 @@ export async function importConfig(
       if (cat.priority !== undefined && !VALID_PRIORITIES.has(cat.priority as CategoryRow["priority"])) {
         problems.push({ path: `${p}.categories[${j}].priority`, code: "invalid_priority", message: "Invalid priority." });
       }
+      if (cat.reply_to !== undefined && cat.reply_to !== null) {
+        if (
+          typeof cat.reply_to !== "string" ||
+          /[\r\n]/.test(cat.reply_to) ||
+          (cat.reply_to.trim() !== "" && !normalizeEmail(cat.reply_to))
+        ) {
+          problems.push({
+            path: `${p}.categories[${j}].reply_to`,
+            code: "invalid_reply_to",
+            message: "Category reply_to must be a valid email address without line breaks.",
+          });
+        }
+      }
     }
 
     const layouts = Array.isArray(pr.layouts) ? (pr.layouts as Array<Record<string, unknown>>) : [];
@@ -649,6 +662,19 @@ export async function importConfig(
           code: "invalid_from_name",
           message: "Sender from_name must not contain line breaks.",
         });
+      }
+      if (s.reply_to !== undefined && s.reply_to !== null) {
+        if (
+          typeof s.reply_to !== "string" ||
+          /[\r\n]/.test(s.reply_to) ||
+          (s.reply_to.trim() !== "" && !normalizeEmail(s.reply_to))
+        ) {
+          problems.push({
+            path: `${p}.senders[${j}].reply_to`,
+            code: "invalid_reply_to",
+            message: "Sender reply_to must be a valid email address without line breaks.",
+          });
+        }
       }
     }
 

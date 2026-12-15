@@ -34,6 +34,7 @@ import {
   timingSafeEqual,
 } from "../auth";
 import { isValidAdminScope } from "../admin-scopes";
+import { isValidProjectSlug } from "../config";
 import { ADMIN_CSP, esc, fail, html, JSON_BODY_SMALL_MAX_BYTES, json, readJson, str } from "../http";
 import { checkRateLimit } from "../ratelimit";
 
@@ -341,9 +342,11 @@ export async function handleCliAuthApi(
     const requestedScope: AdminTokenScope = scopeRaw;
     let requestedProject: string | null = null;
     if (body.project_id !== undefined && body.project_id !== null && str(body.project_id, 64) !== "") {
-      requestedProject = str(body.project_id, 64);
-      const proj = await getProject(env, requestedProject);
-      if (!proj) return fail("unknown_project", 404);
+      const candidate = str(body.project_id, 64);
+      if (!isValidProjectSlug(candidate)) {
+        return fail("invalid_project_slug", 400);
+      }
+      requestedProject = candidate;
     }
 
     let expiresInSec: number | null = null;
@@ -359,12 +362,17 @@ export async function handleCliAuthApi(
     const deviceCodeHash = await sha256Hex(rawDeviceCode);
     const userCode = generateUserCode();
 
+    // Never reveal project existence on unauthenticated /device/start. The table's project_id column
+    // has a foreign key to projects(id), so only bind an existing project row while keeping the
+    // requested slug in verification_uri_complete for authenticated approval to validate.
+    const storedProjectId = requestedProject && (await getProject(env, requestedProject)) ? requestedProject : null;
+
     await insertCliDeviceCode(env, {
       device_code_hash: deviceCodeHash,
       user_code: userCode,
       label,
       scope: requestedScope,
-      project_id: requestedProject,
+      project_id: storedProjectId,
       token_expires_in: expiresInSec,
       created_at: nowSec,
       expires_at: nowSec + CLI_DEVICE_CODE_TTL_SEC,
