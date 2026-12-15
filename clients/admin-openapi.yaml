@@ -221,6 +221,11 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
     patch:
       summary: Update instance settings
+      description: >-
+        `defaults.landing_page` configures the public landing page at `/`: `enabled` (boolean,
+        default true; when false `/` redirects to `/subscribe`), `title` (plain text, max 120 chars,
+        or null for the instance name), `text` (plain text, max 280 chars, or null for default),
+        and link toggles `show_subscribe`, `show_manage`, `show_docs` (all booleans, default true).
       x-bydel-scope: admin
       responses:
         "200":
@@ -347,6 +352,9 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
     patch:
       summary: Update project configuration (archiving or disabling confirmation requires admin scope)
+      description: >-
+        `config.list_on_home` (boolean, default false) lists the project's hosted signup page on the
+        instance home page. Changing it requires admin scope.
       x-bydel-scope: draft
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"

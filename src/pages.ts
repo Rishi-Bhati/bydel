@@ -125,7 +125,8 @@ export interface LayoutOptions {
 
 // Design "Precision" (docs/design/20-visual-design.md, 20.12): the admin's tokens, restrained for subscribers.
 // Follows the visitor's colour scheme. Fonts are the shared self-hosted files in /fonts/.
-const CSS = `
+// Exported so the instance home page stylesheet (/home.css, src/home-page.ts) shares the same tokens.
+export const PUBLIC_PAGE_CSS = `
 @font-face { font-family: "Funnel Display"; src: url("/fonts/funnel-display.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
 @font-face { font-family: "Schibsted Grotesk"; src: url("/fonts/schibsted-grotesk.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }
@@ -232,8 +233,11 @@ code, kbd { font-family: var(--font-mono); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 `;
 
-const BLIP =
+export const BLIP =
   '<svg viewBox="0 0 30 14" aria-hidden="true"><path d="M1 8h7l2.2-5.5 3.6 10 2.6-7 1.6 2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25.5" cy="8" r="1.9" fill="currentColor"/></svg>';
+
+/** Bydel's public source repository, linked in the permanent footer of every hosted public page. */
+export const BYDEL_SOURCE_URL = "https://github.com/Rishi-Bhati/bydel";
 
 function hostOf(origin: string): string {
   try {
@@ -259,13 +263,13 @@ export function layout(opts: LayoutOptions & { quiet?: boolean }): string {
   <title>${esc(opts.title)}</title>
   <meta name="description" content="${esc(opts.description)}" />
   <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
-  <style>${CSS}</style>${opts.extraHead ? `\n  ${opts.extraHead}` : ""}
+  <style>${PUBLIC_PAGE_CSS}</style>${opts.extraHead ? `\n  ${opts.extraHead}` : ""}
 </head>
 <body>
   <main class="page">
     <header class="brand"><a class="wordmark" href="${esc(siteUrl)}" aria-label="${esc(wordmark)}">${esc(wordmark)}${BLIP}</a><span class="caption">Email preferences</span></header>
     <section class="panel${opts.quiet ? " is-quiet" : ""}">${opts.body}</section>
-    <footer class="foot"><a href="${esc(siteUrl)}">${esc(hostOf(siteUrl))}</a><span>Sent with Bydel</span>${privacyLink}</footer>
+    <footer class="foot"><a href="${esc(siteUrl)}">${esc(hostOf(siteUrl))}</a><span><a href="${BYDEL_SOURCE_URL}">Built with Bydel</a>${privacyLink}</span></footer>
   </main>
 </body>
 </html>`;

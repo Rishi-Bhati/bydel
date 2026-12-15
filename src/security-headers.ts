@@ -14,6 +14,13 @@ export const ADMIN_CSP =
 export const EMAIL_PREVIEW_CSP =
   "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
+/**
+ * CSP for the instance home page (`/`, design/14-self-hosting.md 14.8): a static page with one
+ * same-origin stylesheet. Stricter than ADMIN_CSP: no scripts, no fetches, no forms at all.
+ */
+export const HOME_CSP =
+  "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 /** Headers attached to every admin SPA response and to the first-run setup page and script. */
 export const ADMIN_SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy": ADMIN_CSP,
@@ -22,6 +29,12 @@ export const ADMIN_SECURITY_HEADERS: Record<string, string> = {
   "x-frame-options": "DENY",
   "x-robots-tag": "noindex, nofollow",
   "cache-control": "no-store",
+};
+
+/** Headers attached to the instance home page: the admin headers with the stricter HOME_CSP. */
+export const HOME_SECURITY_HEADERS: Record<string, string> = {
+  ...ADMIN_SECURITY_HEADERS,
+  "content-security-policy": HOME_CSP,
 };
 
 /**

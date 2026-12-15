@@ -11,11 +11,13 @@ import {
   withAdminSecurityHeaders,
   withEmailPreviewHeaders,
 } from "./http";
+import { HOME_CSS_PATH } from "./home-page";
 import { notFoundPage } from "./pages";
 import { resolveProject } from "./resolve";
 import { handleAdmin } from "./routes/admin";
 import { handleCliAuthPage } from "./routes/cli-auth";
 import { handleDocs } from "./routes/docs";
+import { handleHome, handleHomeCss } from "./routes/home";
 import { handlePublic } from "./routes/public";
 import { handleSetupPage } from "./routes/setup";
 import { handleWebhook } from "./routes/webhook";
@@ -122,6 +124,10 @@ export default {
       return publicRoute(request, env, url, resolved, ctx);
     }
 
+    if (path === HOME_CSS_PATH) {
+      return handleHomeCss(request);
+    }
+
     // Public pages, embed script, and legacy unprefixed routes (host-mapped first, fallback to default).
     if (
       path === "/" ||
@@ -134,6 +140,10 @@ export default {
     ) {
       const resolved = await resolveProject(env, url, { fallbackToDefault: true });
       if (!resolved.ok) return fail(resolved.error, resolved.status);
+      if (path === "/") {
+        const home = await handleHome(request, env, resolved);
+        if (home) return home;
+      }
       return publicRoute(request, env, url, resolved, ctx);
     }
 

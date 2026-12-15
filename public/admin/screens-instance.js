@@ -398,11 +398,32 @@ export const instanceScreen = {
     if (d.error) { canvas.appendChild(errorRow("Instance settings did not load.", d.error, () => loadInstance())); return; }
     const inst = d.instance || {};
     const def = d.defaults;
-    const draft = { name: inst.name || "", public_url: inst.public_url || "", daily_cap: def.daily_cap, immediate_reserve: def.immediate_reserve, default_connection_id: def.default_connection_id || "", fallback_layout: def.fallback_layout, confirmation: def.confirmation, retention_days: def.retention_days, important_complaint_threshold: def.important_complaint_threshold, alert_email: def.alert_email || "" };
+    const lp = def.landing_page || {};
+    const draft = {
+      name: inst.name || "",
+      public_url: inst.public_url || "",
+      daily_cap: def.daily_cap,
+      immediate_reserve: def.immediate_reserve,
+      default_connection_id: def.default_connection_id || "",
+      fallback_layout: def.fallback_layout,
+      confirmation: def.confirmation,
+      retention_days: def.retention_days,
+      important_complaint_threshold: def.important_complaint_threshold,
+      alert_email: def.alert_email || "",
+      landing_page: {
+        enabled: lp.enabled !== false,
+        title: lp.title || "",
+        text: lp.text || "",
+        show_subscribe: lp.show_subscribe !== false,
+        show_manage: lp.show_manage !== false,
+        show_docs: lp.show_docs !== false,
+      },
+    };
     const dirty = () => markDirty("instance settings");
     const err = formError();
     const num = (id, key, attrs = {}) => { const n = el("input", { id, type: "number", value: draft[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft[key] = n.value === "" ? null : Number(n.value); dirty(); }); return n; };
     const txt = (id, key, attrs = {}) => { const n = el("input", { id, type: "text", value: draft[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft[key] = n.value; dirty(); }); return n; };
+    const lpTxt = (id, key, attrs = {}) => { const n = el("input", { id, type: "text", value: draft.landing_page[key] ?? "", ...attrs }); n.addEventListener("input", () => { draft.landing_page[key] = n.value; dirty(); }); return n; };
     const confWarn = el("div", {});
     const paintWarn = () => confWarn.replaceChildren(draft.confirmation === "off" ? el("div", { class: "alert is-error", role: "note" }, el("div", {}, el("p", { class: "alert-title" }, "Without confirmation emails anyone can sign up any address"), el("p", { class: "prose-note" }, "Projects that inherit this get the bot check and the welcome email switched on. You can still turn confirmation on per project or per source."))) : "");
     paintWarn();
@@ -410,7 +431,31 @@ export const instanceScreen = {
     const save = async () => {
       err.textContent = "";
       try {
-        const res = await api("/instance", { method: "PATCH", body: { name: draft.name, public_url: draft.public_url, defaults: { daily_cap: draft.daily_cap, immediate_reserve: draft.immediate_reserve, default_connection_id: draft.default_connection_id || null, fallback_layout: draft.fallback_layout, confirmation: draft.confirmation, retention_days: draft.retention_days, important_complaint_threshold: draft.important_complaint_threshold, alert_email: draft.alert_email.trim() || null } } });
+        const res = await api("/instance", {
+          method: "PATCH",
+          body: {
+            name: draft.name,
+            public_url: draft.public_url,
+            defaults: {
+              daily_cap: draft.daily_cap,
+              immediate_reserve: draft.immediate_reserve,
+              default_connection_id: draft.default_connection_id || null,
+              fallback_layout: draft.fallback_layout,
+              confirmation: draft.confirmation,
+              retention_days: draft.retention_days,
+              important_complaint_threshold: draft.important_complaint_threshold,
+              alert_email: draft.alert_email.trim() || null,
+              landing_page: {
+                enabled: draft.landing_page.enabled,
+                title: draft.landing_page.title.trim() || null,
+                text: draft.landing_page.text.trim() || null,
+                show_subscribe: draft.landing_page.show_subscribe,
+                show_manage: draft.landing_page.show_manage,
+                show_docs: draft.landing_page.show_docs,
+              },
+            },
+          },
+        });
         clearDirty();
         if (res.warning) toast(res.warning, "info");
         toast("Instance saved.", "success");
@@ -420,7 +465,7 @@ export const instanceScreen = {
 
     canvas.appendChild(row("NAME", el("div", { class: "form-grid measure" },
       el("div", { class: "form-grid-2" },
-        fieldWrap("in-name", "Instance name", txt("in-name", "name", { maxlength: 120 }), "Shown in the admin."),
+        fieldWrap("in-name", "Instance name", txt("in-name", "name", { maxlength: 120 }), "Shown in the admin and on the public landing page."),
         fieldWrap("in-url", "Public URL", txt("in-url", "public_url", { type: "url", placeholder: "https://bydel.example.com" }), "Links in email (confirm, manage, unsubscribe) start with this, unless a project has its own host. It wins over the deployment's SITE_ORIGIN."),
       ),
     )));
@@ -497,6 +542,49 @@ export const instanceScreen = {
         el("div", { class: "btn-group" }, el("button", { type: "button", class: "btn btn-sm", onClick: () => runImport(true) }, "Dry run")),
         importOut),
     ), { flush: true }));
+
+    // Collapsed Advanced section -> Public landing page (design 14.8)
+    const lpFields = el("div", { class: "form-grid measure" },
+      sectionHead("Public landing page", el("span", { class: "section-meta" }, "shown at /")),
+      el("div", { class: "switch-row" },
+        el("div", {},
+          el("label", { class: "switch-row-title", for: "in-lp-enabled" }, "Show public landing page at /"),
+          el("p", { class: "prose-note" }, "When turned off, / redirects to the resolved project's /subscribe page."),
+        ),
+        switchControl({ id: "in-lp-enabled", checked: draft.landing_page.enabled, label: "Show public landing page at /", onChange: (on) => { draft.landing_page.enabled = on; dirty(); } }),
+      ),
+      el("div", { class: "form-grid-2" },
+        fieldWrap("in-lp-title", "Title", lpTxt("in-lp-title", "title", { maxlength: 120, placeholder: draft.name || "Bydel" }), "Plain text only (up to 120 characters). Leave blank to use the instance name."),
+        fieldWrap("in-lp-text", "Line of text", lpTxt("in-lp-text", "text", { maxlength: 280, placeholder: "Subscribe for updates or manage your email preferences." }), "One short line of plain text (up to 280 characters)."),
+      ),
+      el("div", { class: "switch-row" },
+        el("div", {},
+          el("label", { class: "switch-row-title", for: "in-lp-sub" }, "Subscribe button"),
+          el("p", { class: "prose-note" }, "Primary button linking to the resolved project's subscribe page."),
+        ),
+        switchControl({ id: "in-lp-sub", checked: draft.landing_page.show_subscribe, label: "Subscribe button", onChange: (on) => { draft.landing_page.show_subscribe = on; dirty(); } }),
+      ),
+      el("div", { class: "switch-row" },
+        el("div", {},
+          el("label", { class: "switch-row-title", for: "in-lp-manage" }, "Manage subscription link"),
+          el("p", { class: "prose-note" }, "Links to the resolved project's subscription preferences flow."),
+        ),
+        switchControl({ id: "in-lp-manage", checked: draft.landing_page.show_manage, label: "Manage subscription link", onChange: (on) => { draft.landing_page.show_manage = on; dirty(); } }),
+      ),
+      el("div", { class: "switch-row" },
+        el("div", {},
+          el("label", { class: "switch-row-title", for: "in-lp-docs" }, "Docs link"),
+          el("p", { class: "prose-note" }, "Links to /docs on this instance."),
+        ),
+        switchControl({ id: "in-lp-docs", checked: draft.landing_page.show_docs, label: "Docs link", onChange: (on) => { draft.landing_page.show_docs = on; dirty(); } }),
+      ),
+      el("p", { class: "prose-note" }, "Projects are private by default and only appear on the landing page when enabled in that project's settings. The \"Built with Bydel\" footer is always shown."),
+      el("div", { class: "composer-bar" }, el("button", { type: "button", class: "btn btn-sm", onClick: save }, "Save landing page")),
+    );
+    canvas.appendChild(row("MORE", el("details", { class: "plain-details", id: "in-advanced" },
+      el("summary", { class: "caption" }, "Advanced"),
+      lpFields,
+    )));
   },
 };
 

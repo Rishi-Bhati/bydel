@@ -773,6 +773,7 @@ export const projectSettingsScreen = {
       status: p.status,
       brand: { ...cfg.brand },
       public_signup: cfg.public_signup,
+      list_on_home: cfg.list_on_home === true,
       confirmation: { ...cfg.confirmation },
       defaults: { ...cfg.defaults },
       send_window: {
@@ -800,7 +801,7 @@ export const projectSettingsScreen = {
           ...draft.send_window,
           timezone: (draft.send_window.timezone || "").trim() || (draft.send_window.enabled ? "" : "UTC"),
         };
-        const res = await papi("", { method: "PATCH", body: { name: draft.name, status: draft.status, config: { brand: draft.brand, public_signup: draft.public_signup, confirmation: draft.confirmation, defaults: draft.defaults, send_window: winToSave } } });
+        const res = await papi("", { method: "PATCH", body: { name: draft.name, status: draft.status, config: { brand: draft.brand, public_signup: draft.public_signup, list_on_home: draft.list_on_home, confirmation: draft.confirmation, defaults: draft.defaults, send_window: winToSave } } });
         clearDirty();
         warnBlock(res);
         toast("Project saved.", "success");
@@ -840,6 +841,8 @@ export const projectSettingsScreen = {
     canvas.appendChild(row("SIGNUP", el("div", { class: "form-grid measure" },
       el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-signup" }, "Public signup"), el("p", { class: "prose-note" }, "Accept new signups from the website, hosted page and apps.")),
         switchControl({ id: "ps-signup", checked: draft.public_signup, label: "Public signup", onChange: (on) => { draft.public_signup = on; dirty(); } })),
+      el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-home" }, "Show on public landing page"), el("p", { class: "prose-note" }, "Lists this project's name and subscribe link on the instance's public landing page (/). Off by default so other projects stay private.")),
+        switchControl({ id: "ps-home", checked: draft.list_on_home, label: "Show on public landing page", onChange: (on) => { draft.list_on_home = on; dirty(); } })),
       sectionHead("Confirmation emails", el("span", { class: "section-meta" }, "per source")),
       el("div", { class: "conf-grid" }, CONF_SOURCES.map(([k, l]) => confSelect(k, l))),
       el("div", { class: "panel" }, el("h3", { class: "caption" }, "In effect now"), el("ul", { class: "plain-list" }, Object.values(summary).map((s) => el("li", {}, s)))),

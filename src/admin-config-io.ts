@@ -50,6 +50,7 @@ import {
   validateLayoutContent,
   validateTemplateContent,
 } from "./email-config";
+import { DEFAULT_LANDING_PAGE_SETTINGS, validateLandingPagePatch } from "./home-page";
 
 const ALLOWED_INSTANCE_DEFAULT_KEYS = new Set([
   "daily_cap",
@@ -60,6 +61,7 @@ const ALLOWED_INSTANCE_DEFAULT_KEYS = new Set([
   "important_complaint_threshold",
   "retention_days",
   "alert_email",
+  "landing_page",
 ]);
 
 function validateInstanceDefaultsMap(
@@ -130,6 +132,24 @@ function validateInstanceDefaultsMap(
           problems.push({ path: p, code: "invalid_alert_email", message: "alert_email must be a valid email address." });
         } else {
           sanitized[k] = email;
+        }
+        break;
+      }
+      case "landing_page": {
+        let parsed: unknown = v;
+        if (typeof v === "string") {
+          try {
+            parsed = JSON.parse(v);
+          } catch {
+            problems.push({ path: p, code: "invalid_landing_page", message: "landing_page must be valid JSON." });
+            break;
+          }
+        }
+        const res = validateLandingPagePatch(parsed, DEFAULT_LANDING_PAGE_SETTINGS);
+        if (!res.ok) {
+          problems.push({ path: p, code: res.code, message: res.message });
+        } else {
+          sanitized[k] = JSON.stringify(res.value);
         }
         break;
       }
