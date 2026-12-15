@@ -15,6 +15,9 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Admin controls for the landing page under **Instance → Settings → Advanced → Public landing page** (and `PATCH /api/admin/instance` `defaults.landing_page`, `admin` scope, recorded in instance history): turn the landing page off (falling back to the `/` → `/subscribe` redirect), customise the plain-text title (up to 120 chars) and line of text (up to 280 chars), and toggle Subscribe, Manage, and Docs links.
 - Per-project privacy toggle (`config.list_on_home`, default off, `admin` scope, in Project → Settings → Signup): projects stay private on the landing page unless explicitly marked public.
 
+### Documentation
+- Updated the user guide (`guide/`) and rebuilt `/docs` for the one-time setup code flow, Deploy to Cloudflare button, GHCR Docker image and auto-generated Node secrets, public landing page and `/manage` info page, security audit 9 hardening, and corrected Turnstile mode and Admin API endpoint references; restored `npm run build:docs` and the docs freshness check in `npm run check`.
+
 ### Security
 
 - Independent security audit fixes: password changes and "Log out everywhere" (when revoking tokens) now immediately revoke pending and approved CLI PKCE and device authorization codes; `POST /subscribe/confirm` checks global suppressions before confirming (generic invalid-link page); config import validates `reply_to` on imported senders and categories; the Node/Docker pinned fetch enforces a 10 MiB response body cap and a 30 s default idle timeout; CLI device-code start validates project slug syntax only and defers project existence to authenticated approval.
