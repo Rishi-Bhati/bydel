@@ -21,7 +21,7 @@ Zero runtime dependencies (~4.6 KB gzipped core ESM), MIT licensed. Works in bro
 npm install @bydel/client
 ```
 
-Not yet published to npm — build from a checkout:
+Or build from a checkout:
 
 ```bash
 npm --prefix clients/typescript run build

@@ -161,7 +161,7 @@ npm run dev
 | CLI | [`clients/cli/`](clients/cli/) | `@bydel/cli` (`bydel`) for admin automation and device-code login | AGPL-3.0-only |
 | Contracts & specs | [`clients/`](clients/) | [`SPEC.md`](clients/SPEC.md), [`openapi.yaml`](clients/openapi.yaml), [`admin-openapi.yaml`](clients/admin-openapi.yaml), and conformance fixtures | AGPL-3.0-only |
 
-> Note: The CLI and client SDKs are not yet published to npm, crates.io, or JitPack — see each package's README or [the guide](guide/17-client-sdks.md) to build from a local checkout.
+> Note: The TypeScript client (`@bydel/client`) and CLI (`@bydel/cli`) are published to npm. The Rust and Kotlin/Android SDKs are not yet published to crates.io or JitPack — see each package's README or [the guide](guide/17-client-sdks.md) to build them from a local checkout.
 
 ## Architecture
 
