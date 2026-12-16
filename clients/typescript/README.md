@@ -1,4 +1,4 @@
-# `bydel-client`
+# `@bydel/client`
 
 Zero-dependency TypeScript/JavaScript client library for [Bydel](../../README.md) (web, Electron, Node.js), plus an optional accessible `<BydelPrompt>` React component.
 
@@ -7,9 +7,9 @@ Conforms to [`clients/SPEC.md`](../SPEC.md) (Public API v1) and passes all 50 sh
 ## Features
 
 - **Zero runtime dependencies** (~4.6 KB gzipped core ESM)
-- **Browser-safe core entry (`bydel-client`)** with zero `node:*` imports
-- **Node/Electron file storage (`bydel-client/node`)** via `fileStorage(path)`
-- **Optional React component (`bydel-client/react`)** (`<BydelPrompt>`, styled or headless render-prop, accessible & keyboard-usable, React as an optional peer dependency)
+- **Browser-safe core entry (`@bydel/client`)** with zero `node:*` imports
+- **Node/Electron file storage (`@bydel/client/node`)** via `fileStorage(path)`
+- **Optional React component (`@bydel/client/react`)** (`<BydelPrompt>`, styled or headless render-prop, accessible & keyboard-usable, React as an optional peer dependency)
 - Full prompt state machine (`not_asked`, `later`, `never`, `pending`, `subscribed`)
 - Server-driven `prompt_policy` timing (`first_ask_after_days`, `reask_after_days`, `max_asks`)
 - Daily `sync()` throttling (24h) with `ETag` / `If-None-Match` and clock-skew safety
@@ -21,20 +21,20 @@ Conforms to [`clients/SPEC.md`](../SPEC.md) (Public API v1) and passes all 50 sh
 ## Installation
 
 ```sh
-npm install bydel-client
+npm install @bydel/client
 ```
 
 > Not yet published to npm — build from a checkout:
 
 ```sh
 npm --prefix clients/typescript run build
-# then reference it locally, e.g. "bydel-client": "file:../bydel/clients/typescript"
+# then reference it locally, e.g. "@bydel/client": "file:../bydel/clients/typescript"
 ```
 
 ## Quick Start (Web / Browser)
 
 ```ts
-import { Bydel, localStorageStorage } from "bydel-client";
+import { Bydel, localStorageStorage } from "@bydel/client";
 
 const bydel = new Bydel({
   projectUrl: "https://news.example.com", // or "https://bydel.example.com/p/example"
@@ -58,8 +58,8 @@ const result = await bydel.prompt.subscribe({
 ## Quick Start (Electron / Node.js)
 
 ```ts
-import { Bydel } from "bydel-client";
-import { fileStorage } from "bydel-client/node";
+import { Bydel } from "@bydel/client";
+import { fileStorage } from "@bydel/client/node";
 
 const bydel = new Bydel({
   projectUrl: "https://news.example.com",
@@ -75,10 +75,10 @@ const bydel = new Bydel({
 await bydel.sync();
 ```
 
-## React Component (`bydel-client/react`)
+## React Component (`@bydel/client/react`)
 
 ```tsx
-import { BydelPrompt } from "bydel-client/react";
+import { BydelPrompt } from "@bydel/client/react";
 
 export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
   return (
@@ -118,11 +118,11 @@ Or use headless mode via a `children` render prop:
 
 ### Storage Adapters
 
-- `memoryStorage(initial?)` (`bydel-client`)
-- `localStorageStorage(key?)` / `localStorageAdapter(key?)` (`bydel-client`)
-- `fileStorage(filePath)` (`bydel-client/node`)
+- `memoryStorage(initial?)` (`@bydel/client`)
+- `localStorageStorage(key?)` / `localStorageAdapter(key?)` (`@bydel/client`)
+- `fileStorage(filePath)` (`@bydel/client/node`)
 - Custom sync or async `BydelStorage`: `{ get(): string | null | Promise<string | null>; set(val: string): void | Promise<void> }`
 
 ## License
 
-`bydel-client` is licensed under the **MIT** License (see [`LICENSE`](./LICENSE)), so apps and websites can embed it freely. The Bydel server itself is licensed under **AGPL-3.0-only**.
+`@bydel/client` is licensed under the **MIT** License (see [`LICENSE`](./LICENSE)), so apps and websites can embed it freely. The Bydel server itself is licensed under **AGPL-3.0-only**.

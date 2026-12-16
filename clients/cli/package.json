@@ -1,5 +1,5 @@
 {
-  "name": "bydel-cli",
+  "name": "@bydel/cli",
   "version": "0.1.0",
   "description": "Command-line interface for Bydel self-hosted email instances.",
   "license": "AGPL-3.0-only",

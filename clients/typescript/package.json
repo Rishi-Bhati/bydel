@@ -1,5 +1,5 @@
 {
-  "name": "bydel-client",
+  "name": "@bydel/client",
   "version": "0.1.0",
   "description": "Zero-dependency TypeScript/JavaScript client for Bydel (web, Electron, Node, and React).",
   "license": "MIT",

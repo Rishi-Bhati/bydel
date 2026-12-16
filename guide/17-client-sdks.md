@@ -11,27 +11,27 @@ Bydel ships official client libraries for TypeScript/JavaScript, Rust and Kotlin
 - **Bot-check handoff**: when the server returns `403 challenge_required`, opens `challenge_url` in a browser so the user can complete Turnstile.
 - **Privacy by design**: generates a random local UUID v4 `install_id` (never a hardware or account id), lets you disable anonymous funnel events (`prompt_shown`, `prompt_deferred`, `prompt_never`, `settings_opened`), and drops email addresses from local storage as soon as the server accepts the signup.
 
-## TypeScript and JavaScript (`bydel-client`)
+## TypeScript and JavaScript (`@bydel/client`)
 
 Zero runtime dependencies (~4.6 KB gzipped core ESM), MIT licensed. Works in browsers, Electron and Node.js, with an optional React component.
 
 ### Install
 
 ```bash
-npm install bydel-client
+npm install @bydel/client
 ```
 
 Not yet published to npm — build from a checkout:
 
 ```bash
 npm --prefix clients/typescript run build
-# then depend on it locally, e.g. "bydel-client": "file:../bydel/clients/typescript"
+# then depend on it locally, e.g. "@bydel/client": "file:../bydel/clients/typescript"
 ```
 
 ### Browser usage
 
 ```ts
-import { Bydel, localStorageStorage } from "bydel-client";
+import { Bydel, localStorageStorage } from "@bydel/client";
 
 const bydel = new Bydel({
   projectUrl: "https://mail.example.com/p/news",
@@ -53,11 +53,11 @@ const result = await bydel.prompt.subscribe({
 
 ### Node.js and Electron
 
-Use `fileStorage(path)` from `bydel-client/node` and pass `openUrl` (for example Electron's `shell.openExternal`) to handle `challenge_required`:
+Use `fileStorage(path)` from `@bydel/client/node` and pass `openUrl` (for example Electron's `shell.openExternal`) to handle `challenge_required`:
 
 ```ts
-import { Bydel } from "bydel-client";
-import { fileStorage } from "bydel-client/node";
+import { Bydel } from "@bydel/client";
+import { fileStorage } from "@bydel/client/node";
 
 const bydel = new Bydel({
   projectUrl: "https://mail.example.com/p/news",
@@ -73,12 +73,12 @@ const bydel = new Bydel({
 await bydel.sync();
 ```
 
-### React (`bydel-client/react`)
+### React (`@bydel/client/react`)
 
 `<BydelPrompt>` renders an accessible, keyboard-usable prompt (or accepts a `children` render prop for headless styling):
 
 ```tsx
-import { BydelPrompt } from "bydel-client/react";
+import { BydelPrompt } from "@bydel/client/react";
 
 export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
   return (

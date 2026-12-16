@@ -629,7 +629,7 @@ export class Bydel {
 
 ### 7.2 Language-Specific Idiomatic Naming
 
-| Concept | TypeScript (`bydel-client`) | Rust (`bydel-client` crate) | Kotlin (`bydel-client`, Android) |
+| Concept | TypeScript (`@bydel/client`) | Rust (`bydel-client` crate) | Kotlin (`bydel-client`, Android) |
 |---|---|---|---|
 | Entry type | `new Bydel(options)` | `Bydel::new(config)` / `Bydel::builder()` | `Bydel(config)` |
 | Config fields | `projectUrl`, `buildChannel`, `events` | `project_url`, `build_channel`, `events` | `projectUrl`, `buildChannel`, `events` |

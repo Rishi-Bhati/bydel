@@ -62,7 +62,7 @@
 <p class="toc-label" id="toc-label">On this page</p>
 <ol>
 <li><a href="#what-every-sdk-handles-for-you">What every SDK handles for you</a></li>
-<li><a href="#typescript-and-javascript-bydel-client">TypeScript and JavaScript (bydel-client)</a></li>
+<li><a href="#typescript-and-javascript-bydelclient">TypeScript and JavaScript (@bydel/client)</a></li>
 <li><a href="#rust-bydel-client">Rust (bydel-client)</a></li>
 <li><a href="#kotlin-and-android-bydel-client">Kotlin and Android (bydel-client)</a></li>
 <li><a href="#embed-script">Embed script</a></li>
@@ -79,17 +79,17 @@
 <li><strong>Bot-check handoff</strong>: when the server returns <code>403 challenge_required</code>, opens <code>challenge_url</code> in a browser so the user can complete Turnstile.</li>
 <li><strong>Privacy by design</strong>: generates a random local UUID v4 <code>install_id</code> (never a hardware or account id), lets you disable anonymous funnel events (<code>prompt_shown</code>, <code>prompt_deferred</code>, <code>prompt_never</code>, <code>settings_opened</code>), and drops email addresses from local storage as soon as the server accepts the signup.</li>
 </ul>
-<h2 id="typescript-and-javascript-bydel-client"><a class="heading-anchor" href="#typescript-and-javascript-bydel-client" aria-hidden="true" tabindex="-1">#</a>TypeScript and JavaScript (<code>bydel-client</code>)</h2>
+<h2 id="typescript-and-javascript-bydelclient"><a class="heading-anchor" href="#typescript-and-javascript-bydelclient" aria-hidden="true" tabindex="-1">#</a>TypeScript and JavaScript (<code>@bydel/client</code>)</h2>
 <p>Zero runtime dependencies (~4.6 KB gzipped core ESM), MIT licensed. Works in browsers, Electron and Node.js, with an optional React component.</p>
 <h3 id="install"><a class="heading-anchor" href="#install" aria-hidden="true" tabindex="-1">#</a>Install</h3>
-<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm install bydel-client
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm install @bydel/client
 </code></pre></div>
 <p>Not yet published to npm — build from a checkout:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm --prefix clients/typescript run build
-# then depend on it locally, e.g. &quot;bydel-client&quot;: &quot;file:../bydel/clients/typescript&quot;
+# then depend on it locally, e.g. &quot;@bydel/client&quot;: &quot;file:../bydel/clients/typescript&quot;
 </code></pre></div>
 <h3 id="browser-usage"><a class="heading-anchor" href="#browser-usage" aria-hidden="true" tabindex="-1">#</a>Browser usage</h3>
-<div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel, localStorageStorage } from &quot;bydel-client&quot;;
+<div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel, localStorageStorage } from &quot;@bydel/client&quot;;
 
 const bydel = new Bydel({
   projectUrl: &quot;https://mail.example.com/p/news&quot;,
@@ -109,9 +109,9 @@ const result = await bydel.prompt.subscribe({
 });
 </code></pre></div>
 <h3 id="nodejs-and-electron"><a class="heading-anchor" href="#nodejs-and-electron" aria-hidden="true" tabindex="-1">#</a>Node.js and Electron</h3>
-<p>Use <code>fileStorage(path)</code> from <code>bydel-client/node</code> and pass <code>openUrl</code> (for example Electron&#39;s <code>shell.openExternal</code>) to handle <code>challenge_required</code>:</p>
-<div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel } from &quot;bydel-client&quot;;
-import { fileStorage } from &quot;bydel-client/node&quot;;
+<p>Use <code>fileStorage(path)</code> from <code>@bydel/client/node</code> and pass <code>openUrl</code> (for example Electron&#39;s <code>shell.openExternal</code>) to handle <code>challenge_required</code>:</p>
+<div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">import { Bydel } from &quot;@bydel/client&quot;;
+import { fileStorage } from &quot;@bydel/client/node&quot;;
 
 const bydel = new Bydel({
   projectUrl: &quot;https://mail.example.com/p/news&quot;,
@@ -126,9 +126,9 @@ const bydel = new Bydel({
 
 await bydel.sync();
 </code></pre></div>
-<h3 id="react-bydel-clientreact"><a class="heading-anchor" href="#react-bydel-clientreact" aria-hidden="true" tabindex="-1">#</a>React (<code>bydel-client/react</code>)</h3>
+<h3 id="react-bydelclientreact"><a class="heading-anchor" href="#react-bydelclientreact" aria-hidden="true" tabindex="-1">#</a>React (<code>@bydel/client/react</code>)</h3>
 <p><code>&lt;BydelPrompt&gt;</code> renders an accessible, keyboard-usable prompt (or accepts a <code>children</code> render prop for headless styling):</p>
-<div class="code-block"><span class="code-lang">tsx</span><pre tabindex="0"><code class="language-tsx">import { BydelPrompt } from &quot;bydel-client/react&quot;;
+<div class="code-block"><span class="code-lang">tsx</span><pre tabindex="0"><code class="language-tsx">import { BydelPrompt } from &quot;@bydel/client/react&quot;;
 
 export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
   return (
