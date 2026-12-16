@@ -36,7 +36,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "node scripts/build.mjs",
     "test": "npm run build && vitest run --config vitest.config.ts",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
     "react": ">=17.0.0"
@@ -56,5 +57,14 @@
     "subscribe",
     "electron",
     "react"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rishi-Bhati/bydel.git",
+    "directory": "clients/typescript"
+  },
+  "homepage": "https://github.com/Rishi-Bhati/bydel#readme",
+  "bugs": {
+    "url": "https://github.com/Rishi-Bhati/bydel/issues"
+  }
 }

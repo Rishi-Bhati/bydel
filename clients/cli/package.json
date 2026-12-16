@@ -9,16 +9,35 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "build:publish": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run clean && npm run build:publish"
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rishi-Bhati/bydel.git",
+    "directory": "clients/cli"
+  },
+  "homepage": "https://github.com/Rishi-Bhati/bydel#readme",
+  "bugs": {
+    "url": "https://github.com/Rishi-Bhati/bydel/issues"
+  },
+  "keywords": [
+    "bydel",
+    "email",
+    "newsletter",
+    "cli"
+  ]
 }
