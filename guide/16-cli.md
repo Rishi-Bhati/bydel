@@ -1,13 +1,13 @@
 # Command-line tool
 
-The `bydel` CLI (`@bydel/cli`) lets you manage projects, subscribers, campaigns, sequences, senders, categories, connections, email health and configuration from your terminal or CI scripts. It talks to the Admin API using scoped API tokens.
+The `bydel` CLI (`bydel-cli`) lets you manage projects, subscribers, campaigns, sequences, senders, categories, connections, email health and configuration from your terminal or CI scripts. It talks to the Admin API using scoped API tokens.
 
 ## Install
 
 Requires Node.js 20 or newer.
 
 ```bash
-npm install -g @bydel/cli
+npm install -g bydel-cli
 ```
 
 Not yet published to npm — build from a checkout instead:

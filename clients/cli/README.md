@@ -1,4 +1,4 @@
-# `@bydel/cli`
+# `bydel-cli`
 
 Command-line interface for self-hosted Bydel instances.
 
@@ -7,7 +7,7 @@ Command-line interface for self-hosted Bydel instances.
 Requires Node.js 20 or newer.
 
 ```sh
-npm install -g @bydel/cli
+npm install -g bydel-cli
 ```
 
 > Not yet published to npm — build from a local checkout of the Bydel repository:

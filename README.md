@@ -158,7 +158,7 @@ npm run dev
 | TypeScript / React | [`clients/typescript/`](clients/typescript/) | Public API v1 client, offline queue, prompt state machine, and React component | MIT |
 | Kotlin / Android | [`clients/kotlin/`](clients/kotlin/) | Public API v1 client for JVM & Android (API 21+) | MIT |
 | Rust | [`clients/rust/`](clients/rust/) | Public API v1 client with optional `ureq` HTTP transport | AGPL-3.0-only |
-| CLI | [`clients/cli/`](clients/cli/) | `@bydel/cli` (`bydel`) for admin automation and device-code login | AGPL-3.0-only |
+| CLI | [`clients/cli/`](clients/cli/) | `bydel-cli` (`bydel`) for admin automation and device-code login | AGPL-3.0-only |
 | Contracts & specs | [`clients/`](clients/) | [`SPEC.md`](clients/SPEC.md), [`openapi.yaml`](clients/openapi.yaml), [`admin-openapi.yaml`](clients/admin-openapi.yaml), and conformance fixtures | AGPL-3.0-only |
 
 > Note: The CLI and client SDKs are not yet published to npm, crates.io, or JitPack — see each package's README or [the guide](guide/17-client-sdks.md) to build from a local checkout.
