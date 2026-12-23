@@ -636,6 +636,8 @@ button, input, select, textarea, .btn-link { font: inherit; color: var(--ink); }
   gap: 6px var(--s-4);
   margin-bottom: var(--s-4);
 }
+/* The parent's gap already spaces these. */
+.stack > .section-head, .form-grid > .section-head { margin-bottom: 0; }
 .section-title {
   margin: 0;
   font-size: var(--fs-md);
@@ -895,6 +897,8 @@ a.section-meta:hover { color: var(--ink); }
   /* Link tabs (Email dashboard) must not inherit the link underline: only the selected tab is underlined. */
   text-decoration: none;
 }
+/* On a phone the hidden scrollbar would hide the last tabs without a hint, so they wrap. */
+@media (max-width: 720px) { .tabs { flex-wrap: wrap; gap: 0 var(--s-4); } }
 .tab:hover { color: var(--ink); text-decoration: none; }
 .tab[aria-selected="true"] { color: var(--ink); }
 .tab[aria-selected="true"]::after {
@@ -1032,6 +1036,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   border-color: var(--signal);
   box-shadow: 0 0 0 3px var(--signal-wash);
 }
+/* Native boxes ignore border and barely show the wash, so they keep the normal focus ring. */
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: none; }
 input:disabled, select:disabled, textarea:disabled { opacity: 0.6; cursor: not-allowed; background: var(--bg-2); }
 input[aria-invalid="true"] { border-color: var(--fail); }
 input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--fail); outline-offset: 1px; }
@@ -1908,7 +1914,7 @@ pre.code {
 
 @media (max-width: 720px) {
   /* Snippets wrap on phones: copying is the point, sideways scrolling inside a scrolling page is not. */
-  .code-block pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .code-block pre { white-space: pre-wrap; overflow-wrap: break-word; }
   .type-legend { grid-template-columns: minmax(0, 1fr); }
   .num-bar-track { display: none; }
   .url-hero { padding: 12px 14px; }

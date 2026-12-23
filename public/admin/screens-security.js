@@ -81,8 +81,11 @@ function snippets(url) {
     ],
     checkbox: [
       ["In your own sign-up form", `<label>\n  <input type="checkbox" name="newsletter" value="yes">\n  Email me news and updates\n</label>`],
-      ["On your server, after you create the account", `if (form.newsletter === "yes") {\n  // Never let a newsletter problem block the sign-up: log it and carry on.\n  const res = await fetch("${url}/v1/subscribers", {\n    method: "POST",\n    headers: {\n      "content-type": "application/json",\n      authorization: \`Bearer \${process.env.BYDEL_API_KEY}\`,\n    },\n    body: JSON.stringify({\n      email: user.email,\n      name: user.name,\n      email_verified: user.emailVerified, // true only if your app checked it\n      consent_version: "signup-checkbox-1", // your label for the wording above\n    }),\n    signal: AbortSignal.timeout(5000),\n  }).catch(() => null);\n  if (!res?.ok) console.error("Newsletter signup failed", res?.status, await res?.text());\n}`],
-      ["The same with @bydel/client 0.2 or later", `import { BydelServer } from "@bydel/client/server";\n\nconst bydel = new BydelServer({\n  projectUrl: "${url}",\n  apiKey: process.env.BYDEL_API_KEY,\n});\n\nawait bydel.subscribe({ email: user.email, name: user.name, emailVerified: user.emailVerified });\n\n// Later, in your account settings:\nconst person = await bydel.get(user.email); // null when not on the list\nawait bydel.unsubscribe(user.email);\nawait bydel.changeEmail(oldEmail, newEmail);\nawait bydel.delete(user.email); // when the account is deleted`],
+      ["On your server, after you create the account", `if (form.newsletter === "yes") {\n  // Never let a newsletter problem block the sign-up: log it and carry on.\n  const res = await fetch("${url}/v1/subscribers", {\n    method: "POST",\n    headers: {\n      "content-type": "application/json",\n      authorization: \`Bearer \${process.env.BYDEL_API_KEY}\`,\n    },\n    body: JSON.stringify({\n      email: user.email,\n      name: user.name,\n      // True only if your app has checked the address.\n      email_verified: user.emailVerified,\n      // Your label for the wording next to the box.\n      consent_version: "signup-checkbox-1",\n    }),\n    signal: AbortSignal.timeout(5000),\n  }).catch(() => null);\n  if (!res?.ok) console.error("Newsletter signup failed", res?.status, await res?.text());\n}`],
+      ["The same call with npm install @bydel/client (0.2 or later)", `import { BydelServer } from "@bydel/client/server";\n\nconst bydel = new BydelServer({\n  projectUrl: "${url}",\n  apiKey: process.env.BYDEL_API_KEY,\n});\n\nawait bydel.subscribe({\n  email: user.email,\n  name: user.name,\n  emailVerified: user.emailVerified,\n  consentVersion: "signup-checkbox-1",\n});`],
+      ["To show the choice in your account settings", `// null when the person is not on the list\nconst person = await bydel.get(user.email);`],
+      ["When someone switches the newsletter off", `await bydel.unsubscribe(user.email);`],
+      ["When someone deletes their account", `await bydel.delete(user.email);`],
     ],
     npm: [
       ["Install", "npm install @bydel/client"],
@@ -109,7 +112,7 @@ const SURFACE_NOTES = {
   link: "No code and no CORS. Works in a README, an app menu or an email signature.",
   dropin: "Renders in a shadow DOM, so your CSS cannot break it. Sites with a strict Content Security Policy add the project host to script-src and connect-src, or use the own-form or npm route.",
   ownform: "Without JavaScript the form posts to Bydel and comes back to your page (allowed websites only). With the script it submits in place and shows the result.",
-  checkbox: "For products that already have their own sign-up and login. Your server tells Bydel who ticked the box; Bydel keeps no users or passwords. Needs an API key with the Subscribers permission, below.",
+  checkbox: "For products that already have their own sign-up and login. Your server tells Bydel who ticked the box; Bydel keeps no users or passwords. Needs an API key with the Subscribers permission.",
   npm: "Works in browsers, Node and Electron. The React component is in @bydel/client/react.",
   rust: "Not on crates.io yet: point the path at a checkout of the Bydel repository. No required HTTP dependency: enable the ureq feature or bring your own client.",
   kotlin: "Not on JitPack yet: build it from a checkout of the Bydel repository (the client SDKs guide shows how). Use the :core artifact for plain JVM apps.",
@@ -173,21 +176,30 @@ function keyForm(d) {
   keyDraft ??= newKeyDraft();
   const draft = keyDraft;
   const toggle = (set, value, on) => { if (on) set.add(value); else set.delete(value); };
-  const err = el("p", { class: "field-error", role: "alert" });
-  const label = el("input", { id: "key-label", type: "text", maxlength: 100, required: true, autocomplete: "off", placeholder: "Production backend", value: draft.label, onInput: (e) => { draft.label = e.currentTarget.value; } });
+  const err = el("p", { class: "field-error", role: "alert", id: "key-error" });
+  /** Say what is wrong, mark the control and move there. */
+  const refuse = (message, control) => {
+    err.textContent = message;
+    if (!control) return;
+    control.setAttribute("aria-invalid", "true");
+    control.setAttribute("aria-describedby", "key-error");
+    control.focus();
+  };
+  const label = el("input", { id: "key-label", type: "text", maxlength: 100, "aria-required": "true", autocomplete: "off", placeholder: "App backend", value: draft.label, onInput: (e) => { draft.label = e.currentTarget.value; } });
   const cats = el("fieldset", { class: "check-group is-stacked", hidden: !draft.permissions.has("send") },
     el("legend", { class: "field-label" }, "Categories it may send"),
     d.transactional.length
       ? d.transactional.map((c) => checkBlock(`key-cat-${c.id}`, draft.categories.has(c.id), c.label, null, (on) => toggle(draft.categories, c.id, on)))
       : el("p", { class: "prose-note" }, "No transactional categories yet. Add one in ", el("a", { href: href("categories") }, "Categories"), " first."));
   const submit = el("button", { type: "submit", class: "btn btn-primary btn-sm" }, icon("plus"), "Create key");
-  return el("form", { class: "stack measure", onSubmit: async (e) => {
+  return el("form", { class: "stack measure", "aria-labelledby": "key-form-title", novalidate: true, onSubmit: async (e) => {
     e.preventDefault();
     err.textContent = "";
-    if (!draft.label.trim()) { err.textContent = "Enter a label for the key."; label.focus(); return; }
-    if (!draft.permissions.size) { err.textContent = "Pick at least one permission."; return; }
+    for (const bad of e.currentTarget.querySelectorAll("[aria-invalid]")) bad.removeAttribute("aria-invalid");
+    if (!draft.label.trim()) { refuse("Enter a label for the key.", label); return; }
+    if (!draft.permissions.size) { refuse("Pick at least one permission.", document.getElementById("key-perm-subscribers")); return; }
     const send = draft.permissions.has("send");
-    if (send && !draft.categories.size) { err.textContent = "Pick at least one category this key may send."; return; }
+    if (send && !draft.categories.size) { refuse("Pick at least one category this key may send.", cats.querySelector("input")); return; }
     submit.disabled = true;
     try {
       const res = await papi("/send-keys", { method: "POST", body: { label: draft.label.trim(), permissions: [...draft.permissions], ...(send ? { categories: [...draft.categories] } : {}) } });
@@ -195,8 +207,10 @@ function keyForm(d) {
       state.data.integrate.newKey = { id: res.api_key.id, label: res.api_key.label, key: res.key };
       toast("API key created.", "success");
       await loadIntegrate(true);
+      document.getElementById("key-once-title")?.focus();
     } catch (ex) { err.textContent = errText(ex, "Could not create the key"); } finally { submit.disabled = false; }
   } },
+    el("h3", { class: "caption", id: "key-form-title" }, "New key"),
     fieldWrap("key-label", "Label", label, "Where this key is used."),
     el("fieldset", { class: "check-group is-stacked" }, el("legend", { class: "field-label" }, "What it may do"),
       PERMISSIONS.map(([id, title, note]) => checkBlock(`key-perm-${id}`, draft.permissions.has(id), title, note, (on) => { toggle(draft.permissions, id, on); cats.hidden = !draft.permissions.has("send"); }))),
@@ -206,16 +220,17 @@ function keyForm(d) {
 }
 
 function keysSection(d) {
-  const permWords = (k) => k.permissions.map((p) => (p === "send" ? `Send: ${k.categories.join(", ")}` : "Subscribers")).join(" · ");
+  const labels = new Map(d.transactional.map((c) => [c.id, c.label]));
+  const permWords = (k) => k.permissions.map((p) => (p === "send" ? `Send: ${k.categories.map((id) => labels.get(id) || id).join(", ")}` : "Subscribers")).join(" · ");
   const active = d.keys.filter((k) => k.active);
   return el("div", { class: "stack" },
     sectionHead("API keys", el("span", { class: "section-meta" }, `${active.length} active`)),
     el("p", { class: "prose-note" }, "For your own server only. Never put a key in a website, app or repository: anyone who has it can use it."),
     d.newKey ? el("div", { class: "alert is-ok measure", role: "status" }, el("div", { class: "stack" },
-      el("p", { class: "alert-title" }, "Copy this key now. You will not see it again."),
+      el("p", { class: "alert-title", id: "key-once-title", tabindex: "-1" }, "Copy this key now. You will not see it again."),
       el("p", { class: "prose-note" }, `"${d.newKey.label}". Save it as BYDEL_API_KEY in your server's secrets.`),
       el("div", { class: "copy-field" }, el("code", { class: "mono" }, d.newKey.key), el("button", { type: "button", class: "btn btn-sm", onClick: () => copyText(d.newKey.key, toast) }, "Copy")),
-      el("div", { class: "btn-group" }, el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { d.newKey = null; render(); } }, "Dismiss")))) : null,
+      el("div", { class: "btn-group" }, el("button", { type: "button", class: "btn btn-sm", onClick: () => { d.newKey = null; render(); } }, "Dismiss")))) : null,
     d.keys.length ? dataTable([
       ["Key", false, (k) => el("div", {}, el("div", { class: "cell-primary" }, k.label), el("div", { class: "cell-secondary mono" }, `${k.key_prefix}…`))],
       ["May", false, (k) => el("span", {}, permWords(k))],
@@ -230,6 +245,13 @@ function keysSection(d) {
       } }) : "")],
     ], d.keys, { caption: "Project API keys" }) : null,
     keyForm(d));
+}
+
+/** Switch tabs; the page re-renders, so put the focus back on the tab. */
+function pickSurface(id) {
+  local.surface = id;
+  render();
+  document.getElementById(`surface-tab-${id}`)?.focus();
 }
 
 export const integrateScreen = {
@@ -298,16 +320,23 @@ export const integrateScreen = {
     // 2. Pick your surface
     const sn = snippets(url);
     const tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Ways to integrate" }, SURFACES.map(([k, label]) =>
-      el("button", { type: "button", class: "tab", role: "tab", "aria-selected": local.surface === k ? "true" : "false", onClick: () => { local.surface = k; render(); } }, label)));
+      el("button", { type: "button", class: "tab", role: "tab", id: `surface-tab-${k}`, "aria-controls": "surface-panel", tabindex: local.surface === k ? "0" : "-1", "aria-selected": local.surface === k ? "true" : "false", onClick: () => pickSurface(k), onKeydown: (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        const at = SURFACES.findIndex(([id]) => id === k);
+        pickSurface(SURFACES[(at + step + SURFACES.length) % SURFACES.length][0]);
+      } }, label)));
     canvas.appendChild(row("CODE", el("div", { class: "stack" },
       sectionHead("Pick your surface", el("span", { class: "section-meta" }, "easiest first")),
       tabs,
+      el("div", { class: "stack", id: "surface-panel", role: "tabpanel", "aria-labelledby": `surface-tab-${local.surface}` },
       el("p", { class: "prose-note" }, SURFACE_NOTES[local.surface]),
       local.surface === "checkbox" ? el("p", { class: "prose-note" }, p.config.confirmation?.trust_verified_email
         ? "This project trusts addresses your app has verified, so those people are subscribed at once. Everyone else gets a confirmation email."
         : "Everyone gets a confirmation email. If your app already verifies addresses, turn on \"Trust addresses my app has verified\" in ",
         p.config.confirmation?.trust_verified_email ? null : el("a", { href: href("settings") }, "Settings"), p.config.confirmation?.trust_verified_email ? null : " to skip it.") : null,
-      sn[local.surface].map(([label, code]) => codeBlock(code, label)),
+      sn[local.surface].map(([label, code]) => codeBlock(code, label))),
     )));
 
     // 3. API keys for the project's own server

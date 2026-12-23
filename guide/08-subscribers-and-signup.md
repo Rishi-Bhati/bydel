@@ -168,8 +168,10 @@ If your product already has accounts, keep them. Put a newsletter checkbox in yo
        body: JSON.stringify({
          email: user.email,
          name: user.name,
-         email_verified: user.emailVerified, // true only if your app checked it
-         consent_version: "signup-checkbox-1", // your label for the wording above
+         // True only if your app has checked the address.
+         email_verified: user.emailVerified,
+         // Your label for the wording next to the box.
+         consent_version: "signup-checkbox-1",
        }),
        signal: AbortSignal.timeout(5000),
      }).catch(() => null);

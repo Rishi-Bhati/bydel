@@ -333,10 +333,10 @@ export function segmented({ label, value, options, onChange, small = false, radi
 }
 
 /** On/off switch with role="switch" and the written state. */
-export function switchControl({ id, checked, label, onChange }) {
+export function switchControl({ id, checked, label, describedBy, onChange }) {
   let on = Boolean(checked);
   const word = el("span", {}, on ? "On" : "Off");
-  const btn = el("button", { type: "button", id, class: "switch", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label }, el("span", { class: "switch-track", "aria-hidden": "true" }), word);
+  const btn = el("button", { type: "button", id, class: "switch", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, "aria-describedby": describedBy || null }, el("span", { class: "switch-track", "aria-hidden": "true" }), word);
   btn.addEventListener("click", () => {
     on = !on;
     btn.setAttribute("aria-checked", on ? "true" : "false");

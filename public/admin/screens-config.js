@@ -846,9 +846,9 @@ export const projectSettingsScreen = {
       sectionHead("Confirmation emails", el("span", { class: "section-meta" }, "per source")),
       el("div", { class: "conf-grid" }, CONF_SOURCES.map(([k, l]) => confSelect(k, l))),
       el("div", { class: "panel" }, el("h3", { class: "caption" }, "In effect now"), el("ul", { class: "plain-list" }, Object.values(summary).map((s) => el("li", {}, s)))),
-      el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-trust" }, "Trust addresses my app has verified"), el("p", { class: "prose-note" }, "When your server says it has verified an address, subscribe that person without a confirmation email. Only works with an API key that has the Subscribers permission. People who unsubscribed before must still confirm.")),
-        switchControl({ id: "ps-trust", checked: Boolean(draft.confirmation.trust_verified_email), label: "Trust addresses my app has verified", onChange: (on) => { draft.confirmation.trust_verified_email = on; dirty(); } })),
-      el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-fallback" }, "Confirm everyone during an attack"), el("p", { class: "prose-note" }, "While attack mode is on, every signup gets a confirmation email even where it is normally off.")),
+      el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-trust" }, "Trust addresses my app has verified"), el("p", { class: "prose-note", id: "ps-trust-note" }, "When your server says it has verified an address, subscribe that person without a confirmation email, also during an attack. Only works with an API key that has the Subscribers permission. People who unsubscribed before must still confirm.")),
+        switchControl({ id: "ps-trust", checked: Boolean(draft.confirmation.trust_verified_email), label: "Trust addresses my app has verified", describedBy: "ps-trust-note", onChange: (on) => { draft.confirmation.trust_verified_email = on; dirty(); } })),
+      el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-fallback" }, "Confirm everyone during an attack"), el("p", { class: "prose-note" }, "While attack mode is on, every signup from a public form or app gets a confirmation email even where it is normally off.")),
         switchControl({ id: "ps-fallback", checked: draft.confirmation.attack_fallback, label: "Attack fallback", onChange: (on) => { draft.confirmation.attack_fallback = on; dirty(); } })),
     )));
 
