@@ -81,6 +81,12 @@ export class BydelServerError extends Error {
 
 type Body = Record<string, unknown>;
 
+/** Pages have `document`; browser workers do not, but every browser's user agent starts with "Mozilla/". */
+function inBrowser(): boolean {
+  const g = globalThis as { document?: unknown; navigator?: { userAgent?: unknown } };
+  return typeof g.document !== "undefined" || String(g.navigator?.userAgent ?? "").startsWith("Mozilla/");
+}
+
 export class BydelServer {
   private readonly base: string;
   private readonly apiKey: string;
@@ -90,7 +96,7 @@ export class BydelServer {
   constructor(options: BydelServerOptions) {
     if (!options.projectUrl) throw new TypeError("projectUrl is required");
     if (!options.apiKey) throw new TypeError("apiKey is required");
-    if (typeof (globalThis as { document?: unknown }).document !== "undefined") {
+    if (inBrowser()) {
       throw new Error("BydelServer must not run in a browser: it would expose your API key.");
     }
     this.base = `${options.projectUrl.replace(/\/+$/, "")}/v1/subscribers`;

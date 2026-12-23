@@ -409,8 +409,8 @@ async function changeEmail(call: Call): Promise<Response> {
 
   const existing = await db.subscriberByEmail(email);
   if (!existing) return fail("not_found", 404);
-  if (newEmail === email) return respond(db, email);
   if (existing.status !== "subscribed") return fail("not_subscribed", 409);
+  if (newEmail === email) return respond(db, email);
   if (await isBlockedDisposableEmail(env, newEmail, resolved.config, await getInstanceDefaults(env))) {
     return fail("disposable_email", 400);
   }

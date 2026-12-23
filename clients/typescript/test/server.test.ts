@@ -70,4 +70,14 @@ describe("BydelServer", () => {
     vi.stubGlobal("document", {});
     expect(() => new BydelServer({ projectUrl: "https://x.example.com", apiKey: "k" })).toThrow(/browser/);
   });
+
+  it("knows browser workers from server runtimes", () => {
+    const make = () => new BydelServer({ projectUrl: "https://x.example.com", apiKey: "k" });
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0" });
+    expect(make).toThrow(/browser/);
+    for (const userAgent of ["Node.js/22", "Cloudflare-Workers", "Bun/1.2", "Deno/2.1", undefined]) {
+      vi.stubGlobal("navigator", { userAgent });
+      expect(make).not.toThrow();
+    }
+  });
 });

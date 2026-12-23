@@ -472,6 +472,24 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await scopeB.subscriberById(fixture.sharedSubscriberId))?.status).toBe("subscribed");
   },
 
+  async moveSubscribedToEmail({ fixture, scopeA, scopeB }) {
+    const id = fixture.sharedSubscriberId;
+    // Only B's row has an opt-out, so a copy that forgot the project would show up in A.
+    await scopeA.setSubscriberOptedOutTopics(id, [], T1);
+    await scopeB.setSubscriberOptedOutTopics(id, [fixture.sharedCategoryId], T1);
+    const move = { oldId: id, newId: "moved-id", newEmail: "moved@example.com", consentSource: "api", at: T1 };
+    expect(await scopeA.moveSubscribedToEmail(move)).toBe(true);
+    expect((await scopeA.subscriberById(id))?.status).toBe("unsubscribed");
+    expect((await scopeA.subscriberById("moved-id"))?.name).toBe("Alpha Reader");
+    expect(await scopeA.listSubscriberOptedOutTopics("moved-id")).toEqual([]);
+    expect((await scopeB.subscriberById(id))?.status).toBe("subscribed");
+    expect(await scopeB.subscriberById("moved-id")).toBeNull();
+    // The same new id and address are free in B.
+    expect(await scopeB.moveSubscribedToEmail(move)).toBe(true);
+    expect((await scopeB.subscriberById("moved-id"))?.name).toBe("Beta Project Reader");
+    expect(await scopeB.listSubscriberOptedOutTopics("moved-id")).toEqual([fixture.sharedCategoryId]);
+  },
+
   async updateSubscriberPreferences({ fixture, scopeA, scopeB }) {
     await scopeA.updateSubscriberPreferences(fixture.sharedSubscriberId, "Alpha Prefs", "beta", T1);
     await scopeB.updateSubscriberPreferences(fixture.sharedSubscriberId, "Beta Prefs", "stable", T1);

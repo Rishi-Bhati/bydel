@@ -289,6 +289,7 @@ describe("lookup, update, unsubscribe, change-email, delete", () => {
     expect(await move("nope")).toBe("invalid_new_email");
     await call("/unsubscribe", { email: "sam@example.com" });
     expect(await move("fresh@example.com")).toBe("not_subscribed");
+    expect(await move("sam@example.com")).toBe("not_subscribed");
     expect(await ctx.scopeA.subscriberByEmail("fresh@example.com")).toBeNull();
   });
 
