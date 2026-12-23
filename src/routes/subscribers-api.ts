@@ -352,8 +352,10 @@ async function update(call: Call): Promise<Response> {
   if (!topicCheck.ok) return fail("invalid_topics", 400);
   let channel: string | undefined;
   if (body.channel !== undefined && body.channel !== null) {
+    // An empty value would fall back to the default channel instead of keeping the person's own.
+    if (typeof body.channel !== "string" || !body.channel.trim()) return fail("invalid_channel", 400);
     const check = resolveChannelForSubscribe(resolved.config, body.channel, "unknown");
-    if (!check.ok || body.channel === "") return fail("invalid_channel", 400);
+    if (!check.ok) return fail("invalid_channel", 400);
     channel = check.channel;
   }
   if (nameCheck.name === undefined && channel === undefined && topicCheck.topics === undefined) {
@@ -415,32 +417,21 @@ async function changeEmail(call: Call): Promise<Response> {
   if (await isSuppressed(env, newEmail)) return fail("suppressed", 422);
   if (await db.subscriberByEmail(newEmail)) return fail("subscriber_exists", 409);
 
-  const id = uuid();
-  const optedOut = await db.listSubscriberOptedOutTopics(existing.id);
+  // One transaction, so an unsubscribe or a second change that lands in between is never lost.
+  let moved: boolean;
   try {
-    await db.createSubscriber({
-      id,
-      email: newEmail,
-      name: existing.name,
-      status: "subscribed",
-      channel: existing.channel,
-      signupBuildChannel: existing.signup_build_channel,
-      source: existing.source,
-      signupVersion: existing.signup_version,
-      confirmHash: null,
-      confirmExpiresAt: null,
-      confirmedAt: at,
-      consentMethod: "single_opt_in",
+    moved = await db.moveSubscribedToEmail({
+      oldId: existing.id,
+      newId: uuid(),
+      newEmail,
       consentSource: CONSENT_SOURCE,
-      consentAt: at,
-      consentTextVersion: existing.consent_text_version,
       at,
     });
   } catch (err) {
     if (await db.subscriberByEmail(newEmail)) return fail("subscriber_exists", 409);
     throw err;
   }
-  await db.setSubscriberOptedOutTopics(id, optedOut, at);
+  if (!moved) return fail("not_subscribed", 409);
   await erase(env, db, existing.id);
   return respond(db, newEmail);
 }

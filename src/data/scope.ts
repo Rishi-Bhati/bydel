@@ -311,6 +311,51 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
+    /**
+     * Move a `subscribed` row to a new address in one transaction: copy it to `newId` with the
+     * topic opt-outs, and take the old row off the list. Returns false, changing nothing, when the
+     * old row is no longer `subscribed` (it was unsubscribed or moved in the meantime). Throws when
+     * the new address is taken. The caller erases the old row afterwards.
+     */
+    async moveSubscribedToEmail(input: {
+      oldId: string;
+      newId: string;
+      newEmail: string;
+      consentSource: string;
+      at: string;
+    }): Promise<boolean> {
+      const { oldId, newId, newEmail, consentSource, at } = input;
+      const [copied] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO subscribers
+               (project_id, id, email, name, status, channel, signup_build_channel, source, signup_version,
+                confirm_hash, confirm_expires_at, confirmed_at, unsubscribed_at,
+                consent_method, consent_source, consent_at, consent_text_version,
+                last_seen_at, created_at, updated_at)
+             SELECT project_id, ?, ?, name, 'subscribed', channel, signup_build_channel, source, signup_version,
+                    NULL, NULL, ?, NULL, 'single_opt_in', ?, ?, consent_text_version, last_seen_at, ?, ?
+             FROM subscribers WHERE project_id = ? AND id = ? AND status = 'subscribed'`,
+          )
+          .bind(newId, newEmail, at, consentSource, at, at, at, projectId, oldId),
+        db
+          .prepare(
+            `INSERT INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at)
+             SELECT t.project_id, s.id, t.category_id, t.opted_out_at
+             FROM subscriber_topics t JOIN subscribers s ON s.project_id = t.project_id AND s.id = ?
+             WHERE t.project_id = ? AND t.subscriber_id = ?`,
+          )
+          .bind(newId, projectId, oldId),
+        db
+          .prepare(
+            `UPDATE subscribers SET status = 'unsubscribed', unsubscribed_at = ?, updated_at = ?
+             WHERE project_id = ? AND id = ? AND status = 'subscribed'`,
+          )
+          .bind(at, at, projectId, oldId),
+      ]);
+      return (copied?.meta.changes ?? 0) > 0;
+    },
+
     async updateSubscriberFields(
       id: string,
       patch: {

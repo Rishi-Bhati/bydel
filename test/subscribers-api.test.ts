@@ -292,6 +292,42 @@ describe("lookup, update, unsubscribe, change-email, delete", () => {
     expect(await ctx.scopeA.subscriberByEmail("fresh@example.com")).toBeNull();
   });
 
+  it("an unsubscribe that lands during a move wins, and nothing is copied", async () => {
+    const sam = (await ctx.scopeA.subscriberByEmail("sam@example.com"))!;
+    await call("/unsubscribe", { email: "sam@example.com" });
+    // What change-email runs after it has read the row as subscribed.
+    const moved = await ctx.scopeA.moveSubscribedToEmail({
+      oldId: sam.id, newId: crypto.randomUUID(), newEmail: "late@example.com", consentSource: "api", at: new Date().toISOString(),
+    });
+    expect(moved).toBe(false);
+    expect(await ctx.scopeA.subscriberByEmail("late@example.com")).toBeNull();
+    expect((await ctx.scopeA.subscriberByEmail("sam@example.com"))!.status).toBe("unsubscribed");
+  });
+
+  it("two moves at once leave one subscriber, not two", async () => {
+    const rs = await Promise.all(
+      ["one", "two", "three"].map((n) => call("/change-email", { email: "sam@example.com", new_email: `${n}@example.com`, email_verified: true })),
+    );
+    expect(rs.filter((r) => r.status === 200)).toHaveLength(1);
+    const left = await env.DB.prepare("SELECT email FROM subscribers WHERE project_id = ? AND email IN ('sam@example.com','one@example.com','two@example.com','three@example.com')").bind(projectA).all();
+    expect(left.results).toHaveLength(1);
+  });
+
+  it("a taken address leaves the old subscription as it was", async () => {
+    const sam = (await ctx.scopeA.subscriberByEmail("sam@example.com"))!;
+    await call("", { email: "other@example.com", email_verified: true });
+    await expect(ctx.scopeA.moveSubscribedToEmail({
+      oldId: sam.id, newId: crypto.randomUUID(), newEmail: "other@example.com", consentSource: "api", at: new Date().toISOString(),
+    })).rejects.toThrow();
+    expect((await ctx.scopeA.subscriberByEmail("sam@example.com"))!.status).toBe("subscribed");
+  });
+
+  it("refuses a blank channel instead of resetting it", async () => {
+    for (const channel of ["", "   ", 5]) {
+      expect((await call("/update", { email: "sam@example.com", channel })).body.error).toBe("invalid_channel");
+    }
+  });
+
   it("deletes everything the project holds about the person", async () => {
     expect((await call("/delete", { email: "sam@example.com" })).body).toEqual({ ok: true, deleted: true });
     expect(await ctx.scopeA.subscriberByEmail("sam@example.com")).toBeNull();
