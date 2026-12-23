@@ -43,6 +43,7 @@ The public API for a project lives under its base URL:
 | `POST {p}/v1/events` | Record an anonymous signup-prompt event from an app install. |
 | `POST {p}/v1/status` | Ask whether an app install is subscribed. Never returns an email address. |
 | `POST {p}/v1/send` | Send a transactional message with an API key. |
+| `POST {p}/v1/subscribers` | Add and manage subscribers from your own server with an API key. |
 
 On an unknown host, `/v1/*` returns `404 unknown_project`. It never falls back to the `default` project, so a typo cannot send signups to the wrong list. The older, un-prefixed pages (`/subscribe`, `/unsubscribe`, `/manage`, `/embed/v1.js`) do fall back to `default`, so links in emails sent before you added projects keep working.
 
@@ -69,7 +70,7 @@ Changing a project's status needs an admin-scope credential. See [Security](15-s
 | Senders, categories, layouts, templates, hosted page texts | Delivery connections (any project can use them) |
 | Campaigns and sequences | The daily send cap and retention settings |
 | Signup form settings, allowed websites, Turnstile | The suppression list for hard bounces and complaints |
-| Send API keys | API tokens (can be limited to one project) |
+| Project API keys | API tokens (can be limited to one project) |
 | Send window, brand, hosts | The email dashboard totals |
 
 Suppression works at two levels: a hard bounce or spam complaint blocks an address in every project, because it is a property of the mailbox. An unsubscribe only blocks that address in the project it came from.

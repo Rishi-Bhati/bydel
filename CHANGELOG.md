@@ -6,6 +6,11 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 ## [Unreleased]
 
 ### Added
+- **Newsletter checkbox for products with their own sign-up and login**: a server-side API under `{p}/v1/subscribers` lets your backend subscribe the people who ticked the box, look up and change their choice from your account settings, move a subscription to a new address, and erase someone who deletes their account. Bydel still keeps no users or passwords. The per-IP limits and bot checks for public forms do not apply; each key may make 600 calls a minute.
+- **API key permissions**: project API keys now list what they may do, `send` or `subscribers`. Existing keys keep working for sending. Migration `0022_api_key_permissions.sql`.
+- **Trust addresses my app has verified** (Project → Settings, off by default): skips Bydel's confirmation email when your server says it has verified the address. People who unsubscribed before must still confirm.
+- **Integrate screen**: a "Signup checkbox" tab with ready-to-paste code, and API keys, which moved here from Settings.
+- **`@bydel/client/server`** (client 0.2.0, not on npm yet): `BydelServer`, a typed wrapper for these calls.
 - **Published to npm**: `@bydel/client@0.1.0` (MIT, TypeScript/JavaScript client incl. `/node` and `/react` entry points) and `@bydel/cli@0.1.0` (AGPL-3.0-only) under the `@bydel` npm org. The Rust crate and Kotlin/Android artifacts remain checkout-only for now.
 - **GitHub social preview image** at `.github/assets/social-preview.png` (1280×640): the Bydel wordmark and signal mark, tagline, and a crop of the admin Overview, for link previews of the repository.
 - **Fuller public landing page at `/`**: the page now has a header with the instance name, a larger hero with the title, line of text and Subscribe button, a "Start here" row of Subscribe / Manage subscription / Docs cards, a short "How it works" strip, restyled "Public lists", and a footer noting the page uses no scripts or tracking. Still static, script-free and same-origin only. Each Subscribe/Manage/Docs toggle now hides its action everywhere on the page (button, card and step), and the default line of text adapts so it never mentions a hidden action; a custom title and text are shown exactly as set.
@@ -18,6 +23,12 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Permanent "Built with Bydel" footer linking to `https://github.com/Rishi-Bhati/bydel` on the landing page and on every hosted public page sharing its layout (subscribe, confirm, manage/preferences, unsubscribe), with no setting to remove or alter it.
 - Admin controls for the landing page under **Instance → Settings → Advanced → Public landing page** (and `PATCH /api/admin/instance` `defaults.landing_page`, `admin` scope, recorded in instance history): turn the landing page off (falling back to the `/` → `/subscribe` redirect), customise the plain-text title (up to 120 chars) and line of text (up to 280 chars), and toggle Subscribe, Manage, and Docs links.
 - Per-project privacy toggle (`config.list_on_home`, default off, `admin` scope, in Project → Settings → Signup): projects stay private on the landing page unless explicitly marked public.
+
+### Changed
+- An API key skips confirmation on `POST {p}/v1/subscribe` (when it is off for the app or API source) only if it has the `subscribers` permission. Before, any send key could. Keys without it now lead to a confirmation email; add the permission under Integrate → API keys.
+
+### Fixed
+- The Integrate screen showed the old package name `bydel-client` for npm; it now shows `@bydel/client`. The Rust and Kotlin snippets say that those packages are not published yet.
 
 ### Documentation
 - Updated the user guide (`guide/`) and rebuilt `/docs` for the one-time setup code flow, Deploy to Cloudflare button, GHCR Docker image and auto-generated Node secrets, public landing page and `/manage` info page, security audit 9 hardening, and corrected Turnstile mode and Admin API endpoint references; restored `npm run build:docs` and the docs freshness check in `npm run check`.

@@ -1157,19 +1157,19 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
   /api/admin/projects/{projectId}/send-keys:
     get:
-      summary: List project transactional send API keys
+      summary: List project API keys
       x-bydel-scope: read
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
       responses:
         "200":
-          description: Send API keys
+          description: API keys
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
     post:
-      summary: Create a project transactional send API key
+      summary: Create a project API key
       x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
@@ -1179,18 +1179,24 @@ paths:
           application/json:
             schema:
               type: object
-              required: [label, categories]
+              required: [label]
               properties:
                 label:
                   type: string
+                permissions:
+                  type: array
+                  items:
+                    type: string
+                    enum: [send, subscribers]
+                  description: What the key may do. Default is send only.
                 categories:
                   type: array
                   items:
                     type: string
-                  description: Non-empty list of transactional category IDs in this project
+                  description: Transactional category IDs in this project. Required with the send permission, refused without it
       responses:
         "201":
-          description: Send API key created (plaintext `key` returned once)
+          description: API key created (plaintext `key` returned once)
           content:
             application/json:
               schema:
@@ -1203,14 +1209,14 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/send-keys/{id}:
     get:
-      summary: Get a project transactional send API key
+      summary: Get a project API key
       x-bydel-scope: read
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
         - $ref: "#/components/parameters/IdParam"
       responses:
         "200":
-          description: Send API key metadata
+          description: API key metadata
           content:
             application/json:
               schema:
@@ -1222,7 +1228,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
     patch:
-      summary: Update a project transactional send API key
+      summary: Update a project API key
       x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
@@ -1236,14 +1242,20 @@ paths:
               properties:
                 label:
                   type: string
+                permissions:
+                  type: array
+                  items:
+                    type: string
+                    enum: [send, subscribers]
+                  description: What the key may do. Default is send only.
                 categories:
                   type: array
                   items:
                     type: string
-                  description: Non-empty list of transactional category IDs in this project
+                  description: Transactional category IDs in this project. Required with the send permission, refused without it
       responses:
         "200":
-          description: Send API key updated
+          description: API key updated
           content:
             application/json:
               schema:
@@ -1261,15 +1273,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
     delete:
-      summary: Delete a project transactional send API key
-      description: Permanently deletes the send API key from this project. Returns 404 not_found when no matching key exists in this project.
+      summary: Delete a project API key
+      description: Permanently deletes the API key from this project. Returns 404 not_found when no matching key exists in this project.
       x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
         - $ref: "#/components/parameters/IdParam"
       responses:
         "200":
-          description: Send API key deleted
+          description: API key deleted
           content:
             application/json:
               schema:
@@ -1282,15 +1294,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /api/admin/projects/{projectId}/send-keys/{id}/revoke:
     post:
-      summary: Revoke a project transactional send API key
-      description: Marks the send API key revoked (idempotent for an existing key in this project; returns 404 not_found if not found).
+      summary: Revoke a project API key
+      description: Marks the API key revoked (idempotent for an existing key in this project; returns 404 not_found if not found).
       x-bydel-scope: admin
       parameters:
         - $ref: "#/components/parameters/ProjectIdParam"
         - $ref: "#/components/parameters/IdParam"
       responses:
         "200":
-          description: Send API key revoked
+          description: API key revoked
           content:
             application/json:
               schema:

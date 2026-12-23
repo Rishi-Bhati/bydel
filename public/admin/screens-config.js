@@ -746,8 +746,8 @@ const CONF_SOURCES = [["default", "Every source"], ["website", "Website form"], 
 async function loadProjectSettings(quiet = false) {
   await load("settings", async () => {
     await ensureLists("connections", "senders", "layouts");
-    const [detail, keys] = await Promise.all([papi(""), api(`/api-keys${queryString({ project: state.projectId })}`).catch(() => ({ rows: [] }))]);
-    return { project: detail.project, keys: keys.rows || [], newKey: state.data.settings?.newKey || null };
+    const detail = await papi("");
+    return { project: detail.project };
   }, { quiet });
 }
 
@@ -762,7 +762,7 @@ export const projectSettingsScreen = {
   load: () => loadProjectSettings(),
   render(canvas) {
     const d = state.data.settings;
-    canvas.appendChild(pageHeader("CONF", "Project settings", el("p", { class: "page-sub" }, "Name, brand, signup rules, defaults, hosts and send API keys for this project.")));
+    canvas.appendChild(pageHeader("CONF", "Project settings", el("p", { class: "page-sub" }, "Name, brand, signup rules, defaults and hosts for this project.")));
     if (!d) { canvas.appendChild(skeletonRows(4)); return; }
     if (d.error) { canvas.appendChild(errorRow("Project settings did not load.", d.error, () => loadProjectSettings())); return; }
     const p = d.project;
@@ -846,6 +846,8 @@ export const projectSettingsScreen = {
       sectionHead("Confirmation emails", el("span", { class: "section-meta" }, "per source")),
       el("div", { class: "conf-grid" }, CONF_SOURCES.map(([k, l]) => confSelect(k, l))),
       el("div", { class: "panel" }, el("h3", { class: "caption" }, "In effect now"), el("ul", { class: "plain-list" }, Object.values(summary).map((s) => el("li", {}, s)))),
+      el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-trust" }, "Trust addresses my app has verified"), el("p", { class: "prose-note" }, "When your server says it has verified an address, subscribe that person without a confirmation email. Only works with an API key that has the Subscribers permission. People who unsubscribed before must still confirm.")),
+        switchControl({ id: "ps-trust", checked: Boolean(draft.confirmation.trust_verified_email), label: "Trust addresses my app has verified", onChange: (on) => { draft.confirmation.trust_verified_email = on; dirty(); } })),
       el("div", { class: "switch-row" }, el("div", {}, el("label", { class: "switch-row-title", for: "ps-fallback" }, "Confirm everyone during an attack"), el("p", { class: "prose-note" }, "While attack mode is on, every signup gets a confirmation email even where it is normally off.")),
         switchControl({ id: "ps-fallback", checked: draft.confirmation.attack_fallback, label: "Attack fallback", onChange: (on) => { draft.confirmation.attack_fallback = on; dirty(); } })),
     )));
@@ -934,34 +936,9 @@ export const projectSettingsScreen = {
         } }, "Add")),
     )));
 
-    // Send API keys (design 12)
-    const keyLabelInput = input("ps-key-label", "", { placeholder: "Billing server", maxlength: 100, "aria-label": "Key label" });
-    const txCats = (lists.categories || []).filter((c) => c.type === "transactional");
-    const keyCats = new Set();
     canvas.appendChild(row("KEYS", el("div", { class: "stack measure" },
-      sectionHead("Send API keys", el("span", { class: "section-meta" }, "server side only")),
-      el("p", { class: "prose-note" }, "A key lets your server send transactional mail through POST /v1/send. It is shown once; Bydel keeps only a hash."),
-      d.newKey ? el("div", { class: "alert is-ok", role: "status" }, el("div", {}, el("p", { class: "alert-title" }, "Copy this key now. It will not be shown again."), el("code", { class: "secret-once" }, d.newKey))) : null,
-      d.keys.length ? dataTable([
-        ["Key", false, (k) => el("div", {}, el("div", { class: "cell-primary" }, k.label), el("div", { class: "cell-secondary mono" }, `${k.key_prefix}…`))],
-        ["Categories", false, (k) => el("span", { class: "cell-mono" }, (k.categories || []).join(", ") || "—")],
-        ["Last used", true, (k) => fmtWhen(k.last_used_at)],
-        ["State", false, (k) => (k.active ? tag("active", "ok") : tag("revoked", "off"))],
-        ["", false, (k) => (k.active ? confirmButton({ label: "Revoke", prompt: "Revoke this key?", confirmLabel: "Revoke", small: true, onConfirm: async () => {
-          try { await api(`/api-keys/${k.id}/revoke${queryString({ project: state.projectId })}`, { method: "POST", body: { project_id: state.projectId } }); toast("Key revoked.", "success"); await loadProjectSettings(true); }
-          catch (ex) { toast(errText(ex, "Revoke failed"), "error"); }
-        } }) : "")],
-      ], d.keys, { caption: "Send API keys" }) : el("p", { class: "prose-note" }, "No keys yet."),
-      el("div", { class: "test-bar" }, el("label", { class: "field-label", for: "ps-key-label" }, "New key"), keyLabelInput,
-        txCats.length ? el("div", { class: "check-group" }, txCats.map((c) => el("label", { class: "check-inline" }, el("input", { type: "checkbox", onChange: (e) => (e.target.checked ? keyCats.add(c.id) : keyCats.delete(c.id)) }), c.label))) : el("span", { class: "prose-note" }, "Add a transactional category first."),
-        el("button", { type: "button", class: "btn btn-sm", disabled: !txCats.length, onClick: async () => {
-          try {
-            const res = await api(`/api-keys${queryString({ project: state.projectId })}`, { method: "POST", body: { project_id: state.projectId, label: keyLabelInput.value.trim() || "Server key", categories: [...keyCats] } });
-            state.data.settings.newKey = res.key;
-            toast("Key created. Copy it now.", "success");
-            await loadProjectSettings(true);
-          } catch (ex) { toast(errText(ex, "Could not create the key"), "error"); }
-        } }, "Create key")),
+      sectionHead("API keys", null),
+      el("p", { class: "prose-note" }, "Keys for your own server are on ", el("a", { href: href("integrate") }, "Integrate"), ", next to the code that uses them."),
     )));
 
     canvas.appendChild(row("MOVE", el("div", { class: "stack measure" },
@@ -971,7 +948,3 @@ export const projectSettingsScreen = {
     )));
   },
 };
-
-// Categories must be known for the key form; load them lazily with the settings.
-const baseSettingsLoad = projectSettingsScreen.load;
-projectSettingsScreen.load = async () => { await ensureLists("categories").catch(() => {}); await baseSettingsLoad(); };

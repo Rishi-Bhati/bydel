@@ -33,6 +33,13 @@ const targets = [
     external: ["node:*"],
   },
   {
+    entry: join(ROOT, "src", "server.ts"),
+    outBase: join(DIST, "server"),
+    platform: "neutral",
+    target: "es2022",
+    external: [],
+  },
+  {
     entry: join(ROOT, "react", "index.ts"),
     outBase: join(DIST, "react", "index"),
     platform: "neutral",
@@ -58,7 +65,7 @@ for (const t of targets) {
   }
 }
 
-for (const file of ["index.mjs", "index.cjs", "node.mjs", "node.cjs", "react/index.mjs", "react/index.cjs"]) {
+for (const file of ["index.mjs", "index.cjs", "node.mjs", "node.cjs", "server.mjs", "server.cjs", "react/index.mjs", "react/index.cjs"]) {
   const buf = readFileSync(join(DIST, file));
   const gz = gzipSync(buf);
   console.log(`${file.padEnd(18)} ${String(buf.length).padStart(6)} B raw  |  ${String(gz.length).padStart(5)} B gzip`);

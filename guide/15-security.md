@@ -61,7 +61,12 @@ Every token has a **scope** and an optional **project restriction**:
 
 Restrict a token to a single project (for example `--project news`) whenever an automation only needs that project. Instance-level endpoints refuse project-restricted tokens with `403 project_forbidden`.
 
-Send API keys (`bydel_sk_...`) are separate from Admin API tokens; they only call `POST {p}/v1/send` for listed transactional categories. See [Transactional send API](12-transactional-send-api.md).
+Project API keys (`bydel_sk_...`) are separate from Admin API tokens. Each works for one project and does only what its permissions allow:
+
+- **Send**: call `POST {p}/v1/send` for the listed transactional categories. See [Transactional send API](12-transactional-send-api.md).
+- **Subscribers**: add, look up, change and erase that project's subscribers through `{p}/v1/subscribers`. See [Add a checkbox to your own sign-up form](08-subscribers-and-signup.md#add-a-checkbox-to-your-own-sign-up-form).
+
+Give each server its own key with only the permissions it needs, and revoke it under **Integrate → API keys** if it leaks. A leaked **Subscribers** key exposes the state of any address someone looks up. With **Trust addresses my app has verified** on, it can also subscribe addresses without a confirmation email.
 
 ## Turnstile
 

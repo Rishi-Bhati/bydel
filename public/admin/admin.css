@@ -1763,6 +1763,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--signal); width
 .check-block { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.45; color: var(--ink-2); }
 .check-block input { margin-top: 2px; flex: none; }
 .check-group { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.check-group.is-stacked { flex-direction: column; gap: 10px; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.check-group.is-stacked[hidden] { display: none; }
+.check-group.is-stacked legend { margin-bottom: 8px; padding: 0; }
+.check-group.is-stacked .check-block { color: var(--ink); }
+.check-note { display: block; color: var(--ink-2); }
 .fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .fieldset legend { margin-bottom: 8px; }
 .filter-grid.is-narrow { grid-template-columns: repeat(2, minmax(0, 240px)); }

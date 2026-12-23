@@ -35,6 +35,18 @@ const BERLIN_WEEKDAYS: SendWindowConfig = {
   timezone: "Europe/Berlin",
 };
 
+/** 09:00 in Berlin on the first Monday at least a day away, in winter or summer time. */
+function nextMondayInBerlin(): { opensAt: Date } {
+  const day = new Date(Date.now() + 86_400_000);
+  while (day.getUTCDay() !== 1) day.setUTCDate(day.getUTCDate() + 1);
+  day.setUTCHours(12, 0, 0, 0);
+  const berlinNoon = Number(
+    new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).format(day),
+  );
+  day.setUTCHours(9 - (berlinNoon - 12));
+  return { opensAt: day };
+}
+
 describe("9.1 Send windows & scheduled campaigns", () => {
   it("evaluates send-window hour/day edges and resolves Europe/Berlin DST spring-forward and fall-back transitions", () => {
     expect(isValidIanaTimeZone("Europe/Berlin")).toBe(true);
@@ -282,6 +294,9 @@ describe("9.1 Send windows & scheduled campaigns", () => {
 
   it("defers campaign and sequence cron sends outside send_window without starving open-window projects or breaking idempotency", async () => {
     const ctx = await createClashContext({ withAdmin: true });
+    // Next Monday, not a fixed date: rows are stamped with the wall clock, so "now" may never pass it.
+    const monday = nextMondayInBerlin();
+    const tuesday = new Date(monday.opensAt.getTime() + 86_400_000);
     const closedPid = ctx.fixture.projectA;
     const openPid = ctx.fixture.projectB;
 
@@ -359,7 +374,7 @@ describe("9.1 Send windows & scheduled campaigns", () => {
       steps: [{ delay_minutes: 0, category_id: ctx.fixture.sharedCategoryId, subject: "Seq Open B", body_md: "Step 1" }],
     });
 
-    const tClosedMs = Date.parse("2026-12-21T07:30:00.000Z"); // Mon 08:30 CET (opens at 08:00Z = 09:00 CET)
+    const tClosedMs = monday.opensAt.getTime() - 30 * 60_000; // Mon 08:30 in Berlin (opens at 09:00)
     const tClosedIso = new Date(tClosedMs).toISOString();
     await onSubscriberConfirmed(env, closedPid, ctx.fixture.sharedSubscriberId, tClosedIso);
     await onSubscriberConfirmed(env, closedPid, "sub-extra-a", tClosedIso);
@@ -383,7 +398,7 @@ describe("9.1 Send windows & scheduled campaigns", () => {
     const closedOutcome = tick1.outcomes.find((o) => o.campaignId === closedCamp.id);
     const openOutcome = tick1.outcomes.find((o) => o.campaignId === openCamp.id);
     expect(closedOutcome?.deferredByWindow).toBe(true);
-    expect(closedOutcome?.nextWindowAt).toBe("2026-12-21T08:00:00.000Z");
+    expect(closedOutcome?.nextWindowAt).toBe(monday.opensAt.toISOString());
     expect(openOutcome?.sent).toBe(1);
     expect(openOutcome?.status).toBe("sent");
 
@@ -393,26 +408,26 @@ describe("9.1 Send windows & scheduled campaigns", () => {
 
     expect((await sequenceScope(env, closedPid).getEnrollment("seq-win-a", "sub-unsub-a"))?.status).toBe("exited");
     const enrA1 = await sequenceScope(env, closedPid).getEnrollment("seq-win-a", ctx.fixture.sharedSubscriberId);
-    expect(enrA1?.next_due_at).toBe("2026-12-21T08:00:00.000Z");
+    expect(enrA1?.next_due_at).toBe(monday.opensAt.toISOString());
     expect(await ctx.scopeA.listOutbox(20)).toHaveLength(0);
     expect(await ctx.scopeB.listOutbox(20)).toHaveLength(2);
 
     // Mid-campaign window pause test: send 1 of 2 recipients inside window, close window, verify 2nd waits, then finishes!
-    const tOpenMs = Date.parse("2026-12-21T08:00:00.000Z"); // Mon 09:00 CET (just opened!)
+    const tOpenMs = monday.opensAt.getTime(); // Mon 09:00 in Berlin (just opened!)
     const partialBatch = await sendBatch(env, closedCamp.id, 1, closedPid, { nowMs: tOpenMs });
     expect(partialBatch.sent).toBe(1);
     expect(partialBatch.status).toBe("sending");
     expect(partialBatch.remaining).toBe(1);
 
-    const tAfterCloseMs = Date.parse("2026-12-21T16:00:00.000Z"); // Mon 17:00 CET (just closed!)
+    const tAfterCloseMs = monday.opensAt.getTime() + 8 * 3_600_000; // Mon 17:00 in Berlin (just closed!)
     const deferredMid = await sendBatch(env, closedCamp.id, 10, closedPid, { nowMs: tAfterCloseMs });
     expect(deferredMid.deferredByWindow).toBe(true);
-    expect(deferredMid.nextWindowAt).toBe("2026-12-22T08:00:00.000Z");
+    expect(deferredMid.nextWindowAt).toBe(tuesday.toISOString());
     expect(deferredMid.status).toBe("sending");
     expect(await ctx.scopeA.listOutbox(20)).toHaveLength(1);
 
-    // Next morning (Tue 09:00 CET = 08:00Z): remaining campaign recipient + both deferred sequence enrollments deliver!
-    const tNextOpenMs = Date.parse("2026-12-22T08:00:00.000Z");
+    // Next morning (Tue 09:00 in Berlin): remaining campaign recipient + both deferred sequence enrollments deliver!
+    const tNextOpenMs = tuesday.getTime();
     const tick2 = await runCron(env, { nowMs: tNextOpenMs });
     const finalCamp = tick2.outcomes.find((o) => o.campaignId === closedCamp.id);
     expect(finalCamp?.sent).toBe(1);
@@ -497,6 +512,7 @@ describe("9.1 Send windows & scheduled campaigns", () => {
       keyPrefix: rawAppKey.slice(0, 16),
       keyHash: await hashApiKey(rawAppKey),
       categories: [],
+      permissions: ["subscribers"],
     });
     const appSubRes = await ctx.fetchA(
       "/v1/subscribe",

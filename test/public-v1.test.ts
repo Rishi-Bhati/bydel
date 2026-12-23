@@ -121,6 +121,7 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
       keyPrefix: rawAppKey.slice(0, 16),
       keyHash: await hashApiKey(rawAppKey),
       categories: [],
+      permissions: ["subscribers"],
     });
 
     const post = (payload: unknown, extraHeaders: Record<string, string> = {}, ip = "10.0.2.1") =>

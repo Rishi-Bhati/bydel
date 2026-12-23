@@ -35,7 +35,7 @@ Assign this layout to your transactional categories.
 
 ## Create a send API key
 
-In the admin UI, open your project and go to **Settings → Send API keys**. Click **Create key**, give it a label (for example `billing-backend`), and choose the **transactional categories** this key is allowed to send.
+In the admin UI, open your project and go to **Integrate → API keys**. Give the key a label (for example `billing-backend`), tick **Send**, choose the **transactional categories** this key is allowed to send, and click **Create key**. Leave **Subscribers** off unless the same server also [manages subscribers](08-subscribers-and-signup.md#add-a-checkbox-to-your-own-sign-up-form).
 
 Bydel generates a key starting with `bydel_sk_` and shows it **once**. Copy it to your server's secret store immediately. Bydel stores only a SHA-256 hash of the key and cannot show the full value again.
 
@@ -43,14 +43,14 @@ You can also manage send API keys through the Admin API (requires `admin` scope 
 
 | Request | Purpose |
 | --- | --- |
-| `GET /api/admin/projects/{project}/send-keys` | List keys (prefix, label, categories, last used, active/revoked). |
-| `POST /api/admin/projects/{project}/send-keys` | Create a key. Body: `{"label":"...","categories":["receipt"]}`. |
+| `GET /api/admin/projects/{project}/send-keys` | List keys (prefix, label, permissions, categories, last used, active/revoked). |
+| `POST /api/admin/projects/{project}/send-keys` | Create a key. Body: `{"label":"...","permissions":["send"],"categories":["receipt"]}`. `permissions` can hold `send` and `subscribers`; without it the key can only send. |
 | `GET /api/admin/projects/{project}/send-keys/{id}` | Inspect one key. |
-| `PATCH /api/admin/projects/{project}/send-keys/{id}` | Change `label` or `categories`. |
+| `PATCH /api/admin/projects/{project}/send-keys/{id}` | Change `label`, `permissions` or `categories`. |
 | `POST /api/admin/projects/{project}/send-keys/{id}/revoke` | Revoke a key immediately without deleting its record. |
 | `DELETE /api/admin/projects/{project}/send-keys/{id}` | Delete a key record. |
 
-A key must list at least one `transactional` category (up to 100). Bydel refuses `topic`, `important` and `system` categories when creating or updating a key.
+A key with the `send` permission must list at least one `transactional` category (up to 100). A key without it lists none. Bydel refuses `topic`, `important` and `system` categories when creating or updating a key.
 
 ## Send a message
 
@@ -122,4 +122,4 @@ If you repeat the same `idempotency_key` for the same project and category, Byde
 
 1. Create a new send API key with the same categories.
 2. Deploy the new key to your backend and verify sends succeed.
-3. Revoke the old key under **Settings → Send API keys**.
+3. Revoke the old key under **Integrate → API keys**.

@@ -108,6 +108,7 @@
 <tr><td><code>POST {p}/v1/events</code></td><td>Record an anonymous signup-prompt event from an app install.</td></tr>
 <tr><td><code>POST {p}/v1/status</code></td><td>Ask whether an app install is subscribed. Never returns an email address.</td></tr>
 <tr><td><code>POST {p}/v1/send</code></td><td>Send a transactional message with an API key.</td></tr>
+<tr><td><code>POST {p}/v1/subscribers</code></td><td>Add and manage subscribers from your own server with an API key.</td></tr>
 </tbody>
 </table></div>
 <p>On an unknown host, <code>/v1/*</code> returns <code>404 unknown_project</code>. It never falls back to the <code>default</code> project, so a typo cannot send signups to the wrong list. The older, un-prefixed pages (<code>/subscribe</code>, <code>/unsubscribe</code>, <code>/manage</code>, <code>/embed/v1.js</code>) do fall back to <code>default</code>, so links in emails sent before you added projects keep working.</p>
@@ -129,7 +130,7 @@
 <tr><td>Senders, categories, layouts, templates, hosted page texts</td><td>Delivery connections (any project can use them)</td></tr>
 <tr><td>Campaigns and sequences</td><td>The daily send cap and retention settings</td></tr>
 <tr><td>Signup form settings, allowed websites, Turnstile</td><td>The suppression list for hard bounces and complaints</td></tr>
-<tr><td>Send API keys</td><td>API tokens (can be limited to one project)</td></tr>
+<tr><td>Project API keys</td><td>API tokens (can be limited to one project)</td></tr>
 <tr><td>Send window, brand, hosts</td><td>The email dashboard totals</td></tr>
 </tbody>
 </table></div>

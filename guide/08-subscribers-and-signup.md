@@ -1,6 +1,6 @@
 # Subscribers and signup forms
 
-This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers three ways to collect signups: a hosted page, an embed script for any website, and an API for your own forms or apps.
+This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers four ways to collect signups: a hosted page, an embed script for any website, an API for your own forms or apps, and a server-side API for a checkbox in the sign-up form your product already has.
 
 ## The subscriber lifecycle
 
@@ -139,6 +139,111 @@ Other public endpoints:
 - `POST {p}/v1/status` tells an app whether its `install_id` is subscribed. It never returns an email address.
 
 See the [API reference](18-api-reference.md) and the [client SDKs](17-client-sdks.md).
+
+## Add a checkbox to your own sign-up form
+
+If your product already has accounts, keep them. Put a newsletter checkbox in your own sign-up form and let your server tell Bydel who ticked it. Bydel stores the subscriber and their consent. It never stores your users, passwords or sessions.
+
+1. Under **Integrate → API keys**, create a key with the **Subscribers** permission. Save it as `BYDEL_API_KEY` in your server's secrets. Never put it in a website or app.
+2. Add the checkbox. Leave it unticked: in many countries a pre-ticked box does not count as consent.
+
+   ```html
+   <label>
+     <input type="checkbox" name="newsletter" value="yes">
+     Email me news and updates
+   </label>
+   ```
+
+3. After you create the account, call Bydel from your server:
+
+   ```js
+   if (form.newsletter === "yes") {
+     // Never let a newsletter problem block the sign-up: log it and carry on.
+     const res = await fetch("https://mail.example.com/p/news/v1/subscribers", {
+       method: "POST",
+       headers: {
+         "content-type": "application/json",
+         authorization: `Bearer ${process.env.BYDEL_API_KEY}`,
+       },
+       body: JSON.stringify({
+         email: user.email,
+         name: user.name,
+         email_verified: user.emailVerified, // true only if your app checked it
+         consent_version: "signup-checkbox-1", // your label for the wording above
+       }),
+       signal: AbortSignal.timeout(5000),
+     }).catch(() => null);
+     if (!res?.ok) console.error("Newsletter signup failed", res?.status, await res?.text());
+   }
+   ```
+
+The [TypeScript client](17-client-sdks.md#on-your-server-bydelserver) wraps the same calls.
+
+### Skip the second confirmation email
+
+By default Bydel sends its own confirmation email, even to people whose address your app has already checked. To avoid asking twice, turn on **Settings → Trust addresses my app has verified** and send `email_verified: true` for addresses you have verified. Those people are subscribed at once.
+
+Two things stay the same with the switch on. People you do not mark as verified still get a confirmation email, and so does anyone who unsubscribed before or whose signup is still waiting for its first confirmation. The switch is off by default because it makes the key more powerful: whoever holds it can subscribe an address without that person confirming.
+
+### Newsletter choices in your account settings
+
+All of these are `POST` requests with the key and a JSON body. Addresses are never part of the web address, so they stay out of access logs.
+
+| Endpoint | Body | What it does |
+| --- | --- | --- |
+| `{p}/v1/subscribers` | `email`, and optionally `name`, `topics`, `channel`, `email_verified`, `consent_version`, `source` | Subscribe someone. Safe to repeat. For someone already subscribed, a verified call adds the listed topics and fills in a missing name. An unverified call changes nothing. |
+| `{p}/v1/subscribers/lookup` | `email` | Read their current state. `subscriber` is `null` when they are not on the list. |
+| `{p}/v1/subscribers/update` | `email`, and `name`, `topics` or `channel` | Change their choices. `topics` is the full list to leave on. |
+| `{p}/v1/subscribers/unsubscribe` | `email` | Stop all list mail from this project. |
+| `{p}/v1/subscribers/change-email` | `email`, `new_email`, `email_verified: true` | Move the subscription to a new address. Needs the trust switch. The old address and its mail history are erased, so links in old mail stop working. Sequences that were running for the old address stop. |
+| `{p}/v1/subscribers/delete` | `email` | Erase the person from this project, for example when they delete their account. This also forgets that they unsubscribed. |
+
+Only call `update` and `change-email` for the signed-in owner of the address. Each answer except `delete` has the person's current state:
+
+```json
+{
+  "ok": true,
+  "next": "done",
+  "subscriber": {
+    "email": "reader@example.com",
+    "name": "Sam Reader",
+    "status": "subscribed",
+    "subscribed": true,
+    "channel": "stable",
+    "topics": ["updates"],
+    "created_at": "2026-12-24T09:00:00.000Z",
+    "confirmed_at": "2026-12-24T09:00:00.000Z",
+    "unsubscribed_at": null
+  }
+}
+```
+
+`next` is only in the answer to a subscribe call: `check_email` means the person has to press the button in a confirmation email first, `done` means they are subscribed. Bydel sends at most one confirmation email per address per project in 24 hours, so someone who switches the newsletter off and on again the same day may have to wait for the next one.
+
+Bydel does not call your app when someone unsubscribes from an email. Use `lookup` when you draw your settings page instead of storing a copy of the choice.
+
+| Error | Meaning |
+| --- | --- |
+| `401 unauthorized`, `invalid_api_key`, `api_key_revoked` | The key is missing, wrong for this project, or revoked. |
+| `403 permission_denied` | The key does not have the Subscribers permission. |
+| `403 verified_email_required` | `change-email` without `email_verified: true`, or with the trust switch off. |
+| `404 not_found` | `update` or `change-email` for someone who is not on the list. |
+| `409 not_subscribed`, `subscriber_exists` | `change-email` for someone who is not subscribed, or to an address that is already on the list. |
+| `422 suppressed` | The address bounced or complained before, or was blocked by an admin. |
+| `400 invalid_email`, `invalid_topics` and so on | Fix the input. |
+| `429 rate_limited` | More than 600 calls a minute with one key. Wait for `Retry-After`. |
+
+The limits and bot checks for public forms do not apply to these calls, and they work even when **Public signup** is off.
+
+### With a login service
+
+The pattern is the same whatever handles your logins: find out on your server who ticked the box, then make the call.
+
+- **Your own login or a library such as Auth.js or Better Auth**: make the call in the server code that handles your sign-up form. For sign-in with Google or similar there is no form, so ask on the first page after sign-up and use the email address from the session.
+- **Clerk**: pass the choice as `unsafeMetadata: { newsletter: true }` when the user signs up. In your `user.created` webhook, check the webhook signature, read `unsafe_metadata.newsletter`, and take the primary address from `email_addresses`. Send `email_verified: true` only when its `verification.status` is `"verified"`.
+- **Supabase Auth**: pass the choice in `options.data` when you call `signUp`. After the person confirms their address, read `user_metadata.newsletter` on your server. Get the user with `auth.getUser()`, not from the browser, and send `email_verified: true` only when `email_confirmed_at` is set.
+
+People can change metadata like this themselves. That is fine for a newsletter choice, but always take the email address and whether it is verified from the login service.
 
 ## Channels and topics
 

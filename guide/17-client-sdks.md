@@ -208,6 +208,40 @@ when (val result = bydel.prompt.subscribe(SubscribeParams(email = "reader@exampl
 }
 ```
 
+## On your server: `BydelServer`
+
+For products that already have their own sign-up and login. Needs `@bydel/client` 0.2 or later and an API key with the **Subscribers** permission. It refuses to run in a browser.
+
+```ts
+import { BydelServer, BydelServerError } from "@bydel/client/server";
+
+const bydel = new BydelServer({
+  projectUrl: "https://mail.example.com/p/news",
+  apiKey: process.env.BYDEL_API_KEY!,
+});
+
+// The person ticked the newsletter box in your sign-up form:
+try {
+  const { next } = await bydel.subscribe({
+    email: user.email,
+    name: user.name,
+    emailVerified: user.emailVerified,
+    consentVersion: "signup-checkbox-1",
+  });
+} catch (err) {
+  if (err instanceof BydelServerError) console.error(err.code, err.status);
+}
+
+// In your account settings:
+const person = await bydel.get(user.email); // null when not on the list
+await bydel.update({ email: user.email, topics: ["updates"] });
+await bydel.unsubscribe(user.email);
+await bydel.changeEmail(oldEmail, newEmail); // only for an address you have verified
+await bydel.delete(user.email);
+```
+
+Calls give up after 10 seconds (`timeoutMs`). What each one does, and the confirmation rules, are in [Add a checkbox to your own sign-up form](08-subscribers-and-signup.md#add-a-checkbox-to-your-own-sign-up-form).
+
 ## Embed script
 
 For any website where you want a signup form without installing a package, add the embed script hosted by your Bydel instance:

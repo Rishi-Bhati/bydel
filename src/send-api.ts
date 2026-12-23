@@ -1,8 +1,9 @@
 /**
  * Project Send API and per-project API key management (design/12-send-api.md, rule 11.4.9).
  *
- * - Per-project API keys are randomly generated (`bydel_sk_...`), SHA-256 hashed at rest,
- *   labelled, and scoped to an explicit list of `transactional` categories within that project.
+ * - Per-project API keys are randomly generated (`bydel_sk_...`), SHA-256 hashed at rest and
+ *   labelled. Each lists its permissions: `send` (only for an explicit list of `transactional`
+ *   categories) and `subscribers` (the server-side endpoints in `routes/subscribers-api.ts`).
  * - `POST /{p}/v1/send` authenticates a project key, refuses `topic`, `important`, and `system`
  *   categories (rule 11.4.9), renders the category's template + resolved layout with `vars`,
  *   and sends one email to one recipient through `sendImmediateMessage`.
@@ -42,6 +43,10 @@ const MAX_VARS_COUNT = 50;
 const MAX_VAR_VALUE_LEN = 4000;
 const MAX_VARS_DEPTH = 3;
 
+/** What a project API key may do. A key without `send` lists no categories. */
+export const API_KEY_PERMISSIONS = ["send", "subscribers"] as const;
+export type ApiKeyPermission = (typeof API_KEY_PERMISSIONS)[number];
+
 const enc = new TextEncoder();
 
 export interface ProjectApiKeyView {
@@ -49,6 +54,7 @@ export interface ProjectApiKeyView {
   project_id: string;
   label: string;
   key_prefix: string;
+  permissions: ApiKeyPermission[];
   categories: string[];
   created_at: string;
   last_used_at: string | null;
@@ -99,12 +105,74 @@ export function parseKeyCategories(raw: string): string[] {
   return [];
 }
 
+export function parseKeyPermissions(raw: string): ApiKeyPermission[] {
+  const listed = new Set(parseKeyCategories(raw));
+  return API_KEY_PERMISSIONS.filter((p) => listed.has(p));
+}
+
+export function keyHasPermission(row: ProjectApiKeyRow, permission: ApiKeyPermission): boolean {
+  return parseKeyPermissions(row.permissions).includes(permission);
+}
+
+function validateKeyPermissions(
+  raw: unknown,
+): { ok: true; permissions: ApiKeyPermission[] } | { ok: false; problems: ApiKeyProblem[] } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return {
+      ok: false,
+      problems: [
+        {
+          code: "permissions_required",
+          field: "permissions",
+          message: "List at least one permission: send or subscribers.",
+        },
+      ],
+    };
+  }
+  if (raw.some((p) => !(API_KEY_PERMISSIONS as readonly unknown[]).includes(p))) {
+    return {
+      ok: false,
+      problems: [
+        {
+          code: "invalid_permission",
+          field: "permissions",
+          message: "Permissions may only be send and subscribers.",
+        },
+      ],
+    };
+  }
+  return { ok: true, permissions: API_KEY_PERMISSIONS.filter((p) => raw.includes(p)) };
+}
+
+/** Categories belong to the `send` permission: required with it, refused without it. */
+async function validateCategoriesForPermissions(
+  env: Env,
+  projectId: string,
+  permissions: ApiKeyPermission[],
+  rawCategories: unknown,
+): Promise<{ ok: true; categories: string[] } | { ok: false; problems: ApiKeyProblem[] }> {
+  if (permissions.includes("send")) return validateKeyCategories(env, projectId, rawCategories);
+  const empty = rawCategories === undefined || rawCategories === null || (Array.isArray(rawCategories) && !rawCategories.length);
+  if (empty) return { ok: true, categories: [] };
+  return {
+    ok: false,
+    problems: [
+      {
+        code: "categories_need_send",
+        field: "categories",
+        message: "Categories only apply to keys with the send permission.",
+      },
+    ],
+  };
+}
+
 export function toApiKeyView(row: ProjectApiKeyRow): ProjectApiKeyView {
   return {
     id: row.id,
     project_id: row.project_id,
     label: row.label,
     key_prefix: row.key_prefix,
+    permissions: parseKeyPermissions(row.permissions),
     categories: parseKeyCategories(row.categories),
     created_at: row.created_at,
     last_used_at: row.last_used_at,
@@ -202,7 +270,7 @@ export async function getProjectApiKey(
 export async function createProjectApiKey(
   env: Env,
   projectId: string,
-  input: { label: unknown; categories: unknown },
+  input: { label: unknown; categories?: unknown; permissions?: unknown },
 ): Promise<
   | { ok: true; apiKey: ProjectApiKeyView; key: string }
   | { ok: false; problems: ApiKeyProblem[] }
@@ -217,7 +285,11 @@ export async function createProjectApiKey(
     });
   }
 
-  const catCheck = await validateKeyCategories(env, projectId, input.categories);
+  // Keys made before permissions existed, and callers that do not name any, are send-only.
+  const permCheck = validateKeyPermissions(input.permissions ?? ["send"]);
+  if (!permCheck.ok) return { ok: false, problems: [...problems, ...permCheck.problems] };
+
+  const catCheck = await validateCategoriesForPermissions(env, projectId, permCheck.permissions, input.categories);
   if (!catCheck.ok) {
     problems.push(...catCheck.problems);
   }
@@ -238,6 +310,7 @@ export async function createProjectApiKey(
     keyPrefix,
     keyHash,
     categories: catCheck.categories,
+    permissions: permCheck.permissions,
     at,
   });
 
@@ -259,7 +332,7 @@ export async function updateProjectApiKey(
   env: Env,
   projectId: string,
   keyId: string,
-  patch: { label?: unknown; categories?: unknown },
+  patch: { label?: unknown; categories?: unknown; permissions?: unknown },
 ): Promise<
   | { ok: true; apiKey: ProjectApiKeyView }
   | { ok: false; notFound?: boolean; revoked?: boolean; problems: ApiKeyProblem[] }
@@ -282,7 +355,7 @@ export async function updateProjectApiKey(
   }
 
   const problems: ApiKeyProblem[] = [];
-  const nextPatch: { label?: string; categories?: string[] } = {};
+  const nextPatch: { label?: string; categories?: string[]; permissions?: string[] } = {};
 
   if (patch.label !== undefined) {
     const label = typeof patch.label === "string" ? oneLine(patch.label, MAX_LABEL_LEN) : "";
@@ -293,12 +366,25 @@ export async function updateProjectApiKey(
     }
   }
 
-  if (patch.categories !== undefined) {
-    const catCheck = await validateKeyCategories(env, projectId, patch.categories);
-    if (!catCheck.ok) {
-      problems.push(...catCheck.problems);
+  if (patch.permissions !== undefined || patch.categories !== undefined) {
+    const permCheck =
+      patch.permissions !== undefined
+        ? validateKeyPermissions(patch.permissions)
+        : { ok: true as const, permissions: parseKeyPermissions(existing.permissions) };
+    if (!permCheck.ok) {
+      problems.push(...permCheck.problems);
     } else {
-      nextPatch.categories = catCheck.categories;
+      // Dropping `send` drops its categories; adding it needs some.
+      const keepsSend = permCheck.permissions.includes("send");
+      const rawCategories =
+        patch.categories !== undefined ? patch.categories : keepsSend ? parseKeyCategories(existing.categories) : [];
+      const catCheck = await validateCategoriesForPermissions(env, projectId, permCheck.permissions, rawCategories);
+      if (!catCheck.ok) {
+        problems.push(...catCheck.problems);
+      } else {
+        nextPatch.categories = catCheck.categories;
+        nextPatch.permissions = permCheck.permissions;
+      }
     }
   }
 
@@ -306,7 +392,7 @@ export async function updateProjectApiKey(
   if (nextPatch.label === undefined && nextPatch.categories === undefined) {
     return {
       ok: false,
-      problems: [{ code: "nothing_to_update", message: "Provide label or categories to update." }],
+      problems: [{ code: "nothing_to_update", message: "Provide label, permissions or categories to update." }],
     };
   }
 
@@ -455,12 +541,16 @@ function flattenVars(
   return { ok: true, vars: out };
 }
 
-export async function handleProjectSend(
+/**
+ * Authenticate a project API key and check one permission. Failed attempts share one per-IP budget
+ * across every key-authenticated endpoint, so trying them in turn gains nothing.
+ */
+export async function requireApiKey(
   request: Request,
   env: Env,
-  resolved: ResolvedProject,
-): Promise<Response> {
-  const projectId = resolved.project.id;
+  projectId: string,
+  permission: ApiKeyPermission,
+): Promise<{ ok: true; keyRow: ProjectApiKeyRow } | { ok: false; response: Response }> {
   const authFailAction = `${projectId}:send_auth_fail`;
   const preStatus = await checkRateLimitStatus(
     env,
@@ -470,11 +560,7 @@ export async function handleProjectSend(
     SEND_AUTH_FAIL_WINDOW_SECONDS,
   );
   if (!preStatus.allowed) {
-    return json(
-      { ok: false, error: "rate_limited", retry_after: preStatus.retryAfter },
-      429,
-      { "retry-after": String(preStatus.retryAfter) },
-    );
+    return { ok: false, response: rateLimited(preStatus.retryAfter) };
   }
 
   const auth = await authenticateSendApiKey(env, projectId, request);
@@ -487,15 +573,37 @@ export async function handleProjectSend(
       SEND_AUTH_FAIL_WINDOW_SECONDS,
     );
     if (!rl.allowed) {
-      return json(
-        { ok: false, error: "rate_limited", retry_after: rl.retryAfter },
-        429,
-        { "retry-after": String(rl.retryAfter) },
-      );
+      return { ok: false, response: rateLimited(rl.retryAfter) };
     }
-    return fail(auth.error, 401);
+    return { ok: false, response: fail(auth.error, 401) };
   }
   await clearRateLimit(env, request, authFailAction, SEND_AUTH_FAIL_WINDOW_SECONDS);
+
+  if (!keyHasPermission(auth.keyRow, permission)) {
+    return {
+      ok: false,
+      response: fail("permission_denied", 403, {
+        message: `This API key does not have the '${permission}' permission.`,
+      }),
+    };
+  }
+  return { ok: true, keyRow: auth.keyRow };
+}
+
+function rateLimited(retryAfter: number): Response {
+  return json({ ok: false, error: "rate_limited", retry_after: retryAfter }, 429, {
+    "retry-after": String(retryAfter),
+  });
+}
+
+export async function handleProjectSend(
+  request: Request,
+  env: Env,
+  resolved: ResolvedProject,
+): Promise<Response> {
+  const projectId = resolved.project.id;
+  const auth = await requireApiKey(request, env, projectId, "send");
+  if (!auth.ok) return auth.response;
 
   const body = await readJson(request, JSON_BODY_CONTENT_MAX_BYTES);
   if (!body) {

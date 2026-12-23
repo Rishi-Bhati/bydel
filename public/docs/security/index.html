@@ -123,7 +123,12 @@
 </tbody>
 </table></div>
 <p>Restrict a token to a single project (for example <code>--project news</code>) whenever an automation only needs that project. Instance-level endpoints refuse project-restricted tokens with <code>403 project_forbidden</code>.</p>
-<p>Send API keys (<code>bydel_sk_...</code>) are separate from Admin API tokens; they only call <code>POST {p}/v1/send</code> for listed transactional categories. See <a href="/docs/transactional-send-api/">Transactional send API</a>.</p>
+<p>Project API keys (<code>bydel_sk_...</code>) are separate from Admin API tokens. Each works for one project and does only what its permissions allow:</p>
+<ul>
+<li><strong>Send</strong>: call <code>POST {p}/v1/send</code> for the listed transactional categories. See <a href="/docs/transactional-send-api/">Transactional send API</a>.</li>
+<li><strong>Subscribers</strong>: add, look up, change and erase that project&#39;s subscribers through <code>{p}/v1/subscribers</code>. See <a href="/docs/subscribers-and-signup/#add-a-checkbox-to-your-own-sign-up-form">Add a checkbox to your own sign-up form</a>.</li>
+</ul>
+<p>Give each server its own key with only the permissions it needs, and revoke it under <strong>Integrate → API keys</strong> if it leaks. A leaked <strong>Subscribers</strong> key exposes the state of any address someone looks up. With <strong>Trust addresses my app has verified</strong> on, it can also subscribe addresses without a confirmation email.</p>
 <h2 id="turnstile"><a class="heading-anchor" href="#turnstile" aria-hidden="true" tabindex="-1">#</a>Turnstile</h2>
 <p>Bydel integrates with <a href="https://www.cloudflare.com/products/turnstile/" rel="noopener noreferrer">Cloudflare Turnstile</a> per project under <strong>Project → Security</strong>.</p>
 <ol>

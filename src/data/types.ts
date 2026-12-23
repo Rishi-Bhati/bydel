@@ -94,6 +94,8 @@ export interface ProjectApiKeyRow {
   key_prefix: string;
   key_hash: string;
   categories: string;
+  /** JSON array of API key permissions: "send", "subscribers". */
+  permissions: string;
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;

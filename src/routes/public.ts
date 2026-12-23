@@ -74,7 +74,8 @@ import { renderBuiltinConfirmEmail, renderSystemEmail } from "../template";
 import { renderText } from "../markdown";
 import { renderLayout, renderTemplate, resolveEmailConfig } from "../email-config";
 import { checkHostedPageRateLimit } from "../ratelimit";
-import { authenticateSendApiKey, handleProjectSend } from "../send-api";
+import { authenticateSendApiKey, handleProjectSend, keyHasPermission } from "../send-api";
+import { handleSubscribersApi } from "./subscribers-api";
 import {
   linkToken,
   newConfirmToken,
@@ -130,7 +131,7 @@ function lookupSubscribeErrorMessage(code: string): string | undefined {
   return Object.hasOwn(SUBSCRIBE_ERROR_MESSAGES, code) ? SUBSCRIBE_ERROR_MESSAGES[code] : undefined;
 }
 
-async function recordConfirmDeliveryFailure(
+export async function recordConfirmDeliveryFailure(
   env: Env,
   db: ProjectScope,
   projectId: string,
@@ -153,7 +154,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
-function runMailTask(env: Env, ctx: ExecutionContext | undefined, task: () => Promise<unknown>): Promise<void> {
+export function runMailTask(env: Env, ctx: ExecutionContext | undefined, task: () => Promise<unknown>): Promise<void> {
   if (ctx && env.ENVIRONMENT === "production") {
     ctx.waitUntil(task().catch(() => {}));
     return Promise.resolve();
@@ -208,6 +209,11 @@ export async function handlePublic(
   if (path === "/v1/send") {
     if (method !== "POST") return methodNotAllowed(["POST"]);
     return handleProjectSend(request, env, resolved);
+  }
+
+  // --- Server-side subscriber API (16.7, I1): API key only, no CORS -------
+  if (path === "/v1/subscribers" || path.startsWith("/v1/subscribers/")) {
+    return handleSubscribersApi(request, env, url, resolved, path, ctx);
   }
 
   // --- Versioned Public API v1 (/v1/*) ------------------------------------
@@ -757,7 +763,7 @@ interface IssuedConfirmation {
   expiresAt: string;
 }
 
-async function issueConfirmation(env: Env, projectId: string, subscriberId: string): Promise<IssuedConfirmation> {
+export async function issueConfirmation(env: Env, projectId: string, subscriberId: string): Promise<IssuedConfirmation> {
   const nonce = randomNonce();
   return {
     token: await newConfirmToken(env, projectId, subscriberId, nonce),
@@ -766,7 +772,7 @@ async function issueConfirmation(env: Env, projectId: string, subscriberId: stri
   };
 }
 
-async function deliverConfirmation(
+export async function deliverConfirmation(
   env: Env,
   url: URL,
   resolved: ResolvedProject,
@@ -862,7 +868,7 @@ async function deliverConfirmation(
   }
 }
 
-async function deliverWelcomeIfEnabled(
+export async function deliverWelcomeIfEnabled(
   env: Env,
   url: URL,
   resolved: ResolvedProject,
@@ -993,7 +999,7 @@ function inferConsentSource(rawSource: string, platform: string | null, installI
   return "api";
 }
 
-function resolveChannelForSubscribe(
+export function resolveChannelForSubscribe(
   config: ProjectConfig,
   rawChannel: unknown,
   observed: ObservedBuildChannel,
@@ -1260,15 +1266,15 @@ async function subscribeV1(
   );
   // Security audit #6: an unauthenticated caller claiming source "app" or "api" cannot
   // downgrade confirmation below the project's effective "website" mode (design 17.4).
-  // Trusted server/app callers that hold a valid project API key may still use single opt-in
-  // when configured for their source.
+  // Trusted server/app callers that hold a project API key with the `subscribers` permission may
+  // still use single opt-in when configured for their source.
   if (
     !baseConfirmRequired &&
     (consentSource === "app" || consentSource === "api") &&
     resolveConfirmationForSource(resolved.config, instanceDefaults.confirmation, "website")
   ) {
     const apiKeyAuth = await authenticateSendApiKey(env, resolved.project.id, request);
-    if (!apiKeyAuth.ok) {
+    if (!apiKeyAuth.ok || !keyHasPermission(apiKeyAuth.keyRow, "subscribers")) {
       baseConfirmRequired = true;
     }
   }
@@ -1527,7 +1533,7 @@ async function subscribeV1(
   return json({ ok: true, next }, 200, corsHeaders);
 }
 
-async function refreshPending(
+export async function refreshPending(
   env: Env,
   url: URL,
   db: ProjectScope,
@@ -1573,7 +1579,7 @@ async function refreshSubscribed(
   }
 }
 
-async function restartSubscription(
+export async function restartSubscription(
   env: Env,
   url: URL,
   db: ProjectScope,

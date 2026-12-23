@@ -4,6 +4,12 @@ All notable changes to `@bydel/client` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - unreleased
+
+### Added
+
+- `@bydel/client/server`: `BydelServer` for products that have their own sign-up and login. Subscribe someone who ticked a checkbox, look up, update, unsubscribe, change address and delete, with a project API key that has the `subscribers` permission. Typed `BydelServerError`, 10-second timeout, refuses to run in a browser and never follows redirects with the key.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

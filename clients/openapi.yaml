@@ -262,6 +262,296 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  # Server-side only: project API key with the `subscribers` permission, no CORS.
+  /v1/subscribers:
+    post:
+      summary: Subscribe someone from your own server
+      operationId: subscribers_subscribe
+      security:
+        - projectApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerSubscribeRequest"
+      responses:
+        "200":
+          description: "Current state; `next` says whether a confirmation email is needed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnswer"
+        "400":
+          description: "Invalid input"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "401":
+          description: "Missing, invalid or revoked API key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "403":
+          description: "`permission_denied`, or `verified_email_required` for change-email"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "422":
+          description: "`suppressed`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "429":
+          description: "`rate_limited`; see Retry-After"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+  /v1/subscribers/lookup:
+    post:
+      summary: Read a subscriber's state
+      operationId: subscribers_lookup
+      security:
+        - projectApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerEmailRequest"
+      responses:
+        "200":
+          description: "Current state, or `subscriber: null`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnswer"
+        "400":
+          description: "Invalid input"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "401":
+          description: "Missing, invalid or revoked API key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "403":
+          description: "`permission_denied`, or `verified_email_required` for change-email"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "429":
+          description: "`rate_limited`; see Retry-After"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+  /v1/subscribers/update:
+    post:
+      summary: Change name, channel or topics
+      operationId: subscribers_update
+      security:
+        - projectApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerUpdateRequest"
+      responses:
+        "200":
+          description: State after the change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnswer"
+        "400":
+          description: "Invalid input"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "401":
+          description: "Missing, invalid or revoked API key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "403":
+          description: "`permission_denied`, or `verified_email_required` for change-email"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "404":
+          description: "`not_found`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "429":
+          description: "`rate_limited`; see Retry-After"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+  /v1/subscribers/unsubscribe:
+    post:
+      summary: Stop all list mail for an address
+      operationId: subscribers_unsubscribe
+      security:
+        - projectApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerEmailRequest"
+      responses:
+        "200":
+          description: "State after the change, or `subscriber: null`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnswer"
+        "400":
+          description: "Invalid input"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "401":
+          description: "Missing, invalid or revoked API key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "403":
+          description: "`permission_denied`, or `verified_email_required` for change-email"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "429":
+          description: "`rate_limited`; see Retry-After"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+  /v1/subscribers/change-email:
+    post:
+      summary: Move a subscription to a verified new address
+      operationId: subscribers_change_email
+      security:
+        - projectApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerChangeEmailRequest"
+      responses:
+        "200":
+          description: State of the new address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnswer"
+        "400":
+          description: "Invalid input"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "401":
+          description: "Missing, invalid or revoked API key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "403":
+          description: "`permission_denied`, or `verified_email_required` for change-email"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "404":
+          description: "`not_found`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "409":
+          description: "`not_subscribed` or `subscriber_exists`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "422":
+          description: "`suppressed`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "429":
+          description: "`rate_limited`; see Retry-After"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+  /v1/subscribers/delete:
+    post:
+      summary: Erase a person from this project
+      operationId: subscribers_delete
+      security:
+        - projectApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerEmailRequest"
+      responses:
+        "200":
+          description: Whether anyone was erased
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerDeleteAnswer"
+        "400":
+          description: "Invalid input"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "401":
+          description: "Missing, invalid or revoked API key"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "403":
+          description: "`permission_denied`, or `verified_email_required` for change-email"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+        "429":
+          description: "`rate_limited`; see Retry-After"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerErrorAnswer"
+
 components:
   schemas:
     InstallId:
@@ -606,3 +896,89 @@ components:
         retry_after:
           type: integer
           minimum: 1
+    ServerEmailRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, maxLength: 254 }
+    ServerSubscribeRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, maxLength: 254 }
+        name: { type: [string, "null"], maxLength: 100 }
+        topics:
+          type: array
+          items: { type: string }
+          description: Topics to switch on. Omit for all. Added, never removed, for an existing subscriber.
+        channel: { type: string }
+        email_verified:
+          type: boolean
+          description: Your app has verified the address. Skips the confirmation email when the project trusts it.
+        consent_version:
+          type: string
+          maxLength: 64
+          description: Your label for the wording the person agreed to.
+        source: { type: string, maxLength: 20, default: api }
+    ServerUpdateRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, maxLength: 254 }
+        name: { type: [string, "null"], maxLength: 100 }
+        topics:
+          type: array
+          items: { type: string }
+          description: The full list of topics to leave on.
+        channel: { type: string }
+    ServerChangeEmailRequest:
+      type: object
+      required: [email, new_email, email_verified]
+      properties:
+        email: { type: string, maxLength: 254 }
+        new_email: { type: string, maxLength: 254 }
+        email_verified: { type: boolean, const: true }
+    SubscriberAnswer:
+      type: object
+      required: [ok, subscriber]
+      properties:
+        ok: { type: boolean, const: true }
+        next:
+          type: string
+          enum: [check_email, done]
+          description: Only in the answer to a subscribe call.
+        subscriber:
+          type: [object, "null"]
+          properties:
+            email: { type: string }
+            name: { type: [string, "null"] }
+            status:
+              type: string
+              enum: [pending, subscribed, unsubscribed, bounced, complained]
+            subscribed: { type: boolean }
+            channel: { type: string }
+            topics:
+              type: array
+              items: { type: string }
+            created_at: { type: string }
+            confirmed_at: { type: [string, "null"] }
+            unsubscribed_at: { type: [string, "null"] }
+    ServerDeleteAnswer:
+      type: object
+      required: [ok, deleted]
+      properties:
+        ok: { type: boolean, const: true }
+        deleted: { type: boolean }
+    ServerErrorAnswer:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, const: false }
+        error: { type: string }
+        message: { type: string }
+        retry_after: { type: integer }
+  securitySchemes:
+    projectApiKey:
+      type: http
+      scheme: bearer
+      description: Project API key (`bydel_sk_...`) with the `subscribers` permission. Never use it in a browser or app.

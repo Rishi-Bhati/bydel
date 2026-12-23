@@ -246,6 +246,7 @@ describe("S3: rate limit tiers, attack mode, and disposable-domain list", () => 
       keyPrefix: rawAppKey.slice(0, 16),
       keyHash: await hashApiKey(rawAppKey),
       categories: [],
+      permissions: ["subscribers"],
     });
     let okCount = 0;
     let challengedCount = 0;

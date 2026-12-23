@@ -426,6 +426,7 @@ export async function handleProjectAdmin(
       const res = await createProjectApiKey(env, project.id, {
         label: body.label,
         categories: body.categories,
+        ...(body.permissions !== undefined ? { permissions: body.permissions } : {}),
       });
       if (!res.ok) {
         return fail(res.problems[0]?.code ?? "validation_failed", 400, { problems: res.problems });
@@ -447,6 +448,7 @@ export async function handleProjectAdmin(
       const res = await updateProjectApiKey(env, project.id, keyId, {
         ...(body.label !== undefined ? { label: body.label } : {}),
         ...(body.categories !== undefined ? { categories: body.categories } : {}),
+        ...(body.permissions !== undefined ? { permissions: body.permissions } : {}),
       });
       if (!res.ok) {
         const status = res.notFound ? 404 : res.revoked ? 409 : 400;

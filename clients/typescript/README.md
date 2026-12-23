@@ -75,6 +75,23 @@ const bydel = new Bydel({
 await bydel.sync();
 ```
 
+## On your server (`@bydel/client/server`)
+
+For products that already have their own sign-up and login: tell Bydel who ticked the newsletter box. Needs a project API key with the **Subscribers** permission. Never ship that key to a browser or app.
+
+```ts
+import { BydelServer } from "@bydel/client/server";
+
+const bydel = new BydelServer({
+  projectUrl: "https://news.example.com",
+  apiKey: process.env.BYDEL_API_KEY!,
+});
+
+await bydel.subscribe({ email: user.email, name: user.name, emailVerified: user.emailVerified });
+```
+
+It also has `get`, `update`, `unsubscribe`, `changeEmail` and `delete`. See [the guide](../../guide/08-subscribers-and-signup.md#add-a-checkbox-to-your-own-sign-up-form).
+
 ## React Component (`@bydel/client/react`)
 
 ```tsx

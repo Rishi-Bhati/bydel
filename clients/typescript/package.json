@@ -1,6 +1,6 @@
 {
   "name": "@bydel/client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency TypeScript/JavaScript client for Bydel (web, Electron, Node, and React).",
   "license": "MIT",
   "type": "module",
@@ -18,6 +18,11 @@
       "types": "./dist/src/node.d.ts",
       "import": "./dist/node.mjs",
       "require": "./dist/node.cjs"
+    },
+    "./server": {
+      "types": "./dist/src/server.d.ts",
+      "import": "./dist/server.mjs",
+      "require": "./dist/server.cjs"
     },
     "./react": {
       "types": "./dist/react/index.d.ts",

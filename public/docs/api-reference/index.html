@@ -88,6 +88,7 @@
 <tr><td><code>POST {p}/v1/events</code></td><td>Record an anonymous app prompt event (<code>prompt_shown</code>, <code>prompt_deferred</code>, <code>prompt_never</code>, <code>settings_opened</code>, <code>subscribed</code>) keyed by <code>install_id</code>.</td></tr>
 <tr><td><code>POST {p}/v1/status</code></td><td>Check whether an <code>install_id</code> is subscribed or pending. Never returns an email address.</td></tr>
 <tr><td><code>POST {p}/v1/send</code></td><td>Send a single transactional email. Requires a project send API key (<code>Authorization: Bearer bydel_sk_...</code> or <code>X-Api-Key</code>). See <a href="/docs/transactional-send-api/">Transactional send API</a>.</td></tr>
+<tr><td><code>POST {p}/v1/subscribers</code>, and <code>/lookup</code>, <code>/update</code>, <code>/unsubscribe</code>, <code>/change-email</code>, <code>/delete</code> under it</td><td>Manage subscribers from your own server. Requires a project API key with the Subscribers permission. See <a href="/docs/subscribers-and-signup/#add-a-checkbox-to-your-own-sign-up-form">Add a checkbox to your own sign-up form</a>.</td></tr>
 </tbody>
 </table></div>
 <p>Other public paths on every instance:</p>
@@ -122,7 +123,7 @@
 <tr><td><strong>Projects</strong></td><td><code>GET/POST /api/admin/projects</code>, <code>GET/PATCH/DELETE /api/admin/projects/{projectId}</code>, <code>GET .../overview</code>, <code>GET/POST/DELETE .../hosts</code></td></tr>
 <tr><td><strong>Subscribers</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/subscribers</code>, <code>GET .../subscribers.csv</code>, <code>PATCH/DELETE .../subscribers/{id}</code></td></tr>
 <tr><td><strong>Email config</strong></td><td><code>/senders</code>, <code>/senders/{id}/check</code>, <code>/categories</code>, <code>/layouts</code>, <code>/templates</code>, <code>/templates/{id}/preview</code>, <code>/pages</code> (all under <code>/api/admin/projects/{projectId}</code>)</td></tr>
-<tr><td><strong>Send API keys</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/send-keys</code>, <code>GET/PATCH/DELETE .../send-keys/{id}</code>, <code>POST .../send-keys/{id}/revoke</code></td></tr>
+<tr><td><strong>Project API keys</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/send-keys</code>, <code>GET/PATCH/DELETE .../send-keys/{id}</code>, <code>POST .../send-keys/{id}/revoke</code></td></tr>
 <tr><td><strong>Campaigns</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/campaigns</code>, <code>PATCH/DELETE .../{id}</code>, <code>POST .../{id}/preview</code>, <code>.../test</code>, <code>.../queue</code>, <code>.../cancel</code>, <code>POST /api/admin/campaign-drafts</code></td></tr>
 <tr><td><strong>Re-confirmation</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/reconfirm</code>, <code>GET .../{id}</code>, <code>POST .../{id}/finalize</code>, <code>.../cancel</code></td></tr>
 <tr><td><strong>Sequences</strong></td><td><code>GET/POST /api/admin/projects/{projectId}/sequences</code>, <code>GET .../presets</code>, <code>POST .../presets/{preset}/copy</code>, <code>GET/PATCH/DELETE .../{id}</code>, <code>POST .../{id}/activate</code>, <code>.../pause</code>, <code>.../resume</code>, <code>.../test-run</code>, <code>GET/POST/DELETE .../{id}/enrollments</code></td></tr>

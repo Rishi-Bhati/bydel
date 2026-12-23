@@ -22,6 +22,7 @@ Public signup, config, event and status endpoints require no authentication (bro
 | `POST {p}/v1/events` | Record an anonymous app prompt event (`prompt_shown`, `prompt_deferred`, `prompt_never`, `settings_opened`, `subscribed`) keyed by `install_id`. |
 | `POST {p}/v1/status` | Check whether an `install_id` is subscribed or pending. Never returns an email address. |
 | `POST {p}/v1/send` | Send a single transactional email. Requires a project send API key (`Authorization: Bearer bydel_sk_...` or `X-Api-Key`). See [Transactional send API](12-transactional-send-api.md). |
+| `POST {p}/v1/subscribers`, and `/lookup`, `/update`, `/unsubscribe`, `/change-email`, `/delete` under it | Manage subscribers from your own server. Requires a project API key with the Subscribers permission. See [Add a checkbox to your own sign-up form](08-subscribers-and-signup.md#add-a-checkbox-to-your-own-sign-up-form). |
 
 Other public paths on every instance:
 
@@ -58,7 +59,7 @@ Every Admin API token has a scope (`read`, `draft` or `admin`) and an optional p
 | **Projects** | `GET/POST /api/admin/projects`, `GET/PATCH/DELETE /api/admin/projects/{projectId}`, `GET .../overview`, `GET/POST/DELETE .../hosts` |
 | **Subscribers** | `GET/POST /api/admin/projects/{projectId}/subscribers`, `GET .../subscribers.csv`, `PATCH/DELETE .../subscribers/{id}` |
 | **Email config** | `/senders`, `/senders/{id}/check`, `/categories`, `/layouts`, `/templates`, `/templates/{id}/preview`, `/pages` (all under `/api/admin/projects/{projectId}`) |
-| **Send API keys** | `GET/POST /api/admin/projects/{projectId}/send-keys`, `GET/PATCH/DELETE .../send-keys/{id}`, `POST .../send-keys/{id}/revoke` |
+| **Project API keys** | `GET/POST /api/admin/projects/{projectId}/send-keys`, `GET/PATCH/DELETE .../send-keys/{id}`, `POST .../send-keys/{id}/revoke` |
 | **Campaigns** | `GET/POST /api/admin/projects/{projectId}/campaigns`, `PATCH/DELETE .../{id}`, `POST .../{id}/preview`, `.../test`, `.../queue`, `.../cancel`, `POST /api/admin/campaign-drafts` |
 | **Re-confirmation** | `GET/POST /api/admin/projects/{projectId}/reconfirm`, `GET .../{id}`, `POST .../{id}/finalize`, `.../cancel` |
 | **Sequences** | `GET/POST /api/admin/projects/{projectId}/sequences`, `GET .../presets`, `POST .../presets/{preset}/copy`, `GET/PATCH/DELETE .../{id}`, `POST .../{id}/activate`, `.../pause`, `.../resume`, `.../test-run`, `GET/POST/DELETE .../{id}/enrollments` |

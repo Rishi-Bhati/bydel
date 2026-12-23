@@ -167,6 +167,7 @@ describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-se
       keyPrefix: rawAppKey.slice(0, 16),
       keyHash: await hashApiKey(rawAppKey),
       categories: [],
+      permissions: ["subscribers"],
     });
     const appSub = await subscribeJson(
       `/p/${ctx.fixture.projectA}/v1/subscribe`,

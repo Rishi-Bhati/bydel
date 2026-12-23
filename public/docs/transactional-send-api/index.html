@@ -97,21 +97,21 @@
 </code></pre></div>
 <p>Assign this layout to your transactional categories.</p>
 <h2 id="create-a-send-api-key"><a class="heading-anchor" href="#create-a-send-api-key" aria-hidden="true" tabindex="-1">#</a>Create a send API key</h2>
-<p>In the admin UI, open your project and go to <strong>Settings → Send API keys</strong>. Click <strong>Create key</strong>, give it a label (for example <code>billing-backend</code>), and choose the <strong>transactional categories</strong> this key is allowed to send.</p>
+<p>In the admin UI, open your project and go to <strong>Integrate → API keys</strong>. Give the key a label (for example <code>billing-backend</code>), tick <strong>Send</strong>, choose the <strong>transactional categories</strong> this key is allowed to send, and click <strong>Create key</strong>. Leave <strong>Subscribers</strong> off unless the same server also <a href="/docs/subscribers-and-signup/#add-a-checkbox-to-your-own-sign-up-form">manages subscribers</a>.</p>
 <p>Bydel generates a key starting with <code>bydel_sk_</code> and shows it <strong>once</strong>. Copy it to your server&#39;s secret store immediately. Bydel stores only a SHA-256 hash of the key and cannot show the full value again.</p>
 <p>You can also manage send API keys through the Admin API (requires <code>admin</code> scope for writes):</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th scope="col">Request</th><th scope="col">Purpose</th></tr></thead>
 <tbody>
-<tr><td><code>GET /api/admin/projects/{project}/send-keys</code></td><td>List keys (prefix, label, categories, last used, active/revoked).</td></tr>
-<tr><td><code>POST /api/admin/projects/{project}/send-keys</code></td><td>Create a key. Body: <code>{&quot;label&quot;:&quot;...&quot;,&quot;categories&quot;:[&quot;receipt&quot;]}</code>.</td></tr>
+<tr><td><code>GET /api/admin/projects/{project}/send-keys</code></td><td>List keys (prefix, label, permissions, categories, last used, active/revoked).</td></tr>
+<tr><td><code>POST /api/admin/projects/{project}/send-keys</code></td><td>Create a key. Body: <code>{&quot;label&quot;:&quot;...&quot;,&quot;permissions&quot;:[&quot;send&quot;],&quot;categories&quot;:[&quot;receipt&quot;]}</code>. <code>permissions</code> can hold <code>send</code> and <code>subscribers</code>; without it the key can only send.</td></tr>
 <tr><td><code>GET /api/admin/projects/{project}/send-keys/{id}</code></td><td>Inspect one key.</td></tr>
-<tr><td><code>PATCH /api/admin/projects/{project}/send-keys/{id}</code></td><td>Change <code>label</code> or <code>categories</code>.</td></tr>
+<tr><td><code>PATCH /api/admin/projects/{project}/send-keys/{id}</code></td><td>Change <code>label</code>, <code>permissions</code> or <code>categories</code>.</td></tr>
 <tr><td><code>POST /api/admin/projects/{project}/send-keys/{id}/revoke</code></td><td>Revoke a key immediately without deleting its record.</td></tr>
 <tr><td><code>DELETE /api/admin/projects/{project}/send-keys/{id}</code></td><td>Delete a key record.</td></tr>
 </tbody>
 </table></div>
-<p>A key must list at least one <code>transactional</code> category (up to 100). Bydel refuses <code>topic</code>, <code>important</code> and <code>system</code> categories when creating or updating a key.</p>
+<p>A key with the <code>send</code> permission must list at least one <code>transactional</code> category (up to 100). A key without it lists none. Bydel refuses <code>topic</code>, <code>important</code> and <code>system</code> categories when creating or updating a key.</p>
 <h2 id="send-a-message"><a class="heading-anchor" href="#send-a-message" aria-hidden="true" tabindex="-1">#</a>Send a message</h2>
 <p>Send a <code>POST</code> request to <code>{p}/v1/send</code> with your key in <code>Authorization: Bearer &lt;key&gt;</code> (or <code>X-Api-Key: &lt;key&gt;</code>):</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -X POST https://mail.example.com/p/app/v1/send \
@@ -176,7 +176,7 @@
 <ol>
 <li>Create a new send API key with the same categories.</li>
 <li>Deploy the new key to your backend and verify sends succeed.</li>
-<li>Revoke the old key under <strong>Settings → Send API keys</strong>.</li>
+<li>Revoke the old key under <strong>Integrate → API keys</strong>.</li>
 </ol>
 </div>
 <nav class="pager" aria-label="Previous and next page">

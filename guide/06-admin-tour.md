@@ -17,13 +17,13 @@ The sidebar has a project switcher at the top and a menu of project screens belo
 | **Campaigns** | Draft, preview, test, schedule and send campaigns. See [Campaigns](10-campaigns.md). |
 | **Sequences** | Automatic email series. See [Sequences](11-sequences.md). |
 | **Templates** | The Markdown body for each system and transactional category. See [Email configuration](09-email-configuration.md#templates). |
-| **Integrate** | Copy-paste snippets for signup forms, the API and SDKs. Manage **Allowed websites** (CORS), see blocked origins, and run a live check. |
+| **Integrate** | Copy-paste snippets for signup forms, a checkbox in your own sign-up form, the API and SDKs. Create and revoke API keys for your server. Manage **Allowed websites** (CORS), see blocked origins, and run a live check. |
 | **Security** | Turnstile, rate limits, attack mode and confirmation settings for this project. See [Security](15-security.md). |
 | **Senders** | From name, From address and Reply-To. |
 | **Categories** | The kinds of email this project sends. |
 | **Layouts** | The HTML frame around each message. |
 | **Pages** | The words on the hosted signup, confirm, preferences and unsubscribe pages. |
-| **Settings** | Brand, public signup, confirmation per source, send window, defaults, hosts, send API keys and export. |
+| **Settings** | Brand, public signup, confirmation per source, send window, defaults, hosts and export. |
 | **Email** | The [email dashboard](14-email-dashboard.md) limited to this project. |
 | **Outbox** | Every message stored by an Outbox connection. Useful for testing. |
 | **History** | An audit log of changes made in this project. |
@@ -55,7 +55,7 @@ The Settings screen collects a project's options:
 - **Send window**: the days and hours when campaigns and sequences may send.
 - **Defaults**: default sender, layout and connection for the project.
 - **Hosts**: custom domain names that map to this project. See [Projects](07-projects.md#project-urls).
-- **Send API keys**: create and revoke keys for the [transactional send API](12-transactional-send-api.md).
+- **Trust addresses my app has verified**: let your own server subscribe people without a second [confirmation email](08-subscribers-and-signup.md#skip-the-second-confirmation-email).
 - **Export**: download this project's configuration.
 
 ## Instance screens

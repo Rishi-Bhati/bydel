@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex, nofollow" />
 <meta name="referrer" content="no-referrer" />
 <meta name="color-scheme" content="dark light" />
-<meta name="description" content="This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers three ways to collect signups: a hosted page, an embed script for any website, and an API for your own forms or apps." />
+<meta name="description" content="This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers four ways to collect signups: a hosted page, an embed script for any website, an API for your own forms or apps, and a server-side API for a checkbox in the sign-up form your product already has." />
 <title>Subscribers and signup forms · Bydel docs</title>
 <link rel="icon" type="image/svg+xml" href="/docs/assets/favicon.svg" />
 <link rel="preload" href="/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
@@ -66,6 +66,7 @@
 <li><a href="#hosted-signup-page">Hosted signup page</a></li>
 <li><a href="#embed-script">Embed script</a></li>
 <li><a href="#signup-api">Signup API</a></li>
+<li><a href="#add-a-checkbox-to-your-own-sign-up-form">Add a checkbox to your own sign-up form</a></li>
 <li><a href="#channels-and-topics">Channels and topics</a></li>
 <li><a href="#preferences-and-unsubscribing">Preferences and unsubscribing</a></li>
 <li><a href="#adding-and-editing-subscribers-by-hand">Adding and editing subscribers by hand</a></li>
@@ -75,7 +76,7 @@
 </ol>
 </nav>
 <div class="prose">
-<p class="lead">This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers three ways to collect signups: a hosted page, an embed script for any website, and an API for your own forms or apps.</p>
+<p class="lead">This page covers how people get onto your list and how they leave it: signup forms, double opt-in, the preference and unsubscribe pages, suppression, and how to export or erase data. Bydel offers four ways to collect signups: a hosted page, an embed script for any website, an API for your own forms or apps, and a server-side API for a checkbox in the sign-up form your product already has.</p>
 <h2 id="the-subscriber-lifecycle"><a class="heading-anchor" href="#the-subscriber-lifecycle" aria-hidden="true" tabindex="-1">#</a>The subscriber lifecycle</h2>
 <div class="code-block"><span class="code-lang">text</span><pre tabindex="0"><code class="language-text"> signs up --&gt; pending --(clicks confirm link)--&gt; subscribed --(unsubscribes)--&gt; unsubscribed
                                                     ^                            |
@@ -191,6 +192,95 @@
 <li><code>POST {p}/v1/status</code> tells an app whether its <code>install_id</code> is subscribed. It never returns an email address.</li>
 </ul>
 <p>See the <a href="/docs/api-reference/">API reference</a> and the <a href="/docs/client-sdks/">client SDKs</a>.</p>
+<h2 id="add-a-checkbox-to-your-own-sign-up-form"><a class="heading-anchor" href="#add-a-checkbox-to-your-own-sign-up-form" aria-hidden="true" tabindex="-1">#</a>Add a checkbox to your own sign-up form</h2>
+<p>If your product already has accounts, keep them. Put a newsletter checkbox in your own sign-up form and let your server tell Bydel who ticked it. Bydel stores the subscriber and their consent. It never stores your users, passwords or sessions.</p>
+<ol>
+<li><p>Under <strong>Integrate → API keys</strong>, create a key with the <strong>Subscribers</strong> permission. Save it as <code>BYDEL_API_KEY</code> in your server&#39;s secrets. Never put it in a website or app.</p></li>
+<li><p>Add the checkbox. Leave it unticked: in many countries a pre-ticked box does not count as consent.</p>
+<div class="code-block"><span class="code-lang">html</span><pre tabindex="0"><code class="language-html">&lt;label&gt;
+  &lt;input type=&quot;checkbox&quot; name=&quot;newsletter&quot; value=&quot;yes&quot;&gt;
+  Email me news and updates
+&lt;/label&gt;
+</code></pre></div></li>
+<li><p>After you create the account, call Bydel from your server:</p>
+<div class="code-block"><span class="code-lang">js</span><pre tabindex="0"><code class="language-js">if (form.newsletter === &quot;yes&quot;) {
+  // Never let a newsletter problem block the sign-up: log it and carry on.
+  const res = await fetch(&quot;https://mail.example.com/p/news/v1/subscribers&quot;, {
+    method: &quot;POST&quot;,
+    headers: {
+      &quot;content-type&quot;: &quot;application/json&quot;,
+      authorization: `Bearer ${process.env.BYDEL_API_KEY}`,
+    },
+    body: JSON.stringify({
+      email: user.email,
+      name: user.name,
+      email_verified: user.emailVerified, // true only if your app checked it
+      consent_version: &quot;signup-checkbox-1&quot;, // your label for the wording above
+    }),
+    signal: AbortSignal.timeout(5000),
+  }).catch(() =&gt; null);
+  if (!res?.ok) console.error(&quot;Newsletter signup failed&quot;, res?.status, await res?.text());
+}
+</code></pre></div></li>
+</ol>
+<p>The <a href="/docs/client-sdks/#on-your-server-bydelserver">TypeScript client</a> wraps the same calls.</p>
+<h3 id="skip-the-second-confirmation-email"><a class="heading-anchor" href="#skip-the-second-confirmation-email" aria-hidden="true" tabindex="-1">#</a>Skip the second confirmation email</h3>
+<p>By default Bydel sends its own confirmation email, even to people whose address your app has already checked. To avoid asking twice, turn on <strong>Settings → Trust addresses my app has verified</strong> and send <code>email_verified: true</code> for addresses you have verified. Those people are subscribed at once.</p>
+<p>Two things stay the same with the switch on. People you do not mark as verified still get a confirmation email, and so does anyone who unsubscribed before or whose signup is still waiting for its first confirmation. The switch is off by default because it makes the key more powerful: whoever holds it can subscribe an address without that person confirming.</p>
+<h3 id="newsletter-choices-in-your-account-settings"><a class="heading-anchor" href="#newsletter-choices-in-your-account-settings" aria-hidden="true" tabindex="-1">#</a>Newsletter choices in your account settings</h3>
+<p>All of these are <code>POST</code> requests with the key and a JSON body. Addresses are never part of the web address, so they stay out of access logs.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Endpoint</th><th scope="col">Body</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td><code>{p}/v1/subscribers</code></td><td><code>email</code>, and optionally <code>name</code>, <code>topics</code>, <code>channel</code>, <code>email_verified</code>, <code>consent_version</code>, <code>source</code></td><td>Subscribe someone. Safe to repeat. For someone already subscribed, a verified call adds the listed topics and fills in a missing name. An unverified call changes nothing.</td></tr>
+<tr><td><code>{p}/v1/subscribers/lookup</code></td><td><code>email</code></td><td>Read their current state. <code>subscriber</code> is <code>null</code> when they are not on the list.</td></tr>
+<tr><td><code>{p}/v1/subscribers/update</code></td><td><code>email</code>, and <code>name</code>, <code>topics</code> or <code>channel</code></td><td>Change their choices. <code>topics</code> is the full list to leave on.</td></tr>
+<tr><td><code>{p}/v1/subscribers/unsubscribe</code></td><td><code>email</code></td><td>Stop all list mail from this project.</td></tr>
+<tr><td><code>{p}/v1/subscribers/change-email</code></td><td><code>email</code>, <code>new_email</code>, <code>email_verified: true</code></td><td>Move the subscription to a new address. Needs the trust switch. The old address and its mail history are erased, so links in old mail stop working. Sequences that were running for the old address stop.</td></tr>
+<tr><td><code>{p}/v1/subscribers/delete</code></td><td><code>email</code></td><td>Erase the person from this project, for example when they delete their account. This also forgets that they unsubscribed.</td></tr>
+</tbody>
+</table></div>
+<p>Only call <code>update</code> and <code>change-email</code> for the signed-in owner of the address. Each answer except <code>delete</code> has the person&#39;s current state:</p>
+<div class="code-block"><span class="code-lang">json</span><pre tabindex="0"><code class="language-json">{
+  &quot;ok&quot;: true,
+  &quot;next&quot;: &quot;done&quot;,
+  &quot;subscriber&quot;: {
+    &quot;email&quot;: &quot;reader@example.com&quot;,
+    &quot;name&quot;: &quot;Sam Reader&quot;,
+    &quot;status&quot;: &quot;subscribed&quot;,
+    &quot;subscribed&quot;: true,
+    &quot;channel&quot;: &quot;stable&quot;,
+    &quot;topics&quot;: [&quot;updates&quot;],
+    &quot;created_at&quot;: &quot;2026-12-24T09:00:00.000Z&quot;,
+    &quot;confirmed_at&quot;: &quot;2026-12-24T09:00:00.000Z&quot;,
+    &quot;unsubscribed_at&quot;: null
+  }
+}
+</code></pre></div>
+<p><code>next</code> is only in the answer to a subscribe call: <code>check_email</code> means the person has to press the button in a confirmation email first, <code>done</code> means they are subscribed. Bydel sends at most one confirmation email per address per project in 24 hours, so someone who switches the newsletter off and on again the same day may have to wait for the next one.</p>
+<p>Bydel does not call your app when someone unsubscribes from an email. Use <code>lookup</code> when you draw your settings page instead of storing a copy of the choice.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th scope="col">Error</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>401 unauthorized</code>, <code>invalid_api_key</code>, <code>api_key_revoked</code></td><td>The key is missing, wrong for this project, or revoked.</td></tr>
+<tr><td><code>403 permission_denied</code></td><td>The key does not have the Subscribers permission.</td></tr>
+<tr><td><code>403 verified_email_required</code></td><td><code>change-email</code> without <code>email_verified: true</code>, or with the trust switch off.</td></tr>
+<tr><td><code>404 not_found</code></td><td><code>update</code> or <code>change-email</code> for someone who is not on the list.</td></tr>
+<tr><td><code>409 not_subscribed</code>, <code>subscriber_exists</code></td><td><code>change-email</code> for someone who is not subscribed, or to an address that is already on the list.</td></tr>
+<tr><td><code>422 suppressed</code></td><td>The address bounced or complained before, or was blocked by an admin.</td></tr>
+<tr><td><code>400 invalid_email</code>, <code>invalid_topics</code> and so on</td><td>Fix the input.</td></tr>
+<tr><td><code>429 rate_limited</code></td><td>More than 600 calls a minute with one key. Wait for <code>Retry-After</code>.</td></tr>
+</tbody>
+</table></div>
+<p>The limits and bot checks for public forms do not apply to these calls, and they work even when <strong>Public signup</strong> is off.</p>
+<h3 id="with-a-login-service"><a class="heading-anchor" href="#with-a-login-service" aria-hidden="true" tabindex="-1">#</a>With a login service</h3>
+<p>The pattern is the same whatever handles your logins: find out on your server who ticked the box, then make the call.</p>
+<ul>
+<li><strong>Your own login or a library such as Auth.js or Better Auth</strong>: make the call in the server code that handles your sign-up form. For sign-in with Google or similar there is no form, so ask on the first page after sign-up and use the email address from the session.</li>
+<li><strong>Clerk</strong>: pass the choice as <code>unsafeMetadata: { newsletter: true }</code> when the user signs up. In your <code>user.created</code> webhook, check the webhook signature, read <code>unsafe_metadata.newsletter</code>, and take the primary address from <code>email_addresses</code>. Send <code>email_verified: true</code> only when its <code>verification.status</code> is <code>&quot;verified&quot;</code>.</li>
+<li><strong>Supabase Auth</strong>: pass the choice in <code>options.data</code> when you call <code>signUp</code>. After the person confirms their address, read <code>user_metadata.newsletter</code> on your server. Get the user with <code>auth.getUser()</code>, not from the browser, and send <code>email_verified: true</code> only when <code>email_confirmed_at</code> is set.</li>
+</ul>
+<p>People can change metadata like this themselves. That is fine for a newsletter choice, but always take the email address and whether it is verified from the login service.</p>
 <h2 id="channels-and-topics"><a class="heading-anchor" href="#channels-and-topics" aria-hidden="true" tabindex="-1">#</a>Channels and topics</h2>
 <p>A <strong>channel</strong> says which release track a subscriber follows: <code>stable</code> or <code>beta</code>. It matters only for projects made with the <code>release</code> preset or with release categories, where a campaign&#39;s audience can be <code>all</code>, <code>stable</code> or <code>beta</code>. A <strong>topic</strong> is a category subscribers can switch on or off for themselves on the preferences page.</p>
 <h2 id="preferences-and-unsubscribing"><a class="heading-anchor" href="#preferences-and-unsubscribing" aria-hidden="true" tabindex="-1">#</a>Preferences and unsubscribing</h2>

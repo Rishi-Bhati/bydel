@@ -39,6 +39,11 @@ export interface ConfirmationPolicy {
   app: ConfirmationChoice;
   api: ConfirmationChoice;
   attack_fallback: boolean;
+  /**
+   * Trust `email_verified: true` from a server that holds an API key with the `subscribers`
+   * permission, and subscribe at once instead of sending a confirmation email. Off by default.
+   */
+  trust_verified_email: boolean;
 }
 
 export interface PromptPolicy {
@@ -149,6 +154,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
     app: "inherit",
     api: "inherit",
     attack_fallback: true,
+    trust_verified_email: false,
   },
   daily_share: 90,
   unsubscribe_mailto: "unsubscribe@example.com",
@@ -491,6 +497,13 @@ export function validateProjectConfig(input: unknown): ValidationResult {
           errors.push({ path: "confirmation.attack_fallback", message: "must be a boolean" });
         } else {
           confirmation.attack_fallback = input.confirmation.attack_fallback;
+        }
+      }
+      if (input.confirmation.trust_verified_email !== undefined) {
+        if (typeof input.confirmation.trust_verified_email !== "boolean") {
+          errors.push({ path: "confirmation.trust_verified_email", message: "must be a boolean" });
+        } else {
+          confirmation.trust_verified_email = input.confirmation.trust_verified_email;
         }
       }
     }

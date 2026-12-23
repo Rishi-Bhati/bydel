@@ -28,6 +28,7 @@ import {
   errorRow,
   fieldWrap,
   figure,
+  confirmButton,
   icon,
   kvList,
   pageHeader,
@@ -42,7 +43,7 @@ import {
 } from "./ui.js";
 
 const local = { surface: "dropin", hours: 24 };
-export function resetSecurityScreens() { local.surface = "dropin"; }
+export function resetSecurityScreens() { local.surface = "dropin"; keyDraft = null; }
 
 function codeBlock(code, label) {
   return el("div", { class: "code-block" },
@@ -57,6 +58,7 @@ const SURFACES = [
   ["link", "Link"],
   ["dropin", "Drop-in form"],
   ["ownform", "Own form"],
+  ["checkbox", "Signup checkbox"],
   ["npm", "npm"],
   ["rust", "Rust"],
   ["kotlin", "Kotlin"],
@@ -77,12 +79,17 @@ function snippets(url) {
     ownform: [
       ["Your form, with one attribute", `<form data-bydel action="${url}/v1/subscribe" method="post">\n  <input type="email" name="email" required>\n  <input type="text" name="name">\n  <button type="submit">Subscribe</button>\n</form>\n<script src="${url}/embed/v1.js" defer></script>`],
     ],
+    checkbox: [
+      ["In your own sign-up form", `<label>\n  <input type="checkbox" name="newsletter" value="yes">\n  Email me news and updates\n</label>`],
+      ["On your server, after you create the account", `if (form.newsletter === "yes") {\n  // Never let a newsletter problem block the sign-up: log it and carry on.\n  const res = await fetch("${url}/v1/subscribers", {\n    method: "POST",\n    headers: {\n      "content-type": "application/json",\n      authorization: \`Bearer \${process.env.BYDEL_API_KEY}\`,\n    },\n    body: JSON.stringify({\n      email: user.email,\n      name: user.name,\n      email_verified: user.emailVerified, // true only if your app checked it\n      consent_version: "signup-checkbox-1", // your label for the wording above\n    }),\n    signal: AbortSignal.timeout(5000),\n  }).catch(() => null);\n  if (!res?.ok) console.error("Newsletter signup failed", res?.status, await res?.text());\n}`],
+      ["The same with @bydel/client 0.2 or later", `import { BydelServer } from "@bydel/client/server";\n\nconst bydel = new BydelServer({\n  projectUrl: "${url}",\n  apiKey: process.env.BYDEL_API_KEY,\n});\n\nawait bydel.subscribe({ email: user.email, name: user.name, emailVerified: user.emailVerified });\n\n// Later, in your account settings:\nconst person = await bydel.get(user.email); // null when not on the list\nawait bydel.unsubscribe(user.email);\nawait bydel.changeEmail(oldEmail, newEmail);\nawait bydel.delete(user.email); // when the account is deleted`],
+    ],
     npm: [
-      ["Install", "npm install bydel-client"],
-      ["Use", `import { Bydel, localStorageStorage } from "bydel-client";\n\nconst bydel = new Bydel({\n  projectUrl: "${url}",\n  platform: "website",\n  storage: localStorageStorage(),\n});\n\nawait bydel.sync();\nconst result = await bydel.prompt.subscribe({ email, name });`],
+      ["Install", "npm install @bydel/client"],
+      ["Use", `import { Bydel, localStorageStorage } from "@bydel/client";\n\nconst bydel = new Bydel({\n  projectUrl: "${url}",\n  platform: "website",\n  storage: localStorageStorage(),\n});\n\nawait bydel.sync();\nconst result = await bydel.prompt.subscribe({ email, name });`],
     ],
     rust: [
-      ["Cargo.toml", `[dependencies]\nbydel-client = { version = "0.1", features = ["ureq"] }`],
+      ["Cargo.toml", `[dependencies]\nbydel-client = { path = "../bydel/clients/rust", features = ["ureq"] }`],
       ["Use", `use bydel_client::{Bydel, FileStorage, SubscribeParams};\n\nlet mut bydel = Bydel::builder()\n    .project_url("${url}")\n    .platform("linux")\n    .version(env!("CARGO_PKG_VERSION"))\n    .storage(FileStorage::new(app_data_dir.join("bydel.json")))\n    .http(bydel_client::UreqClient::new())\n    .build();\n\nbydel.sync();\nlet result = bydel.prompt().subscribe(SubscribeParams::new(&email));`],
     ],
     kotlin: [
@@ -102,16 +109,21 @@ const SURFACE_NOTES = {
   link: "No code and no CORS. Works in a README, an app menu or an email signature.",
   dropin: "Renders in a shadow DOM, so your CSS cannot break it. Sites with a strict Content Security Policy add the project host to script-src and connect-src, or use the own-form or npm route.",
   ownform: "Without JavaScript the form posts to Bydel and comes back to your page (allowed websites only). With the script it submits in place and shows the result.",
-  npm: "Works in browsers, Node and Electron. The React component is in bydel-client/react.",
-  rust: "No required HTTP dependency: enable the ureq feature or bring your own client.",
-  kotlin: "Android library on JitPack; the :core artifact for plain JVM apps.",
+  checkbox: "For products that already have their own sign-up and login. Your server tells Bydel who ticked the box; Bydel keeps no users or passwords. Needs an API key with the Subscribers permission, below.",
+  npm: "Works in browsers, Node and Electron. The React component is in @bydel/client/react.",
+  rust: "Not on crates.io yet: point the path at a checkout of the Bydel repository. No required HTTP dependency: enable the ureq feature or bring your own client.",
+  kotlin: "Not on JitPack yet: build it from a checkout of the Bydel repository (the client SDKs guide shows how). Use the :core artifact for plain JVM apps.",
   api: "Any language. A client can be generated from the OpenAPI file.",
 };
 
 async function loadIntegrate(quiet = false) {
   await load("integrate", async () => {
-    const [detail, requests, blocked] = await Promise.all([papi(""), papi("/public-requests?limit=20"), papi("/blocked-origins?limit=50")]);
-    return { project: detail.project, requests: requests.rows, blocked: blocked.rows, configTest: state.data.integrate?.configTest || null, confirmPreview: state.data.integrate?.confirmPreview || null };
+    const prev = state.data.integrate || {};
+    const [detail, requests, blocked, keys, categories] = await Promise.all([papi(""), papi("/public-requests?limit=20"), papi("/blocked-origins?limit=50"), papi("/send-keys"), papi("/categories")]);
+    return { project: detail.project, requests: requests.rows, blocked: blocked.rows, keys: keys.rows,
+      transactional: categories.rows.filter((c) => c.type === "transactional"),
+      // The one-time plaintext goes away once its key is revoked: it is useless then.
+      newKey: prev.newKey && keys.rows.some((k) => k.id === prev.newKey.id && k.active) ? prev.newKey : null, configTest: state.data.integrate?.configTest || null, confirmPreview: state.data.integrate?.confirmPreview || null };
   }, { quiet });
 }
 
@@ -138,6 +150,86 @@ function liveTable(rows) {
     ["Version", false, (r) => el("span", { class: "cell-mono" }, r.version || "—")],
     ["Result", false, (r) => tag(r.result, RESULT_TONE(r.result))],
   ], rows, { caption: "Last public requests" });
+}
+
+// --- API keys (16.7) ----------------------------------------------------------
+
+const PERMISSIONS = [
+  ["subscribers", "Subscribers", "Add, look up, change and remove subscribers from your server."],
+  ["send", "Send", "Send one-off email in the transactional categories you pick."],
+];
+
+/** What is typed into the new-key form, kept while the page re-renders. */
+let keyDraft = null;
+const newKeyDraft = () => ({ label: "", permissions: new Set(["subscribers"]), categories: new Set() });
+
+function checkBlock(id, checked, title, note, onChange) {
+  return el("label", { class: "check-block", for: id },
+    el("input", { id, type: "checkbox", checked, onChange: (e) => onChange(e.currentTarget.checked) }),
+    el("span", {}, title, note ? el("span", { class: "check-note" }, note) : null));
+}
+
+function keyForm(d) {
+  keyDraft ??= newKeyDraft();
+  const draft = keyDraft;
+  const toggle = (set, value, on) => { if (on) set.add(value); else set.delete(value); };
+  const err = el("p", { class: "field-error", role: "alert" });
+  const label = el("input", { id: "key-label", type: "text", maxlength: 100, required: true, autocomplete: "off", placeholder: "Production backend", value: draft.label, onInput: (e) => { draft.label = e.currentTarget.value; } });
+  const cats = el("fieldset", { class: "check-group is-stacked", hidden: !draft.permissions.has("send") },
+    el("legend", { class: "field-label" }, "Categories it may send"),
+    d.transactional.length
+      ? d.transactional.map((c) => checkBlock(`key-cat-${c.id}`, draft.categories.has(c.id), c.label, null, (on) => toggle(draft.categories, c.id, on)))
+      : el("p", { class: "prose-note" }, "No transactional categories yet. Add one in ", el("a", { href: href("categories") }, "Categories"), " first."));
+  const submit = el("button", { type: "submit", class: "btn btn-primary btn-sm" }, icon("plus"), "Create key");
+  return el("form", { class: "stack measure", onSubmit: async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    if (!draft.label.trim()) { err.textContent = "Enter a label for the key."; label.focus(); return; }
+    if (!draft.permissions.size) { err.textContent = "Pick at least one permission."; return; }
+    const send = draft.permissions.has("send");
+    if (send && !draft.categories.size) { err.textContent = "Pick at least one category this key may send."; return; }
+    submit.disabled = true;
+    try {
+      const res = await papi("/send-keys", { method: "POST", body: { label: draft.label.trim(), permissions: [...draft.permissions], ...(send ? { categories: [...draft.categories] } : {}) } });
+      keyDraft = null;
+      state.data.integrate.newKey = { id: res.api_key.id, label: res.api_key.label, key: res.key };
+      toast("API key created.", "success");
+      await loadIntegrate(true);
+    } catch (ex) { err.textContent = errText(ex, "Could not create the key"); } finally { submit.disabled = false; }
+  } },
+    fieldWrap("key-label", "Label", label, "Where this key is used."),
+    el("fieldset", { class: "check-group is-stacked" }, el("legend", { class: "field-label" }, "What it may do"),
+      PERMISSIONS.map(([id, title, note]) => checkBlock(`key-perm-${id}`, draft.permissions.has(id), title, note, (on) => { toggle(draft.permissions, id, on); cats.hidden = !draft.permissions.has("send"); }))),
+    cats,
+    err,
+    el("div", { class: "btn-group" }, submit));
+}
+
+function keysSection(d) {
+  const permWords = (k) => k.permissions.map((p) => (p === "send" ? `Send: ${k.categories.join(", ")}` : "Subscribers")).join(" · ");
+  const active = d.keys.filter((k) => k.active);
+  return el("div", { class: "stack" },
+    sectionHead("API keys", el("span", { class: "section-meta" }, `${active.length} active`)),
+    el("p", { class: "prose-note" }, "For your own server only. Never put a key in a website, app or repository: anyone who has it can use it."),
+    d.newKey ? el("div", { class: "alert is-ok measure", role: "status" }, el("div", { class: "stack" },
+      el("p", { class: "alert-title" }, "Copy this key now. You will not see it again."),
+      el("p", { class: "prose-note" }, `"${d.newKey.label}". Save it as BYDEL_API_KEY in your server's secrets.`),
+      el("div", { class: "copy-field" }, el("code", { class: "mono" }, d.newKey.key), el("button", { type: "button", class: "btn btn-sm", onClick: () => copyText(d.newKey.key, toast) }, "Copy")),
+      el("div", { class: "btn-group" }, el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { d.newKey = null; render(); } }, "Dismiss")))) : null,
+    d.keys.length ? dataTable([
+      ["Key", false, (k) => el("div", {}, el("div", { class: "cell-primary" }, k.label), el("div", { class: "cell-secondary mono" }, `${k.key_prefix}…`))],
+      ["May", false, (k) => el("span", {}, permWords(k))],
+      ["Last used", false, (k) => el("span", { class: k.last_used_at ? "cell-mono" : "prose-note" }, k.last_used_at ? fmtWhen(k.last_used_at) : "Never")],
+      ["Status", false, (k) => tag(k.active ? "active" : "revoked", k.active ? "ok" : "off")],
+      ["", false, (k) => (k.active ? confirmButton({ label: "Revoke", ariaLabel: `Revoke ${k.label}`, prompt: `Revoke "${k.label}"?`, confirmLabel: "Revoke", small: true, onConfirm: async () => {
+        try {
+          await papi(`/send-keys/${encodeURIComponent(k.id)}/revoke`, { method: "POST", body: {} });
+          toast(`Key "${k.label}" revoked.`, "success");
+          await loadIntegrate(true);
+        } catch (ex) { toast(errText(ex, "Revoke failed"), "error"); }
+      } }) : "")],
+    ], d.keys, { caption: "Project API keys" }) : null,
+    keyForm(d));
 }
 
 export const integrateScreen = {
@@ -211,10 +303,17 @@ export const integrateScreen = {
       sectionHead("Pick your surface", el("span", { class: "section-meta" }, "easiest first")),
       tabs,
       el("p", { class: "prose-note" }, SURFACE_NOTES[local.surface]),
+      local.surface === "checkbox" ? el("p", { class: "prose-note" }, p.config.confirmation?.trust_verified_email
+        ? "This project trusts addresses your app has verified, so those people are subscribed at once. Everyone else gets a confirmation email."
+        : "Everyone gets a confirmation email. If your app already verifies addresses, turn on \"Trust addresses my app has verified\" in ",
+        p.config.confirmation?.trust_verified_email ? null : el("a", { href: href("settings") }, "Settings"), p.config.confirmation?.trust_verified_email ? null : " to skip it.") : null,
       sn[local.surface].map(([label, code]) => codeBlock(code, label)),
     )));
 
-    // 3. Allowed websites + blocked origins
+    // 3. API keys for the project's own server
+    canvas.appendChild(row("KEYS", keysSection(d)));
+
+    // 4. Allowed websites + blocked origins
     const origins = p.config.cors_origins || [];
     const originInput = el("input", { id: "ig-origin", type: "url", placeholder: "https://www.example.com" });
     const byOrigin = new Map();
@@ -250,14 +349,14 @@ export const integrateScreen = {
       ),
     ), { flush: true }));
 
-    // 4. Live check
+    // 5. Live check
     canvas.appendChild(row("LIVE", el("div", { class: "stack" },
       sectionHead("Live check", el("span", { class: "section-meta", id: "live-stamp" }, "refreshes every 10 s")),
       el("p", { class: "prose-note" }, "The last 20 public requests for this project. No email addresses are kept."),
       el("div", { id: "live-slot" }, liveTable(d.requests)),
     ), { node: d.requests.length ? "live" : "wait" }));
 
-    // 5. Test signup
+    // 6. Test signup
     const frame = d.confirmPreview ? emailPreviewFrame("Confirmation email preview", d.confirmPreview.html || "", "preview-frame is-short") : null;
     canvas.appendChild(row("TEST", el("div", { class: "stack measure" },
       sectionHead("Send a test signup", null),

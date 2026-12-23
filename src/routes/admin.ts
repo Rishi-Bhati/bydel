@@ -1453,6 +1453,7 @@ async function createApiKeyRoute(
   const res = await createProjectApiKey(env, resolved.project.id, {
     label: body.label,
     categories: body.categories,
+    ...(body.permissions !== undefined ? { permissions: body.permissions } : {}),
   });
   if (!res.ok) {
     return fail(res.problems[0]?.code ?? "validation_failed", 400, { problems: res.problems });
@@ -1476,6 +1477,7 @@ async function updateApiKeyRoute(
   const res = await updateProjectApiKey(env, resolved.project.id, keyId, {
     ...(body.label !== undefined ? { label: body.label } : {}),
     ...(body.categories !== undefined ? { categories: body.categories } : {}),
+    ...(body.permissions !== undefined ? { permissions: body.permissions } : {}),
   });
   if (!res.ok) {
     const status = res.notFound ? 404 : res.revoked ? 409 : 400;

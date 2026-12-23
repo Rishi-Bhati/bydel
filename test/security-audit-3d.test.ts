@@ -399,7 +399,27 @@ describe("Security audit 3d (Muse Ember findings #1-#12)", () => {
       keyPrefix: rawKey.slice(0, 16),
       keyHash: await hashApiKey(rawKey),
       categories: [],
+      permissions: ["subscribers"],
     });
+    // A key that may only send does not get to skip confirmation (least privilege, I1).
+    const sendOnlyKey = "bydel_sk_test_finding6_send_only_key_cannot_skip";
+    await ctx.scopeA.createApiKey({
+      id: "k-f6-send",
+      label: "F6 send-only key",
+      keyPrefix: sendOnlyKey.slice(0, 16),
+      keyHash: await hashApiKey(sendOnlyKey),
+      categories: [],
+    });
+    const sendOnly = await SELF.fetch(`https://example.com/p/${projA}/v1/subscribe`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": "198.51.100.63",
+        authorization: `Bearer ${sendOnlyKey}`,
+      },
+      body: JSON.stringify({ email: "send-only@example.com", source: "api" }),
+    });
+    expect(await sendOnly.json()).toEqual({ ok: true, next: "check_email" });
     const authed = await SELF.fetch(`https://example.com/p/${projA}/v1/subscribe`, {
       method: "POST",
       headers: {

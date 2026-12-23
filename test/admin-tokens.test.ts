@@ -128,7 +128,7 @@ describe("22.1 Scoped Admin API tokens", () => {
     expect(who.scope).toBe("draft");
     expect(who.project_id).toBeNull();
     expect(who.label).toBe("CI draft bot");
-    expect(who.instance.schema_version).toBe(21);
+    expect(who.instance.schema_version).toBe(22);
 
     const draftRes = await bearerFetch(created.token, `/api/admin/projects/${fx.projectA}/campaigns`, {
       method: "POST",

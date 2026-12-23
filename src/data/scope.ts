@@ -1976,7 +1976,7 @@ export function scope(env: Env, projectId: string) {
 
     listApiKeys(): Promise<ProjectApiKeyRow[]> {
       return all<ProjectApiKeyRow>(
-        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at
          FROM project_api_keys
          WHERE project_id = ?
          ORDER BY created_at DESC, id ASC`,
@@ -1986,7 +1986,7 @@ export function scope(env: Env, projectId: string) {
 
     getApiKey(id: string): Promise<ProjectApiKeyRow | null> {
       return one<ProjectApiKeyRow>(
-        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at
          FROM project_api_keys
          WHERE project_id = ? AND id = ?`,
         projectId,
@@ -1996,7 +1996,7 @@ export function scope(env: Env, projectId: string) {
 
     findApiKeyByHash(keyHash: string): Promise<ProjectApiKeyRow | null> {
       return one<ProjectApiKeyRow>(
-        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at
          FROM project_api_keys
          WHERE project_id = ? AND key_hash = ?`,
         projectId,
@@ -2010,25 +2010,27 @@ export function scope(env: Env, projectId: string) {
       keyPrefix: string;
       keyHash: string;
       categories: string[];
+      permissions?: string[];
       at?: string;
     }): Promise<void> {
       await run(
         `INSERT INTO project_api_keys
-           (project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+           (project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
         projectId,
         input.id,
         input.label,
         input.keyPrefix,
         input.keyHash,
         JSON.stringify(input.categories),
+        JSON.stringify(input.permissions ?? ["send"]),
         input.at ?? now(),
       );
     },
 
     async updateApiKey(
       id: string,
-      patch: { label?: string; categories?: string[] },
+      patch: { label?: string; categories?: string[]; permissions?: string[] },
     ): Promise<ProjectApiKeyRow | null> {
       const sets: string[] = [];
       const args: unknown[] = [];
@@ -2040,9 +2042,13 @@ export function scope(env: Env, projectId: string) {
         sets.push("categories = ?");
         args.push(JSON.stringify(patch.categories));
       }
+      if (patch.permissions !== undefined) {
+        sets.push("permissions = ?");
+        args.push(JSON.stringify(patch.permissions));
+      }
       if (!sets.length) {
         return one<ProjectApiKeyRow>(
-          `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+          `SELECT project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at
            FROM project_api_keys
            WHERE project_id = ? AND id = ?`,
           projectId,
@@ -2052,7 +2058,7 @@ export function scope(env: Env, projectId: string) {
       args.push(projectId, id);
       await run(`UPDATE project_api_keys SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
       return one<ProjectApiKeyRow>(
-        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at
          FROM project_api_keys
          WHERE project_id = ? AND id = ?`,
         projectId,
@@ -2077,7 +2083,7 @@ export function scope(env: Env, projectId: string) {
         id,
       );
       return one<ProjectApiKeyRow>(
-        `SELECT project_id, id, label, key_prefix, key_hash, categories, created_at, last_used_at, revoked_at
+        `SELECT project_id, id, label, key_prefix, key_hash, categories, permissions, created_at, last_used_at, revoked_at
          FROM project_api_keys
          WHERE project_id = ? AND id = ?`,
         projectId,
