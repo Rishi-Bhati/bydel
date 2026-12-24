@@ -274,6 +274,36 @@ describe("bydel-client unit & build tests", () => {
     }
   });
 
+  it("shows the server the sign-up it made before, also when the new one had to wait", async () => {
+    const sent: Record<string, unknown>[] = [];
+    let online = true;
+    let count = 0;
+    const storage = memoryStorage();
+    const client = new Bydel({
+      projectUrl: "https://news.example.com",
+      platform: "web",
+      storage,
+      fetch: async (input, init) => {
+        if (!online) throw new TypeError("offline");
+        if (String(input).endsWith("/v1/subscribe")) sent.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ ok: true, next: "check_email", signup_token: `token-${(count += 1)}` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    await client.prompt.subscribe({ email: "web@example.com" });
+    expect(sent[0]).not.toHaveProperty("signup_token");
+    await client.prompt.subscribe({ email: "web@example.com" });
+    expect(sent[1]).toMatchObject({ signup_token: "token-1" });
+
+    online = false;
+    expect(await client.prompt.subscribe({ email: "web@example.com" })).toMatchObject({ queued: true });
+    online = true;
+    await client.sync({ force: true });
+    expect(sent[2]).toMatchObject({ email: "web@example.com", signup_token: "token-2" });
+  });
+
   it("unsubscribes with a request that a browser sends without asking first", async () => {
     const types: Record<string, string | null> = {};
     const client = new Bydel({

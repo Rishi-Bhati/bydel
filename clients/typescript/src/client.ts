@@ -307,7 +307,8 @@ export class Bydel {
       if (idx === -1) continue;
 
       const endpoint = item.kind === "subscribe" ? "/v1/subscribe" : "/v1/events";
-      const result = await this.postJson(endpoint, item.payload);
+      const payload = item.kind === "subscribe" ? this.withSignupToken(item.payload) : item.payload;
+      const result = await this.postJson(endpoint, payload);
 
       if (!result.networkError && result.status >= 200 && result.status < 300) {
         this.data.queue.splice(idx, 1);
@@ -507,7 +508,7 @@ export class Bydel {
     if (params.topics !== undefined) payload.topics = params.topics;
     if (params.turnstileToken !== undefined) payload.turnstile_token = params.turnstileToken;
 
-    const res = await this.postJson("/v1/subscribe", payload);
+    const res = await this.postJson("/v1/subscribe", this.withSignupToken(payload));
     const now = this.nowFn();
 
     if (res.networkError || isRetryableStatus(res.status, res.body)) {
@@ -544,6 +545,14 @@ export class Bydel {
     }
 
     return { ok: false, error: errCode };
+  }
+
+  /**
+   * Show the server the sign-up this install made before, so that signing up the same address again
+   * keeps an existing subscription as it is. Added at the last moment: a queued sign-up may wait long.
+   */
+  private withSignupToken(payload: Record<string, unknown>): Record<string, unknown> {
+    return this.data.signup_token ? { ...payload, signup_token: this.data.signup_token } : payload;
   }
 
   private applySubscribeSuccess(body: Record<string, unknown> | null, channel?: string): void {
