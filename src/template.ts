@@ -117,6 +117,13 @@ export function renderEmail(input: EmailInput): { subject: string; html: string;
 }
 
 /**
+ * What a click also allows when an app made the sign-up (16.8). Shown to the holder of the emailed link
+ * only, in the same words in the emails and on the page.
+ */
+export const APP_SIGNUP_NOTE =
+  "The app this sign-up came from can then see and end your subscription, and is counted as one of your devices.";
+
+/**
  * The built-in confirmation email, used when a project has no custom "confirm" template. The admin
  * template preview renders the same thing, so "built-in wording" there is exactly what is sent.
  */
@@ -124,11 +131,12 @@ export function renderBuiltinConfirmEmail(opts: {
   wordmark: string;
   confirmUrl: string;
   footerAddress: string;
+  fromApp?: boolean;
 }): { subject: string; html: string; text: string } {
   const subject = `Confirm your ${opts.wordmark} subscription`;
   const rendered = renderSystemEmail({
     heading: subject,
-    body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
+    body: `One click and you are on the list. ${opts.fromApp ? `${APP_SIGNUP_NOTE} ` : ""}If you did not ask for this, ignore the email and nothing happens.`,
     actionLabel: "Confirm subscription",
     actionUrl: opts.confirmUrl,
     footnote: "This link works for 7 days.",

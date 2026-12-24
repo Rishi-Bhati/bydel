@@ -27,7 +27,7 @@ import {
 import { canSendImmediateCategory } from "../delivery";
 import { isBlockedDisposableEmail } from "../disposable";
 import { fail, json, methodNotAllowed, readJson, type Json } from "../http";
-import { checkConfirmationThrottle, checkSubjectRateLimit, releaseConfirmationThrottle } from "../ratelimit";
+import { checkConfirmationThrottle, checkSubjectRateLimit } from "../ratelimit";
 import type { ResolvedProject } from "../resolve";
 import { requireApiKey } from "../send-api";
 import {
@@ -40,6 +40,7 @@ import {
   deliverConfirmation,
   deliverWelcomeIfEnabled,
   issueConfirmation,
+  onMailAllowance,
   recordConfirmDeliveryFailure,
   refreshPending,
   resolveChannelForSubscribe,
@@ -294,10 +295,11 @@ async function subscribe(call: Call): Promise<Response> {
         } else {
           const throttle = await checkConfirmationThrottle(env, db.projectId, email);
           if (throttle.allowed) {
-            await runMailTask(env, execCtx, async () => {
-              const sent = await deliverConfirmation(env, url, resolved, email, confirmation.token, id);
-              if (!sent) await releaseConfirmationThrottle(env, throttle.token);
-            });
+            await runMailTask(env, execCtx, () =>
+              onMailAllowance(env, throttle.token, () =>
+                deliverConfirmation(env, url, resolved, email, confirmation.token, id),
+              ),
+            );
           }
         }
       } else {

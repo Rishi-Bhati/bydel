@@ -123,6 +123,8 @@ export interface SubscriberRow {
   signup_version: string | null;
   confirm_hash: string | null;
   confirm_expires_at: string | null;
+  /** The only sign-up that may switch the pending confirmation link off. Null when nobody may. */
+  confirm_signup_id: string | null;
   confirmed_at: string | null;
   unsubscribed_at: string | null;
   consent_method: ConsentMethod;
@@ -143,7 +145,6 @@ export interface InstallSignupRow {
   channel: string;
   subscriber_id: string | null;
   confirm_hash: string | null;
-  confirm_shared: number;
   proven_at: string | null;
   withdrawn_at: string | null;
   created_at: string;
@@ -423,7 +424,7 @@ export interface SequenceStepStatsRow {
 // --- Per-person export & deletion (design/13-admin.md) --------------------
 
 /** Subscriber row as exported: the confirmation hash is never part of a person export. */
-export type PersonSubscriberRow = Omit<SubscriberRow, "confirm_hash">;
+export type PersonSubscriberRow = Omit<SubscriberRow, "confirm_hash" | "confirm_signup_id">;
 
 export interface PersonConsent {
   method: ConsentMethod;

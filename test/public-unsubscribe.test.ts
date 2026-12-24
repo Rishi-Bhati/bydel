@@ -33,8 +33,8 @@ afterEach(() => vi.useRealTimers());
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
-async function tokenFor(ctx: ClashContext, email: string, installId: string): Promise<string> {
-  const { body } = await signUp(ctx.fetchA, email, installId);
+async function tokenFor(ctx: ClashContext, email: string, installId: string, previous?: string): Promise<string> {
+  const { body } = await signUp(ctx.fetchA, email, installId, previous ? { signup_token: previous } : {});
   expect(body.signup_token).toBeTruthy();
   return body.signup_token!;
 }
@@ -163,17 +163,20 @@ describe("POST /v1/unsubscribe", () => {
   it("still works after a subscribed app signs up again", async () => {
     const ctx = await createClashContext();
     const email = "refresh@example.com";
-    await subscribed(ctx, email, "refresh-install-0001");
-    const token = await tokenFor(ctx, email, "refresh-install-0001");
+    const first = await subscribed(ctx, email, "refresh-install-0001");
+    const token = await tokenFor(ctx, email, "refresh-install-0001", first);
+    expect((await status(ctx.fetchA, "refresh-install-0001")).state).toBe("subscribed");
     await unsubscribe(ctx.fetchA, token);
     expect(await stateOf(ctx, email)).toBe("unsubscribed");
   });
 
-  it("gives installs linked before this change a working token when they sign up again", async () => {
+  it("gives installs linked before this change a working token once the person clicks their email", async () => {
     const ctx = await createClashContext();
-    const token = await tokenFor(ctx, ctx.fixture.sharedEmail, ctx.fixture.sharedInstallId);
+    const { sharedEmail, sharedInstallId } = ctx.fixture;
+    const token = await tokenFor(ctx, sharedEmail, sharedInstallId);
+    await confirm(ctx.fetchA, await linkForApp(ctx.scopeA, sharedEmail));
     await unsubscribe(ctx.fetchA, token);
-    expect(await stateOf(ctx, ctx.fixture.sharedEmail)).toBe("unsubscribed");
+    expect(await stateOf(ctx, sharedEmail)).toBe("unsubscribed");
   });
 
   it("works while sign-ups are held behind a bot check", async () => {

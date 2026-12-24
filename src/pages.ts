@@ -1,6 +1,7 @@
 import type { BrandConfig, ChannelConfig, TurnstileMode } from "./config";
 import type { CategoryRow, PageTextRow } from "./data";
 import { esc } from "./http";
+import { APP_SIGNUP_NOTE } from "./template";
 
 export interface PageBrand {
   wordmark: string;
@@ -425,19 +426,41 @@ ${errorBlock}
   });
 }
 
-export function confirmPage(opts: { ctx: PageContext; token: string }): string {
+export function confirmPage(opts: {
+  ctx: PageContext;
+  token: string;
+  /** An app's sign-up waits for this link, so the click also gives that app access (16.8). */
+  fromApp?: boolean;
+  /** The click then only vouches for the app, so nothing here may read like a new subscription. */
+  alreadySubscribed?: boolean;
+}): string {
   const t = opts.ctx.texts.confirm;
+  const words = opts.alreadySubscribed
+    ? {
+        title: "Confirm it was you",
+        heading: "Did you sign up in an app?",
+        body: "This address is already on the list. If you just signed up in an app, confirm it was you. If it was not you, close this page and nothing changes.",
+        button: "Yes, it was me",
+      }
+    : {
+        title: t.title ?? "Confirm your subscription",
+        heading: t.heading ?? "Confirm your subscription",
+        body:
+          t.body ??
+          "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
+        button: t.button ?? "Confirm subscription",
+      };
   return layout({
-    title: t.title ?? "Confirm your subscription",
-    description: t.heading ?? "Confirm your subscription.",
+    title: words.title,
+    description: words.heading,
     origin: opts.ctx.origin,
     brand: opts.ctx.brand,
-    body: `<h1>${esc(t.heading ?? "Confirm your subscription")}</h1>
-<p>${esc(t.body ?? "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.")}</p>
-<p class="muted">${esc(t.footnote ?? "This link works for 7 days.")}</p>
+    body: `<h1>${esc(words.heading)}</h1>
+<p>${esc(words.body)}</p>
+${opts.fromApp ? `<p>${esc(APP_SIGNUP_NOTE)}</p>\n` : ""}<p class="muted">${esc(t.footnote ?? "This link works for 7 days.")}</p>
 <form method="post" action="${esc(opts.ctx.basePath)}/subscribe/confirm">
   <input type="hidden" name="t" value="${esc(opts.token)}" />
-  <div class="actions"><button class="button" type="submit">${esc(t.button ?? "Confirm subscription")}</button></div>
+  <div class="actions"><button class="button" type="submit">${esc(words.button)}</button></div>
 </form>`,
   });
 }

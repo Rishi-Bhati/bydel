@@ -122,6 +122,8 @@ describe("an address's state is not disclosed by signing it up", () => {
     const { handlePublic } = await import("../src/routes/public");
     const { resolveProject } = await import("../src/resolve");
     const url = new URL(`https://example.com/p/${ctx.fixture.projectA}/v1/subscribe`);
+    // The shortest delay before the background work, so the test does not take 1.9 seconds per address.
+    vi.spyOn(Math, "random").mockReturnValue(0);
 
     const seen = await probe(ctx, async (email, installId) => {
       const queries: string[] = [];
@@ -202,14 +204,14 @@ describe("a person who confirmed still sees their own state", () => {
     const ctx = await createClashContext();
     const email = "me@example.com";
     const installId = "my-install-0001";
-    await signUp(ctx.fetchA, email, installId, { channel: "stable" });
+    const { body } = await signUp(ctx.fetchA, email, installId, { channel: "stable" });
     expect(await status(ctx.fetchA, installId)).toMatchObject({ state: "pending", channel: "stable" });
 
     await confirm(ctx.fetchA, await confirmToken(ctx.scopeA, email));
     expect(await status(ctx.fetchA, installId)).toMatchObject({ state: "subscribed", channel: "stable" });
 
     // Signing up again from the same app changes nothing.
-    await signUp(ctx.fetchA, email, installId);
+    await signUp(ctx.fetchA, email, installId, { signup_token: body.signup_token });
     expect((await status(ctx.fetchA, installId)).state).toBe("subscribed");
 
     const { id } = (await ctx.scopeA.subscriberByEmail(email))!;
@@ -222,7 +224,10 @@ describe("a person who confirmed still sees their own state", () => {
     const ctx = await createClashContext();
     // `seedClashProjects` links this install the way every earlier version did, with no sign-up row.
     expect(await status(ctx.fetchA, ctx.fixture.sharedInstallId)).toMatchObject({ state: "subscribed", channel: "stable" });
+    // Signing up again is a new sign-up like any other: nobody ever clicked for this install.
     await signUp(ctx.fetchA, ctx.fixture.sharedEmail, ctx.fixture.sharedInstallId);
+    expect((await status(ctx.fetchA, ctx.fixture.sharedInstallId)).state).toBe("pending");
+    await confirm(ctx.fetchA, await linkForApp(ctx.scopeA, ctx.fixture.sharedEmail));
     expect((await status(ctx.fetchA, ctx.fixture.sharedInstallId)).state).toBe("subscribed");
   });
 

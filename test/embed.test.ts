@@ -183,7 +183,7 @@ describe("embed/v1.js script & no-JS data-bydel form flow (C2)", () => {
     const cfgA = {
       ...structuredClone(DEFAULT_PROJECT_CONFIG),
       cors_origins: ["https://site.example.com"],
-      confirmation: { ...DEFAULT_PROJECT_CONFIG.confirmation, website: "off" as const },
+      confirmation: { ...DEFAULT_PROJECT_CONFIG.confirmation, website: "off" as const, hosted_page: "off" as const },
     };
     await env.DB.prepare("UPDATE projects SET config = ? WHERE id = ?")
       .bind(JSON.stringify(cfgA), clash.projectA)

@@ -7,12 +7,16 @@
 --   signup_id       names the sign-up. The signed `signup_token` the client keeps carries it.
 --   subscriber_id   the subscriber this sign-up is about, when it may read or change it. Never exposed.
 --   confirm_hash    hash of the confirmation link this sign-up sent.
---   confirm_shared  1 when somebody else's sign-up also relies on that link, so it cannot be withdrawn.
 --   proven_at       the address's owner clicked that link, or the sign-up created a single opt-in
 --                   subscription. Only then does the install see the live state and may unsubscribe.
+--   withdrawn_at    the sign-up was ended, by its token or because the person left and came back since.
 --
--- Additive: nothing existing is read, changed or rewritten. Installs linked before this keep working
--- through `subscriber_installs`.
+-- `subscribers.confirm_signup_id` names the one sign-up that may switch off a pending subscriber's
+-- newest link. NULL means nobody may: somebody else relies on it, or no install asked for it. It sits
+-- next to the link so that taking, sharing and switching off a link are each a single statement.
+--
+-- Additive: no existing row is changed. Installs linked before this keep reading their status through
+-- `subscriber_installs`.
 
 CREATE TABLE install_signups (
   project_id     TEXT NOT NULL,
@@ -22,7 +26,6 @@ CREATE TABLE install_signups (
   channel        TEXT NOT NULL,
   subscriber_id  TEXT,
   confirm_hash   TEXT,
-  confirm_shared INTEGER NOT NULL DEFAULT 0,
   proven_at      TEXT,
   withdrawn_at   TEXT,
   created_at     TEXT NOT NULL,
@@ -32,5 +35,7 @@ CREATE TABLE install_signups (
 CREATE UNIQUE INDEX install_signups_signup_idx ON install_signups(project_id, signup_id);
 CREATE INDEX install_signups_subscriber_idx ON install_signups(project_id, subscriber_id);
 CREATE INDEX install_signups_unproven_idx ON install_signups(created_at) WHERE proven_at IS NULL;
+
+ALTER TABLE subscribers ADD COLUMN confirm_signup_id TEXT;
 
 UPDATE instance SET schema_version = 23;

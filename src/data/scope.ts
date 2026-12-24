@@ -47,10 +47,8 @@ import type {
 /** Put before a pending row's `confirm_hash` when its sign-up is withdrawn, so the emailed link stops working. */
 const WITHDRAWN_HASH_PREFIX = "withdrawn:";
 
-/** True when the pending row's confirmation link was switched off by `endInstallSignup()`. */
-export function isWithdrawnConfirmHash(confirmHash: string | null): boolean {
-  return confirmHash?.startsWith(WITHDRAWN_HASH_PREFIX) ?? false;
-}
+/** SQL: the pending row's link is switched off. */
+const LINK_IS_OFF = `substr(confirm_hash, 1, ${WITHDRAWN_HASH_PREFIX.length}) = '${WITHDRAWN_HASH_PREFIX}'`;
 
 export interface SubscriberFilterInput {
   query?: string;
@@ -62,7 +60,7 @@ export interface SubscriberFilterInput {
   currentBuild?: string;
 }
 
-export interface SubscriberView extends Omit<SubscriberRow, "confirm_hash"> {
+export interface SubscriberView extends Omit<SubscriberRow, "confirm_hash" | "confirm_signup_id"> {
   platforms: { platform: string; version: string | null; build: string | null; lastSeen: string | null }[];
   linkedInstalls: number;
 }
@@ -121,6 +119,32 @@ export function scope(env: Env, projectId: string) {
   // must not see its sign-up end early because the address it typed was erased.
   const FORGET_UNPROVEN_SIGNUPS = `UPDATE install_signups SET subscriber_id = NULL, confirm_hash = NULL
      WHERE proven_at IS NULL AND next = 'check_email' AND project_id = ? AND subscriber_id`;
+
+  /**
+   * Somebody who left is coming back: whatever sign-ups were about their earlier subscription must not
+   * carry over to the next one (16.8). Installs that had proof lose it and read `unsubscribed`; those
+   * still waiting forget the person, so their old links stay dead, and keep waiting like any other.
+   * Runs before the status changes, and does nothing for somebody who never left.
+   */
+  function endEarlierSignups(id: string, at: string): D1PreparedStatement[] {
+    const about = `subscriber_id = ? AND EXISTS (
+      SELECT 1 FROM subscribers WHERE project_id = ? AND id = ? AND status NOT IN ('pending', 'subscribed'))`;
+    return [
+      db
+        .prepare(
+          `UPDATE install_signups SET withdrawn_at = COALESCE(withdrawn_at, ?)
+           WHERE project_id = ? AND (proven_at IS NOT NULL OR next = 'done') AND ${about}`,
+        )
+        .bind(at, projectId, id, projectId, id),
+      db
+        .prepare(
+          `UPDATE install_signups SET subscriber_id = NULL, confirm_hash = NULL
+           WHERE project_id = ? AND proven_at IS NULL AND next = 'check_email' AND ${about}`,
+        )
+        .bind(projectId, id, projectId, id),
+      db.prepare(`DELETE FROM subscriber_installs WHERE project_id = ? AND ${about}`).bind(projectId, id, projectId, id),
+    ];
+  }
 
   /** Installs whose latest sign-up is about these subscribers. `ids` must fit one IN list. */
   async function installsSignedUpAs(ids: string[]): Promise<string[]> {
@@ -304,6 +328,8 @@ export function scope(env: Env, projectId: string) {
       signupVersion: string | null;
       confirmHash: string | null;
       confirmExpiresAt: string | null;
+      /** The install sign-up that caused the confirmation link, and so may switch it off. */
+      confirmSignupId?: string | null;
       confirmedAt?: string | null;
       consentMethod?: ConsentMethod;
       consentSource?: string;
@@ -314,10 +340,10 @@ export function scope(env: Env, projectId: string) {
       await run(
         `INSERT INTO subscribers
            (project_id, id, email, name, status, channel, signup_build_channel, source, signup_version,
-            confirm_hash, confirm_expires_at, confirmed_at, unsubscribed_at,
+            confirm_hash, confirm_expires_at, confirm_signup_id, confirmed_at, unsubscribed_at,
             consent_method, consent_source, consent_at, consent_text_version,
             last_seen_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)`,
         projectId,
         input.id,
         input.email,
@@ -329,6 +355,7 @@ export function scope(env: Env, projectId: string) {
         input.signupVersion,
         input.confirmHash,
         input.confirmExpiresAt,
+        input.confirmSignupId ?? null,
         input.confirmedAt ?? null,
         input.consentMethod ?? "double_opt_in",
         input.consentSource ?? (input.source === "website" ? "website" : "app"),
@@ -421,7 +448,11 @@ export function scope(env: Env, projectId: string) {
       if (!sets.length) return false;
       sets.push("updated_at = ?");
       args.push(patch.at, projectId, id);
-      await run(`UPDATE subscribers SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`, ...args);
+      const update = db
+        .prepare(`UPDATE subscribers SET ${sets.join(", ")} WHERE project_id = ? AND id = ?`)
+        .bind(...args);
+      const comesBack = patch.status === "subscribed" || patch.status === "pending";
+      await db.batch(comesBack ? [...endEarlierSignups(id, patch.at), update] : [update]);
       return true;
     },
 
@@ -432,22 +463,25 @@ export function scope(env: Env, projectId: string) {
     },
 
     /**
-     * Delete pending subscribers that were not confirmed within 7 days (design/17-security.md 17.2),
-     * with everything this project stores about them. Returns the erased addresses so the caller
-     * can finish with `finalizeProjectPersonErasure()`.
+     * Clean up pending subscribers that were not confirmed within 7 days (design/17-security.md 17.2).
+     * Somebody who had left before goes back to `unsubscribed`, so that anyone typing their address
+     * cannot make this project forget that they opted out (rule 11.4.7). All others are deleted with
+     * everything this project stores about them. Returns the erased addresses so the caller can finish
+     * with `finalizeProjectPersonErasure()`.
      */
     async cleanupExpiredPending(nowIso = now(), limit = 500): Promise<string[]> {
       const nowMs = Date.parse(nowIso);
       const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
       const cutoffNow = new Date(effectiveNowMs).toISOString();
       const sevenDaysAgo = new Date(effectiveNowMs - 7 * 86_400_000).toISOString();
-      const rows = await all<{ id: string }>(
-        `SELECT id FROM subscribers
-         WHERE project_id = ? AND status = 'pending'
+      const expired = `project_id = ? AND status = 'pending'
            AND (
              (confirm_expires_at IS NOT NULL AND confirm_expires_at <= ?)
              OR (confirm_expires_at IS NULL AND updated_at <= ?)
-           )
+           )`;
+      const rows = await all<{ id: string; unsubscribed_at: string | null }>(
+        `SELECT id, unsubscribed_at FROM subscribers
+         WHERE ${expired}
          ORDER BY updated_at ASC
          LIMIT ?`,
         projectId,
@@ -457,7 +491,28 @@ export function scope(env: Env, projectId: string) {
       );
       if (!rows.length) return [];
 
-      const ids = rows.map((r) => r.id);
+      const optedOut = rows.filter((r) => r.unsubscribed_at !== null).map((r) => r.id);
+      for (const chunk of chunkForIn(optedOut, 4)) {
+        const ids = `id IN (${sqlPlaceholders(chunk.length)})`;
+        await db.batch([
+          db
+            .prepare(
+              `UPDATE subscribers
+               SET status = 'unsubscribed', confirm_hash = NULL, confirm_expires_at = NULL,
+                   confirm_signup_id = NULL, updated_at = ?
+               WHERE ${expired} AND ${ids}`,
+            )
+            .bind(cutoffNow, projectId, cutoffNow, sevenDaysAgo, ...chunk),
+          db
+            .prepare(
+              `${FORGET_UNPROVEN_SIGNUPS} IN (
+                 SELECT id FROM subscribers WHERE project_id = ? AND status = 'unsubscribed' AND ${ids})`,
+            )
+            .bind(projectId, projectId, ...chunk),
+        ]);
+      }
+
+      const ids = rows.filter((r) => r.unsubscribed_at === null).map((r) => r.id);
       const emails: string[] = [];
       for (const chunk of chunkForIn(ids, 1)) {
         emails.push(...(await purgeSubscriberData(chunk)));
@@ -522,7 +577,7 @@ export function scope(env: Env, projectId: string) {
         }
       }
 
-      return rows.map(({ confirm_hash: _ignored, ...row }) => ({
+      return rows.map(({ confirm_hash: _hash, confirm_signup_id: _signup, ...row }) => ({
         ...row,
         platforms: platforms
           .filter((p) => p.subscriber_id === row.id)
@@ -674,7 +729,7 @@ export function scope(env: Env, projectId: string) {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(project_id, install_id) DO UPDATE SET
                signup_id = excluded.signup_id, next = excluded.next, channel = excluded.channel,
-               subscriber_id = excluded.subscriber_id, confirm_hash = NULL, confirm_shared = 0,
+               subscriber_id = excluded.subscriber_id, confirm_hash = NULL,
                proven_at = excluded.proven_at, withdrawn_at = NULL, created_at = excluded.created_at`,
           )
           .bind(
@@ -698,48 +753,111 @@ export function scope(env: Env, projectId: string) {
       await db.batch(statements);
     },
 
-    /** Tie a sign-up to the pending subscriber and the confirmation link it waits on. */
+    /**
+     * Tie a sign-up to the subscriber and the confirmation link it waits on. Returns false when the
+     * sign-up was withdrawn in the meantime; the link is then off, so it must not be mailed.
+     */
     async attachInstallSignup(
       signupId: string,
-      input: { subscriberId: string; confirmHash: string; shared: boolean },
-    ): Promise<void> {
-      await run(
-        `UPDATE install_signups SET subscriber_id = ?, confirm_hash = ?, confirm_shared = ?
-         WHERE project_id = ? AND signup_id = ? AND proven_at IS NULL`,
-        input.subscriberId,
-        input.confirmHash,
-        input.shared ? 1 : 0,
-        projectId,
-        signupId,
-      );
+      input: { subscriberId: string; confirmHash: string },
+    ): Promise<boolean> {
+      const [attached] = await db.batch<{ withdrawn_at: string | null }>([
+        db
+          .prepare(
+            `UPDATE install_signups SET subscriber_id = ?, confirm_hash = ?
+             WHERE project_id = ? AND signup_id = ? AND proven_at IS NULL
+             RETURNING withdrawn_at`,
+          )
+          .bind(input.subscriberId, input.confirmHash, projectId, signupId),
+        db
+          .prepare(
+            `UPDATE subscribers SET confirm_hash = ? || confirm_hash
+             WHERE project_id = ? AND id = ? AND status = 'pending' AND confirm_hash = ? AND confirm_signup_id = ?
+               AND EXISTS (SELECT 1 FROM install_signups
+                           WHERE project_id = ? AND signup_id = ? AND withdrawn_at IS NOT NULL)`,
+          )
+          .bind(
+            WITHDRAWN_HASH_PREFIX,
+            projectId,
+            input.subscriberId,
+            input.confirmHash,
+            signupId,
+            projectId,
+            signupId,
+          ),
+      ]);
+      return !attached?.results?.[0]?.withdrawn_at;
     },
 
-    /** Somebody else now relies on this confirmation link too: withdrawing must not switch it off. */
-    async shareConfirmation(subscriberId: string, confirmHash: string): Promise<void> {
+    /**
+     * A sign-up is about to rely on this subscriber's confirmation link, or replace it. It becomes the
+     * one that may switch the link off only if nobody else depends on it: there is no working link, or
+     * the link is its own or its install's `previousSignupId`. Otherwise nobody may any more.
+     *
+     * Has to run before the mail limit decides who sends, so that of two sign-ups at once neither can
+     * take the link from the other.
+     */
+    async claimConfirmation(
+      subscriberId: string,
+      signupId: string | null,
+      previousSignupId: string | null,
+      at: string,
+    ): Promise<void> {
       await run(
-        `UPDATE install_signups SET confirm_shared = 1
-         WHERE project_id = ? AND subscriber_id = ? AND confirm_hash = ?`,
+        `UPDATE subscribers SET confirm_signup_id = CASE
+           WHEN status <> 'pending' OR confirm_hash IS NULL OR ${LINK_IS_OFF}
+             OR confirm_expires_at IS NULL OR confirm_expires_at <= ?
+             OR confirm_signup_id = ? OR confirm_signup_id = ? THEN ?
+           ELSE NULL END
+         WHERE project_id = ? AND id = ?`,
+        at,
+        signupId,
+        previousSignupId,
+        signupId,
         projectId,
         subscriberId,
-        confirmHash,
       );
     },
 
     /**
-     * The address's owner asked for their link again: whoever waited on the old one waits on the new
-     * one, for as long as that one works.
+     * No new email goes out, so the sign-up depends on the link already sent: switch it back on if it
+     * was withdrawn, and let nobody switch it off but the sign-up that claimed it. One statement, so a
+     * withdrawal cannot slip in between. Returns the link's hash when it is this sign-up's own.
      */
-    async replaceConfirmation(subscriberId: string, oldHash: string, newHash: string, at: string): Promise<void> {
-      await run(
+    async relyOnConfirmation(subscriberId: string, signupId: string | null, at: string): Promise<string | null> {
+      const row = await one<{ status: string; confirm_hash: string | null; confirm_signup_id: string | null }>(
+        `UPDATE subscribers SET
+           confirm_hash = CASE WHEN status = 'pending' AND ${LINK_IS_OFF} THEN substr(confirm_hash, ?) ELSE confirm_hash END,
+           updated_at = CASE WHEN status = 'pending' AND ${LINK_IS_OFF} THEN ? ELSE updated_at END,
+           confirm_signup_id = CASE WHEN confirm_signup_id = ? THEN confirm_signup_id END
+         WHERE project_id = ? AND id = ?
+         RETURNING status, confirm_hash, confirm_signup_id`,
+        WITHDRAWN_HASH_PREFIX.length + 1,
+        at,
+        signupId,
+        projectId,
+        subscriberId,
+      );
+      return row?.status === "pending" && row.confirm_signup_id !== null ? row.confirm_hash : null;
+    },
+
+    /**
+     * The address's owner asked for their link again: whoever waited on the old one waits on the new
+     * one, for as long as that one works. Returns whether anybody does.
+     */
+    async replaceConfirmation(subscriberId: string, oldHash: string, newHash: string, at: string): Promise<boolean> {
+      const row = await one<{ install_id: string }>(
         `UPDATE install_signups SET confirm_hash = ?, created_at = ?
          WHERE project_id = ? AND subscriber_id = ? AND confirm_hash = ?
-           AND proven_at IS NULL AND withdrawn_at IS NULL`,
+           AND proven_at IS NULL AND withdrawn_at IS NULL
+         RETURNING install_id`,
         newHash,
         at,
         projectId,
         subscriberId,
         oldHash,
       );
+      return row !== null;
     },
 
     /** Whether a sign-up made after `createdAfter` still waits for its owner to click this link. */
@@ -774,22 +892,6 @@ export function scope(env: Env, projectId: string) {
       return row?.install_id ?? null;
     },
 
-    /** Switch a withdrawn confirmation link back on. Returns its hash, or null when it was not withdrawn. */
-    async reviveWithdrawnConfirmation(subscriberId: string, at: string): Promise<string | null> {
-      const row = await one<{ confirm_hash: string }>(
-        `UPDATE subscribers SET confirm_hash = substr(confirm_hash, ?), updated_at = ?
-         WHERE project_id = ? AND id = ? AND status = 'pending' AND substr(confirm_hash, 1, ?) = ?
-         RETURNING confirm_hash`,
-        WITHDRAWN_HASH_PREFIX.length + 1,
-        at,
-        projectId,
-        subscriberId,
-        WITHDRAWN_HASH_PREFIX.length,
-        WITHDRAWN_HASH_PREFIX,
-      );
-      return row?.confirm_hash ?? null;
-    },
-
     /**
      * Undo one sign-up: unsubscribe the subscription it proved, or switch off the confirmation link
      * only it relies on. Anything another sign-up started is left alone.
@@ -815,11 +917,11 @@ export function scope(env: Env, projectId: string) {
         db
           .prepare(
             `UPDATE subscribers SET confirm_hash = ? || confirm_hash, updated_at = ?
-             WHERE project_id = ? AND status = 'pending'
+             WHERE project_id = ? AND status = 'pending' AND confirm_signup_id = ?
                AND id = (SELECT subscriber_id ${mine} AND proven_at IS NULL)
-               AND confirm_hash = (SELECT confirm_hash ${mine} AND proven_at IS NULL AND confirm_shared = 0)`,
+               AND confirm_hash = (SELECT confirm_hash ${mine} AND proven_at IS NULL)`,
           )
-          .bind(WITHDRAWN_HASH_PREFIX, at, projectId, projectId, signupId, projectId, signupId),
+          .bind(WITHDRAWN_HASH_PREFIX, at, projectId, signupId, projectId, signupId, projectId, signupId),
         db
           .prepare(
             `DELETE FROM subscriber_installs WHERE project_id = ? AND install_id = (SELECT install_id ${mine})`,
@@ -886,18 +988,22 @@ export function scope(env: Env, projectId: string) {
       confirmExpiresAt: string,
       at: string,
       onlyIfPending = false,
+      signupId: string | null = null,
     ): Promise<void> {
+      // Only a sign-up that still holds its claim may switch the new link off later.
       const sql = onlyIfPending
         ? `UPDATE subscribers
-           SET confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
+           SET confirm_hash = ?, confirm_expires_at = ?, updated_at = ?,
+               confirm_signup_id = CASE WHEN confirm_signup_id = ? THEN confirm_signup_id END
            WHERE project_id = ? AND id = ? AND status = 'pending'`
         : `UPDATE subscribers
-           SET name = COALESCE(?, name), confirm_hash = ?, confirm_expires_at = ?, updated_at = ?
+           SET name = COALESCE(?, name), confirm_hash = ?, confirm_expires_at = ?, updated_at = ?,
+               confirm_signup_id = CASE WHEN confirm_signup_id = ? THEN confirm_signup_id END
            WHERE project_id = ? AND id = ?`;
       if (onlyIfPending) {
-        await run(sql, confirmHash, confirmExpiresAt, at, projectId, id);
+        await run(sql, confirmHash, confirmExpiresAt, at, signupId, projectId, id);
       } else {
-        await run(sql, name, confirmHash, confirmExpiresAt, at, projectId, id);
+        await run(sql, name, confirmHash, confirmExpiresAt, at, signupId, projectId, id);
       }
     },
 
@@ -912,33 +1018,46 @@ export function scope(env: Env, projectId: string) {
       );
     },
 
+    /**
+     * Somebody who left signs up again and has to confirm. `unsubscribed_at` stays until they do, so
+     * the opt-out survives a sign-up that nobody confirms.
+     */
     async restartSubscriber(
       id: string,
       name: string | null,
       confirmHash: string,
       confirmExpiresAt: string,
       at: string,
-      opts: { consentSource?: string; consentTextVersion?: string | null } = {},
+      opts: { consentSource?: string; consentTextVersion?: string | null; signupId?: string | null } = {},
     ): Promise<void> {
-      await run(
-        `UPDATE subscribers
-         SET name = COALESCE(?, name), status = 'pending', confirmed_at = NULL,
-             unsubscribed_at = NULL, confirm_hash = ?, confirm_expires_at = ?,
-             consent_method = 'double_opt_in',
-             consent_source = COALESCE(?, consent_source),
-             consent_at = NULL,
-             consent_text_version = COALESCE(?, consent_text_version),
-             updated_at = ?
-         WHERE project_id = ? AND id = ?`,
-        name,
-        confirmHash,
-        confirmExpiresAt,
-        opts.consentSource ?? null,
-        opts.consentTextVersion ?? null,
-        at,
-        projectId,
-        id,
-      );
+      await db.batch([
+        ...endEarlierSignups(id, at),
+        db
+          .prepare(
+            `UPDATE subscribers
+             SET name = COALESCE(?, name), status = 'pending', confirmed_at = NULL,
+                 unsubscribed_at = COALESCE(unsubscribed_at, ?), confirm_hash = ?, confirm_expires_at = ?,
+                 confirm_signup_id = CASE WHEN confirm_signup_id = ? THEN confirm_signup_id END,
+                 consent_method = 'double_opt_in',
+                 consent_source = COALESCE(?, consent_source),
+                 consent_at = NULL,
+                 consent_text_version = COALESCE(?, consent_text_version),
+                 updated_at = ?
+             WHERE project_id = ? AND id = ?`,
+          )
+          .bind(
+            name,
+            at,
+            confirmHash,
+            confirmExpiresAt,
+            opts.signupId ?? null,
+            opts.consentSource ?? null,
+            opts.consentTextVersion ?? null,
+            at,
+            projectId,
+            id,
+          ),
+      ]);
     },
 
     async promotePendingToSubscribed(
@@ -953,7 +1072,8 @@ export function scope(env: Env, projectId: string) {
          SET name = COALESCE(?, name), status = 'subscribed', confirmed_at = ?,
              consent_method = 'single_opt_in', consent_source = ?, consent_at = ?,
              consent_text_version = COALESCE(?, consent_text_version),
-             confirm_hash = NULL, confirm_expires_at = NULL, updated_at = ?
+             unsubscribed_at = NULL, confirm_hash = NULL, confirm_expires_at = NULL,
+             confirm_signup_id = NULL, updated_at = ?
          WHERE project_id = ? AND id = ? AND status = 'pending'`,
         name,
         at,
@@ -970,7 +1090,8 @@ export function scope(env: Env, projectId: string) {
       await run(
         `UPDATE subscribers
          SET status = 'subscribed', confirmed_at = ?, consent_at = COALESCE(consent_at, ?),
-             confirm_hash = NULL, confirm_expires_at = NULL, updated_at = ?
+             unsubscribed_at = NULL, confirm_hash = NULL, confirm_expires_at = NULL,
+             confirm_signup_id = NULL, updated_at = ?
          WHERE project_id = ? AND id = ? AND status = 'pending'`,
         at,
         at,
@@ -2833,7 +2954,7 @@ export function scope(env: Env, projectId: string) {
       let subscriber: PersonSubscriberRow | null = null;
       let consent: PersonConsent | null = null;
       if (sub) {
-        const { confirm_hash: _confirmHash, ...rest } = sub;
+        const { confirm_hash: _confirmHash, confirm_signup_id: _confirmSignup, ...rest } = sub;
         subscriber = rest;
         consent = {
           method: sub.consent_method,

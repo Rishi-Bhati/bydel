@@ -576,7 +576,8 @@ export async function startNodeServer(opts: StartNodeServerOptions = {}): Promis
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    if (pendingWaitUntils.size > 0) {
+    // Including work still waiting for its moment after a reply; finishing one may start another.
+    while (pendingWaitUntils.size > 0) {
       await Promise.allSettled([...pendingWaitUntils]);
     }
     db.close();

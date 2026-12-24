@@ -81,7 +81,9 @@ async function seedSharedSignup(ctx: ClashContext): Promise<{ id: string; hash: 
   const { id } = await seedPendingShared(ctx);
   const hash = "hash-shared-by-both-projects";
   for (const db of [ctx.scopeA, ctx.scopeB]) {
-    await db.updatePendingConfirmation(id, null, hash, new Date(Date.now() + 86_400_000).toISOString(), T1);
+    await db.claimConfirmation(id, SHARED_SIGNUP, null, "9999-01-01T00:00:00.000Z");
+    const expires = new Date(Date.now() + 86_400_000).toISOString();
+    await db.updatePendingConfirmation(id, null, hash, expires, T1, false, SHARED_SIGNUP);
     await db.startInstallSignup({
       installId: ctx.fixture.sharedInstallId,
       signupId: SHARED_SIGNUP,
@@ -91,7 +93,7 @@ async function seedSharedSignup(ctx: ClashContext): Promise<{ id: string; hash: 
       proven: false,
       at: T1,
     });
-    await db.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: hash, shared: false });
+    await db.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: hash });
   }
   return { id, hash };
 }
@@ -455,23 +457,40 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
 
   async attachInstallSignup(ctx) {
     const { id, hash } = await seedSharedSignup(ctx);
-    await ctx.scopeA.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: "hash-a-v2", shared: true });
-    const a = await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId);
-    const b = await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId);
-    expect([a?.confirm_hash, a?.confirm_shared]).toEqual(["hash-a-v2", 1]);
-    expect([b?.confirm_hash, b?.confirm_shared]).toEqual([hash, 0]);
+    expect(await ctx.scopeA.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: "hash-a-v2" })).toBe(true);
+    expect((await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId))?.confirm_hash).toBe("hash-a-v2");
+    expect((await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId))?.confirm_hash).toBe(hash);
+
+    // Withdrawn in A only: attaching switches off A's link and leaves B's alone.
+    await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
+    expect(await ctx.scopeA.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: hash })).toBe(false);
+    expect(await ctx.scopeB.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: hash })).toBe(true);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe(`withdrawn:${hash}`);
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(hash);
   },
 
-  async shareConfirmation(ctx) {
+  async claimConfirmation(ctx) {
+    const { id } = await seedSharedSignup(ctx);
+    // Somebody else relies on A's link now, so there nobody may switch it off any more.
+    await ctx.scopeA.claimConfirmation(id, "another-sign-up", null, T1);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_signup_id).toBeNull();
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_signup_id).toBe(SHARED_SIGNUP);
+  },
+
+  async relyOnConfirmation(ctx) {
     const { id, hash } = await seedSharedSignup(ctx);
-    await ctx.scopeA.shareConfirmation(id, hash);
-    expect((await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId))?.confirm_shared).toBe(1);
-    expect((await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId))?.confirm_shared).toBe(0);
+    await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
+    await ctx.scopeB.endInstallSignup(SHARED_SIGNUP, T2);
+    expect(await ctx.scopeA.relyOnConfirmation(id, SHARED_SIGNUP, T2)).toBe(hash);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe(hash);
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(`withdrawn:${hash}`);
+    expect(await ctx.scopeA.relyOnConfirmation(id, null, T2)).toBeNull();
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_signup_id).toBe(SHARED_SIGNUP);
   },
 
   async replaceConfirmation(ctx) {
     const { id, hash } = await seedSharedSignup(ctx);
-    await ctx.scopeA.replaceConfirmation(id, hash, "hash-a-v2", T2);
+    expect(await ctx.scopeA.replaceConfirmation(id, hash, "hash-a-v2", T2)).toBe(true);
     expect(await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId)).toMatchObject({
       confirm_hash: "hash-a-v2",
       created_at: T2,
@@ -495,15 +514,6 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await ctx.scopeA.proveInstallSignup(id, hash, T2)).toBe(ctx.fixture.sharedInstallId);
     expect((await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId))?.proven_at).toBe(T2);
     expect((await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId))?.proven_at).toBeNull();
-  },
-
-  async reviveWithdrawnConfirmation(ctx) {
-    const { id, hash } = await seedSharedSignup(ctx);
-    await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
-    await ctx.scopeB.endInstallSignup(SHARED_SIGNUP, T2);
-    expect(await ctx.scopeA.reviveWithdrawnConfirmation(id, T2)).toBe(hash);
-    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe(hash);
-    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(`withdrawn:${hash}`);
   },
 
   async endInstallSignup(ctx) {
@@ -2094,7 +2104,8 @@ describe("H13 clash suite: public endpoints (/p/<slug>/..., host-mapped, and leg
       expect(db.defFresh?.name).toBe("Fresh Default");
       expect(db.aOutbox).toHaveLength(2);
       expect(db.bOutbox).toHaveLength(0);
-      expect(db.aShared?.last_seen_at).not.toBeNull();
+      // Anybody can sign an address up, so it is no sign that the person is active.
+      expect(db.aShared?.last_seen_at).toBeNull();
       expect(db.bShared?.last_seen_at).toBeNull();
     },
   );

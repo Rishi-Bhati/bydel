@@ -156,7 +156,8 @@ describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-se
     const cfg = (await cfgRes.json()) as {
       confirmation: { app: boolean; website: boolean; hosted_page: boolean };
     };
-    expect(cfg.confirmation).toEqual({ app: false, website: true, hosted_page: false });
+    // The website has it on, so public signups that name the hosted page have to confirm, too.
+    expect(cfg.confirmation).toEqual({ app: false, website: true, hosted_page: true });
 
     // Authenticated app signup (with project API key) subscribes at once ("done"),
     // unauthenticated source:"app" cannot downgrade website:"on", and website signup requires confirmation ("check_email")

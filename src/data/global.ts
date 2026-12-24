@@ -542,60 +542,30 @@ export async function consumeRollingThrottleBuckets(
     return { allowed: false, reason: "instance" };
   }
 
-  await env.DB.prepare(
-    `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
-     ON CONFLICT(bucket) DO UPDATE SET
-       count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
-       window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END`,
-  )
-    .bind(input.projectBucket, input.nowSec, cutoff, cutoff)
-    .run();
-
-  const updatedProj = await env.DB.prepare("SELECT window_start, count FROM rate_limits WHERE bucket = ?")
-    .bind(input.projectBucket)
-    .first<{ window_start: number; count: number }>();
+  // Both in one transaction: a failure in between must not use up one of them for nothing.
+  const consume = (bucket: string) =>
+    env.DB.prepare(
+      `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
+       ON CONFLICT(bucket) DO UPDATE SET
+         count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
+         window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END
+       RETURNING window_start, count`,
+    ).bind(bucket, input.nowSec, cutoff, cutoff);
+  const [proj, inst] = await env.DB.batch<{ window_start: number; count: number }>([
+    consume(input.projectBucket),
+    consume(input.instanceBucket),
+  ]);
+  const updatedProj = proj?.results?.[0];
+  const updatedInst = inst?.results?.[0];
   const projWindowStart = updatedProj?.window_start ?? input.nowSec;
-  if ((updatedProj?.count ?? 1) > input.projectLimit) {
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
-      ).bind(input.projectBucket, projWindowStart),
-      env.DB.prepare(
-        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
-      ).bind(input.projectBucket, projWindowStart),
-    ]);
-    return { allowed: false, reason: "project" };
-  }
-
-  await env.DB.prepare(
-    `INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1)
-     ON CONFLICT(bucket) DO UPDATE SET
-       count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
-       window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END`,
-  )
-    .bind(input.instanceBucket, input.nowSec, cutoff, cutoff)
-    .run();
-
-  const updatedInst = await env.DB.prepare("SELECT window_start, count FROM rate_limits WHERE bucket = ?")
-    .bind(input.instanceBucket)
-    .first<{ window_start: number; count: number }>();
   const instWindowStart = updatedInst?.window_start ?? input.nowSec;
-  if ((updatedInst?.count ?? 1) > input.instanceLimit) {
+  const overProject = (updatedProj?.count ?? 1) > input.projectLimit;
+  if (overProject || (updatedInst?.count ?? 1) > input.instanceLimit) {
     await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
-      ).bind(input.projectBucket, projWindowStart),
-      env.DB.prepare(
-        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
-      ).bind(input.projectBucket, projWindowStart),
-      env.DB.prepare(
-        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
-      ).bind(input.instanceBucket, instWindowStart),
-      env.DB.prepare(
-        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
-      ).bind(input.instanceBucket, instWindowStart),
+      ...giveBack(env, input.projectBucket, projWindowStart),
+      ...giveBack(env, input.instanceBucket, instWindowStart),
     ]);
-    return { allowed: false, reason: "instance" };
+    return { allowed: false, reason: overProject ? "project" : "instance" };
   }
 
   return {
@@ -631,7 +601,20 @@ export async function releaseRollingThrottleBuckets(
 ): Promise<boolean> {
   if (token.released) return false;
   token.released = true;
+  try {
+    return await giveBackAllowance(env, token, opts);
+  } catch (error) {
+    // Nothing was given back, so it may be tried again.
+    token.released = false;
+    throw error;
+  }
+}
 
+async function giveBackAllowance(
+  env: Env,
+  token: ConfirmationThrottleToken,
+  opts: Parameters<typeof releaseRollingThrottleBuckets>[2],
+): Promise<boolean> {
   if (opts?.refundBucket && opts.refundLimit && opts.windowSeconds) {
     const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
     const cutoff = nowSec - opts.windowSeconds;
@@ -651,21 +634,23 @@ export async function releaseRollingThrottleBuckets(
     }
   }
 
-  const pairs: Array<[string, number]> = [
-    [token.projectBucket, token.projectWindowStart],
-    [token.instanceBucket, token.instanceWindowStart],
-  ];
-  for (const [bucket, windowStart] of pairs) {
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
-      ).bind(bucket, windowStart),
-      env.DB.prepare(
-        "DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0",
-      ).bind(bucket, windowStart),
-    ]);
-  }
+  await env.DB.batch([
+    ...giveBack(env, token.projectBucket, token.projectWindowStart),
+    ...giveBack(env, token.instanceBucket, token.instanceWindowStart),
+  ]);
   return true;
+}
+
+function giveBack(env: Env, bucket: string, windowStart: number): D1PreparedStatement[] {
+  return [
+    env.DB.prepare(
+      "UPDATE rate_limits SET count = count - 1 WHERE bucket = ? AND window_start = ? AND count > 0",
+    ).bind(bucket, windowStart),
+    env.DB.prepare("DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND count <= 0").bind(
+      bucket,
+      windowStart,
+    ),
+  ];
 }
 
 /** Find projects that have expired pending subscribers awaiting clean-up (design/17-security.md 17.2). */
