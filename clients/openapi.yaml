@@ -826,7 +826,7 @@ components:
         signup_token:
           type: ["string", "null"]
           maxLength: 512
-          description: The token this install got for its last sign-up. Keeps an existing, confirmed subscription of the same address connected to the install. A missing or invalid token is not an error.
+          description: The token this install got for its last sign-up. Keeps an existing, confirmed subscription of the same address connected to the install, or a sign-up that still waits for its click. A missing or invalid token is not an error.
         platform:
           type: ["string", "null"]
           maxLength: 20

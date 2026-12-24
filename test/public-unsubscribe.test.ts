@@ -133,7 +133,7 @@ describe("POST /v1/unsubscribe", () => {
     const ctx = await createClashContext();
     const email = "twice@example.com";
     const first = await tokenFor(ctx, email, "twice-install-0001");
-    const second = await tokenFor(ctx, email, "twice-install-0001");
+    const second = (await signUp(ctx.fetchA, email, "twice-install-0001", { signup_token: first })).body.signup_token!;
     const link = await confirmToken(ctx.scopeA, email);
 
     // A newer sign-up replaced the first, so its token no longer does anything.
@@ -155,9 +155,11 @@ describe("POST /v1/unsubscribe", () => {
     expect((await status(ctx.fetchA, "undo-install-0001")).state).toBe("pending");
     expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
     expect((await confirm(ctx.fetchA, link)).status).toBe(200);
-    expect((await status(ctx.fetchA, "undo-install-0001")).state).toBe("subscribed");
+    expect(await stateOf(ctx, email)).toBe("subscribed");
+    // The email belongs to the sign-up that was withdrawn, so its link proves nothing about the new one.
+    expect((await status(ctx.fetchA, "undo-install-0001")).state).toBe("pending");
     await unsubscribe(ctx.fetchA, again);
-    expect(await stateOf(ctx, email)).toBe("unsubscribed");
+    expect(await stateOf(ctx, email)).toBe("subscribed");
   });
 
   it("still works after a subscribed app signs up again", async () => {
@@ -239,7 +241,8 @@ describe("a token for somebody else's address", () => {
     await tokenFor(ctx, email, "person-install-0001");
     const again = await tokenFor(ctx, email, "stranger-install-0001");
     await confirm(ctx.fetchA, await confirmToken(ctx.scopeA, email));
-    expect((await status(ctx.fetchA, "person-install-0001")).state).toBe("subscribed");
+    expect(await stateOf(ctx, email)).toBe("subscribed");
+    expect((await status(ctx.fetchA, "person-install-0001")).state).toBe("pending");
     expect((await status(ctx.fetchA, "stranger-install-0001")).state).toBe("pending");
     await unsubscribe(ctx.fetchA, again);
     expect(await stateOf(ctx, email)).toBe("subscribed");
@@ -277,7 +280,8 @@ describe("a token for somebody else's address", () => {
     await tokenFor(ctx, email, "person-install-0001");
     await unsubscribe(ctx.fetchA, await tokenFor(ctx, email, "stranger-install-0002"));
     expect((await confirm(ctx.fetchA, link)).status).toBe(200);
-    expect((await status(ctx.fetchA, "person-install-0001")).state).toBe("subscribed");
+    expect(await stateOf(ctx, email)).toBe("subscribed");
+    expect((await status(ctx.fetchA, "person-install-0001")).state).toBe("pending");
     expect((await status(ctx.fetchA, "stranger-install-0001")).state).toBe("unsubscribed");
   });
 

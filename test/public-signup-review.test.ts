@@ -1,5 +1,5 @@
 /**
- * Regression tests for the security review of app sign-ups and `signup_token` (F1 to F14). The timing of
+ * Regression tests for the security review of app sign-ups and `signup_token` (F1 to F14, R1 to R5). The timing of
  * the Node server (F3) is in platform/node/reply-timing.test.ts, saved secrets (F15) in
  * connection-secret-host.test.ts.
  */
@@ -614,4 +614,156 @@ describe("the reply never says which of these cases it was", () => {
     expect([own.status, own.headers, own.body.next]).toEqual([not.status, not.headers, not.body.next]);
     expect(own.text).toHaveLength(not.text.length);
   });
+});
+
+describe("R1: an install id is no claim on a sign-up that still waits", () => {
+  for (const state of ["new", "subscribed"] as const) {
+    it(`leaves the person's own link and app alone (${state})`, async () => {
+      for (const attack of ["block", "take over"] as const) {
+        const ctx = await createClashContext();
+        const email = await seedAddress(ctx, state);
+        await signUp(ctx.fetchA, email, "victim-install-0001");
+        const link = await linkForApp(ctx.scopeA, email);
+
+        const forged = (await signUp(ctx.fetchA, email, "victim-install-0001")).body.signup_token;
+        expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
+        if (attack === "block") await unsubscribe(ctx.fetchA, forged);
+        const clicked = await confirm(ctx.fetchA, link);
+        if (state === "new") expect(clicked.status, attack).toBe(200);
+        await unsubscribe(ctx.fetchA, forged);
+        expect(await stateOf(ctx, email), attack).toBe("subscribed");
+      }
+    });
+  }
+});
+
+describe("R2: a withdrawn link that is needed again", () => {
+  it("works for the person, but gives the app of whoever needed it nothing", async () => {
+    const ctx = await createClashContext();
+    const mine = (await signUp(ctx.fetchA, VICTIM, "victim-install-0001")).body.signup_token;
+    const link = await confirmToken(ctx.scopeA, VICTIM);
+    await unsubscribe(ctx.fetchA, mine);
+
+    const theirs = (await signUp(ctx.fetchA, VICTIM, "attacker-install-0001")).body.signup_token;
+    expect(await mailsTo(ctx.scopeA, VICTIM)).toHaveLength(1);
+    expect((await confirm(ctx.fetchA, link)).status).toBe(200);
+    expect(await appState(ctx, "attacker-install-0001")).toBe("pending");
+    await unsubscribe(ctx.fetchA, theirs);
+    expect(await stateOf(ctx, VICTIM)).toBe("subscribed");
+  });
+});
+
+describe("R3 and R4: withdrawing between the mail limit and the email", () => {
+  /** Runs `act` just before the sign-up of `installId` is tied to its link, with that sign-up's token. */
+  async function signUpInterrupted(
+    ctx: ClashContext,
+    email: string,
+    installId: string,
+    act: (token: string) => Promise<unknown>,
+  ): Promise<boolean> {
+    let done = false;
+    await signUpHooked(ctx, { email, install_id: installId }, async (sql) => {
+      if (done || !/UPDATE install_signups SET subscriber_id = \?, confirm_hash = \?/.test(sql)) return;
+      done = true;
+      const row = await ctx.scopeA.installSignup(installId);
+      await act(await newSignupToken(env, ctx.fixture.projectA, row!.signup_id));
+    });
+    return done;
+  }
+
+  it("still mails somebody whose own link works, however often the mail is held up", async () => {
+    const ctx = await createClashContext();
+    const email = await seedAddress(ctx, "pending");
+    const hit = await signUpInterrupted(ctx, email, "attacker-install-0001", (t) => unsubscribe(ctx.fetchA, t));
+    expect(hit).toBe(true);
+    expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
+    expect((await confirm(ctx.fetchA, await confirmToken(ctx.scopeA, email))).status).toBe(200);
+    expect(await stateOf(ctx, email)).toBe("subscribed");
+    expect(await appState(ctx, "attacker-install-0001")).not.toBe("subscribed");
+  });
+
+  for (const state of ["new", "subscribed", "unsubscribed"] as const) {
+    it(`cannot use up the person's email for the day (${state})`, async () => {
+      const ctx = await createClashContext();
+      const email = await seedAddress(ctx, state);
+      for (let n = 1; n <= 5; n += 1) {
+        const hit = await signUpInterrupted(ctx, email, `attacker-install-000${n}`, (t) => unsubscribe(ctx.fetchA, t));
+        expect(hit).toBe(true);
+      }
+      expect(await mailsTo(ctx.scopeA, email)).toHaveLength(0);
+
+      await signUp(ctx.fetchA, email, "person-install-0001");
+      expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
+      expect((await confirm(ctx.fetchA, await linkForApp(ctx.scopeA, email))).status).toBe(200);
+      expect(await appState(ctx, "person-install-0001")).toBe("subscribed");
+    });
+  }
+
+  for (const state of ["pending", "unsubscribed"] as const) {
+    it(`does not swallow the email that somebody else relies on by then (${state})`, async () => {
+      const ctx = await createClashContext();
+      const email = await seedAddress(ctx, state);
+      const hit = await signUpInterrupted(ctx, email, "attacker-install-0001", async (token) => {
+        await signUp(ctx.fetchA, email, "person-install-0001");
+        await unsubscribe(ctx.fetchA, token);
+      });
+      expect(hit).toBe(true);
+      expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
+      expect((await confirm(ctx.fetchA, await confirmToken(ctx.scopeA, email))).status).toBe(200);
+      expect(await stateOf(ctx, email)).toBe("subscribed");
+    });
+  }
+});
+
+describe("R5: topics declined at sign-up", () => {
+  const declined = async (ctx: ClashContext, email: string): Promise<string[]> =>
+    ctx.scopeA.listSubscriberOptedOutTopics((await ctx.scopeA.subscriberByEmail(email))!.id);
+  const withTopic = async (): Promise<ClashContext> => {
+    const ctx = await createClashContext();
+    await ctx.scopeA.createCategory({ id: "offers", type: "topic", label: "Offers" });
+    return ctx;
+  };
+
+  for (const state of ["new", "pending", "unsubscribed", "complained"] as const) {
+    it(`are kept, and nobody else can switch them back on (${state})`, async () => {
+      const ctx = await withTopic();
+      const email = await seedAddress(ctx, state);
+      const all = (await ctx.scopeA.listCategories()).filter((c) => c.type === "topic" && c.enabled).map((c) => c.id);
+      if (state === "pending") await signUp(ctx.fetchA, email, "stranger-install-0001", { topics: all });
+      await signUp(ctx.fetchA, email, "person-install-0001", { topics: all.filter((id) => id !== "offers") });
+      await signUp(ctx.fetchA, email, "stranger-install-0002", { topics: all });
+      expect(await declined(ctx, email)).toEqual(["offers"]);
+    });
+  }
+
+  it("cannot be added to somebody who is subscribed", async () => {
+    const ctx = await withTopic();
+    const email = await seedAddress(ctx, "subscribed");
+    await signUp(ctx.fetchA, email, "stranger-install-0001", { topics: [] });
+    expect(await declined(ctx, email)).toEqual([]);
+  });
+
+  it("are not lost when saving the sign-up fails half way", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      let saved = 0;
+      for (let position = 1; position <= 8; position += 1) {
+        const ctx = await withTopic();
+        const work = backgroundWork();
+        let count = 0;
+        const failing = async () => {
+          if (work.begun() && (count += 1) === position) throw new Error("D1_ERROR: made up for this test");
+        };
+        const body = { email: VICTIM, install_id: "unlucky-install-0001", topics: [] };
+        await signUpHooked(ctx, body, failing, { environment: "production", execCtx: work.execCtx });
+        await work.done();
+        if (!(await ctx.scopeA.subscriberByEmail(VICTIM))) continue;
+        saved += 1;
+        expect(await declined(ctx, VICTIM), `failure at ${position}`).toContain("offers");
+      }
+      expect(saved).toBeGreaterThan(5);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 60_000);
 });

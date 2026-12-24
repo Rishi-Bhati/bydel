@@ -357,8 +357,8 @@ describe("an app waiting for the click", () => {
   it("keeps waiting for the email it caused when it signs up again the same day", async () => {
     const ctx = await createClashContext();
     const email = await seedAddress(ctx, "subscribed");
-    await signUp(ctx.fetchA, email, "again-install-0001");
-    await signUp(ctx.fetchA, email, "again-install-0001");
+    const { signup_token } = (await signUp(ctx.fetchA, email, "again-install-0001")).body;
+    await signUp(ctx.fetchA, email, "again-install-0001", { signup_token });
     expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
     await confirm(ctx.fetchA, await linkForApp(ctx.scopeA, email));
     expect((await status(ctx.fetchA, "again-install-0001")).state).toBe("subscribed");

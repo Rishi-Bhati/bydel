@@ -84,7 +84,7 @@ if (bydel.canUnsubscribe()) {
 }
 ```
 
-This ends the signup the app made, confirmed or not, without asking for the address. It comes after `@bydel/client` 0.2.0, so build it from a checkout for now. It also sends the stored token when the same app signs up again, so an existing subscription stays `subscribed`. The Rust and Kotlin clients do not have either yet: after signing up the same address again they read `pending` until the person clicks the link in their email. To unsubscribe there, call [`POST {p}/v1/unsubscribe`](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app) yourself.
+This ends the signup the app made, confirmed or not, without asking for the address. It comes after `@bydel/client` 0.2.0, so build it from a checkout for now. It also sends the stored token when the same app signs up again, so an existing subscription stays `subscribed`. The Rust and Kotlin clients do not have either yet: after signing up the same address again they read `pending` until the person clicks the link in their email, and after signing up twice within a day they keep reading `pending`, although the click does subscribe the person. To unsubscribe there, call [`POST {p}/v1/unsubscribe`](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app) yourself.
 
 ### React (`@bydel/client/react`)
 

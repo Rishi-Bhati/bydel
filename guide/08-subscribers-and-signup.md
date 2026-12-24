@@ -166,13 +166,13 @@ curl -X POST https://mail.example.com/p/news/v1/unsubscribe \
 ```
 
 - If the person has confirmed, they are unsubscribed.
-- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again makes the link work again.
+- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again within a day makes the link work again. It subscribes the person, but the app keeps reading `pending`, because that email belongs to the signup that was withdrawn.
 - The answer is `200 {"ok":true}` for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets `400 invalid_token`.
 - It also works while the project is [paused or archived](07-projects.md#project-status).
 
 From a web page on another site, send the same JSON as `content-type: text/plain`. With `application/json` the browser first asks whether it may, and a paused or archived project refuses that question. `@bydel/client` does this for you.
 
-Send the stored token as `signup_token` with the app's next signup, too. If the same address signs up again from the same app, the token proves that the subscription is already theirs: `/v1/status` stays `subscribed` and no email goes out. Without it, or with one that no longer counts, the signup works like any other, and the app reads `pending` until the person clicks the link in their email. The `install_id` alone is no proof, because it can end up in logs and browser histories. `@bydel/client` sends the token for you after version 0.2.0; the Rust and Kotlin clients do not yet.
+Send the stored token as `signup_token` with the app's next signup, too. If the same address signs up again from the same app, the token proves that the subscription is already theirs: `/v1/status` stays `subscribed` and no email goes out. Without it, or with one that no longer counts, the signup works like any other, and the app reads `pending` until the person clicks the link in their email. Bydel sends one such email per address and day, so an app that signs up twice in a day without the token keeps reading `pending` even after the click. The `install_id` alone is no proof, because it can end up in logs and browser histories. `@bydel/client` sends the token for you after version 0.2.0; the Rust and Kotlin clients do not yet.
 
 The token only ends what its own signup started. If someone types an address that is already subscribed, their token does nothing to that subscription, and the answer does not say so. Only the owner of the address can change that, by confirming the app from the email they get.
 

@@ -102,11 +102,23 @@ export function resolveConfirmationForSource(
 /**
  * Plain-words summary for each signup source (design/11-email-config.md 11.5):
  * e.g. "Website signups: confirmation email, set on this project".
+ *
+ * Without an API key nobody can prove a source, so confirmation on the website or the hosted page holds
+ * for every caller without one (17.4). The summary says what happens, not only what is set.
  */
 export function formatConfirmationSummary(effective: EffectiveConfirmationMap): EffectiveConfirmationSummaryMap {
   const out = {} as EffectiveConfirmationSummaryMap;
+  const publicOn = effective.website.value === "on" || effective.hosted_page.value === "on";
   for (const s of CONFIRMATION_SOURCES) {
     const entry = effective[s];
+    if (publicOn && entry.value === "off") {
+      const provenance = PROVENANCE_LABELS[entry.source];
+      out[s] =
+        s === "website" || s === "hosted_page"
+          ? `${SOURCE_LABELS[s]}: confirmation email, because ${s === "website" ? "hosted page" : "website"} signups need it`
+          : `${SOURCE_LABELS[s]}: subscribed at once with a Subscribers API key, confirmation email without one, ${provenance}`;
+      continue;
+    }
     const modeLabel = entry.value === "on" ? "confirmation email" : "subscribed at once";
     out[s] = `${SOURCE_LABELS[s]}: ${modeLabel}, ${PROVENANCE_LABELS[entry.source]}`;
   }

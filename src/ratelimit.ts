@@ -516,6 +516,17 @@ export async function releaseConfirmationThrottle(
 }
 
 /**
+ * Give a consumption back that no email was attempted on. Not capped like a failed send: nothing went
+ * out, and a cap would let whoever keeps withdrawing sign-ups use up somebody's one email a day.
+ */
+export async function releaseUnusedConfirmationThrottle(
+  env: Env,
+  token: ConfirmationThrottleToken | undefined,
+): Promise<boolean> {
+  return token ? releaseRollingThrottleBuckets(env, token) : false;
+}
+
+/**
  * Hosted page limits (security audit 4, F2): the token pages render a full HTML shell, read D1 and
  * (for token pages) derive a per-project HMAC key before any state check, so they are capped per
  * IP + project and per project overall. Limits are per 600 s window and generous for real people:

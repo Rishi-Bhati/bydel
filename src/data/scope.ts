@@ -115,6 +115,16 @@ export function scope(env: Env, projectId: string) {
   const run = (sql: string, ...args: unknown[]): Promise<D1Result> =>
     db.prepare(sql).bind(...args).run();
 
+  const topicOptOuts = (subscriberId: string, categoryIds: string[], at: string): D1PreparedStatement[] =>
+    [...new Set(categoryIds)].map((categoryId) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(projectId, subscriberId, categoryId, at),
+    );
+
   // An unproven sign-up outlives the subscriber it was about, minus every trace of them: an install
   // must not see its sign-up end early because the address it typed was erased.
   const FORGET_UNPROVEN_SIGNUPS = `UPDATE install_signups SET subscriber_id = NULL, confirm_hash = NULL
@@ -335,15 +345,18 @@ export function scope(env: Env, projectId: string) {
       consentSource?: string;
       consentAt?: string | null;
       consentTextVersion?: string | null;
+      /** Topics declined at sign-up. Saved together with the subscriber, so they cannot get lost. */
+      optedOutTopics?: string[] | null;
       at: string;
     }): Promise<void> {
-      await run(
+      const insert = db.prepare(
         `INSERT INTO subscribers
            (project_id, id, email, name, status, channel, signup_build_channel, source, signup_version,
             confirm_hash, confirm_expires_at, confirm_signup_id, confirmed_at, unsubscribed_at,
             consent_method, consent_source, consent_at, consent_text_version,
             last_seen_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)`,
+      ).bind(
         projectId,
         input.id,
         input.email,
@@ -364,6 +377,7 @@ export function scope(env: Env, projectId: string) {
         input.at,
         input.at,
       );
+      await db.batch([insert, ...topicOptOuts(input.id, input.optedOutTopics ?? [], input.at)]);
     },
 
     /**
@@ -755,13 +769,14 @@ export function scope(env: Env, projectId: string) {
 
     /**
      * Tie a sign-up to the subscriber and the confirmation link it waits on. Returns false when the
-     * sign-up was withdrawn in the meantime; the link is then off, so it must not be mailed.
+     * sign-up was withdrawn in the meantime and its link must not be mailed. A link that is still on
+     * must be: somebody else relies on it by now.
      */
     async attachInstallSignup(
       signupId: string,
       input: { subscriberId: string; confirmHash: string },
     ): Promise<boolean> {
-      const [attached] = await db.batch<{ withdrawn_at: string | null }>([
+      const [attached, , linkOn] = await db.batch<{ withdrawn_at: string | null }>([
         db
           .prepare(
             `UPDATE install_signups SET subscriber_id = ?, confirm_hash = ?
@@ -785,8 +800,13 @@ export function scope(env: Env, projectId: string) {
             projectId,
             signupId,
           ),
+        db
+          .prepare(
+            "SELECT 1 AS found FROM subscribers WHERE project_id = ? AND id = ? AND status = 'pending' AND confirm_hash = ?",
+          )
+          .bind(projectId, input.subscriberId, input.confirmHash),
       ]);
-      return !attached?.results?.[0]?.withdrawn_at;
+      return !attached?.results?.[0]?.withdrawn_at || Boolean(linkOn?.results?.length);
     },
 
     /**
@@ -822,23 +842,22 @@ export function scope(env: Env, projectId: string) {
     /**
      * No new email goes out, so the sign-up depends on the link already sent: switch it back on if it
      * was withdrawn, and let nobody switch it off but the sign-up that claimed it. One statement, so a
-     * withdrawal cannot slip in between. Returns the link's hash when it is this sign-up's own.
+     * withdrawal cannot slip in between. A click on it does not prove this sign-up: the email was
+     * caused by another one.
      */
-    async relyOnConfirmation(subscriberId: string, signupId: string | null, at: string): Promise<string | null> {
-      const row = await one<{ status: string; confirm_hash: string | null; confirm_signup_id: string | null }>(
+    async relyOnConfirmation(subscriberId: string, signupId: string | null, at: string): Promise<void> {
+      await run(
         `UPDATE subscribers SET
            confirm_hash = CASE WHEN status = 'pending' AND ${LINK_IS_OFF} THEN substr(confirm_hash, ?) ELSE confirm_hash END,
            updated_at = CASE WHEN status = 'pending' AND ${LINK_IS_OFF} THEN ? ELSE updated_at END,
            confirm_signup_id = CASE WHEN confirm_signup_id = ? THEN confirm_signup_id END
-         WHERE project_id = ? AND id = ?
-         RETURNING status, confirm_hash, confirm_signup_id`,
+         WHERE project_id = ? AND id = ?`,
         WITHDRAWN_HASH_PREFIX.length + 1,
         at,
         signupId,
         projectId,
         subscriberId,
       );
-      return row?.status === "pending" && row.confirm_signup_id !== null ? row.confirm_hash : null;
     },
 
     /**
@@ -1138,20 +1157,21 @@ export function scope(env: Env, projectId: string) {
       optedOutCategoryIds: string[],
       at: string,
     ): Promise<void> {
-      const statements: D1PreparedStatement[] = [
+      await db.batch([
         db
           .prepare("DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id = ?")
           .bind(projectId, subscriberId),
-      ];
-      const unique = [...new Set(optedOutCategoryIds)];
-      const ins = db.prepare(
-        `INSERT OR IGNORE INTO subscriber_topics (project_id, subscriber_id, category_id, opted_out_at)
-         VALUES (?, ?, ?, ?)`,
-      );
-      for (const categoryId of unique) {
-        statements.push(ins.bind(projectId, subscriberId, categoryId, at));
-      }
-      await db.batch(statements);
+        ...topicOptOuts(subscriberId, optedOutCategoryIds, at),
+      ]);
+    },
+
+    /**
+     * Topics declined in a sign-up for an address that is already known but not subscribed. They are only
+     * ever added: anybody can sign an address up, and must not switch a topic back on that way.
+     */
+    async addOptedOutTopics(subscriberId: string, categoryIds: string[], at: string): Promise<void> {
+      const statements = topicOptOuts(subscriberId, categoryIds, at);
+      if (statements.length) await db.batch(statements);
     },
 
     // --- Page texts -------------------------------------------------------

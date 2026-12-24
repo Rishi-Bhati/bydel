@@ -59,6 +59,7 @@ import {
   clientIp,
   DEFAULT_RATE_LIMIT_TIERS,
   releaseConfirmationThrottle,
+  releaseUnusedConfirmationThrottle,
   type ConfirmationThrottleToken,
 } from "../ratelimit";
 import {
@@ -206,20 +207,22 @@ async function afterReply(
 
 /**
  * Run `work` on the day's one confirmation email for an address. `work` returns whether the email went
- * out; when it did not, or something failed on the way, the allowance is given back.
+ * out; when it did not, or something failed on the way, the allowance is given back. `release` says how:
+ * by default as after a failed send, which counts.
  */
 export async function onMailAllowance(
   env: Env,
   allowance: ConfirmationThrottleToken | undefined,
   work: () => Promise<boolean>,
+  release: typeof releaseUnusedConfirmationThrottle = releaseConfirmationThrottle,
 ): Promise<boolean> {
   let sent = false;
   try {
     sent = await work();
   } finally {
     if (!sent) {
-      const release = () => releaseConfirmationThrottle(env, allowance);
-      await release().catch(release);
+      const giveBack = () => release(env, allowance);
+      await giveBack().catch(giveBack);
     }
   }
   return sent;
@@ -1620,6 +1623,7 @@ async function signUpWithConfirmation(
   // Global suppression check (rule 11.4.7).
   if (await isSuppressed(env, req.email)) return;
   const existing = await db.subscriberByEmail(req.email);
+  await keepDeclinedTopics(db, existing, req);
   if (existing?.status === "pending") {
     return refreshPending(env, url, db, resolved, existing, req.at, undefined, req.signup);
   }
@@ -1665,9 +1669,16 @@ async function signUpWithConfirmation(
   );
 }
 
+/** Whoever still has to confirm gets no mail about a topic that a sign-up for them declined. */
+async function keepDeclinedTopics(db: ProjectScope, existing: SubscriberRow | null, req: SignupRequest): Promise<void> {
+  if (!existing || !req.optedOutTopics) return;
+  if (existing.status === "subscribed" || existing.status === "bounced") return;
+  await db.addOptedOutTopics(existing.id, req.optedOutTopics, req.at);
+}
+
 /**
- * Tie an app's sign-up to the link it caused. False when the sign-up was withdrawn in the meantime, in
- * which case the link is off already and must not be mailed. A sign-up without an install has nothing to tie.
+ * Tie an app's sign-up to the link it caused. False when the sign-up was withdrawn in the meantime and
+ * nobody else relies on the link, which is then off and must not be mailed. A sign-up without an install has nothing to tie.
  */
 async function attachSignup(
   db: ProjectScope,
@@ -1715,6 +1726,7 @@ async function signUpDirectly(
   }
   if (existing) {
     await startSignup("check_email", null, false);
+    await keepDeclinedTopics(db, existing, req);
     if (existing.status === "pending") {
       // Never auto-promote a pending row on single opt-in: preserves rule 11.4.7 (prevents a two-step
       // bypass after restartSubscription) and 11.5 ("turning confirmation off does not subscribe
@@ -1782,10 +1794,10 @@ async function createSignupSubscriber(
     signupVersion: req.version,
     consentSource: req.consentSource,
     consentTextVersion: req.consentTextVersion,
+    optedOutTopics: req.optedOutTopics,
     at: req.at,
     ...consent,
   });
-  if (req.optedOutTopics !== null) await db.setSubscriberOptedOutTopics(id, req.optedOutTopics, req.at);
   if (req.platform) await db.touchPlatform(id, req.platform, req.version, req.observed, req.at);
   if (req.signup) {
     await db.recordInstallEvent({
@@ -1821,10 +1833,11 @@ export async function refreshPending(
     // No new email, so this sign-up depends on the one already sent. If that sign-up was withdrawn,
     // its link has to work again: otherwise signing up and withdrawing every day would keep the
     // address's owner from ever getting a working link.
-    const own = await db.relyOnConfirmation(subscriber.id, signupId, at);
-    // The same install signing up again keeps waiting for the link it already caused to be sent.
-    const link = own ?? heldConfirmation(signup, subscriber.id);
-    if (link) await attachSignup(db, signup, subscriber.id, link);
+    await db.relyOnConfirmation(subscriber.id, signupId, at);
+    // Only the install whose sign-up caused that email goes on waiting for its click. For anybody else
+    // the click says nothing about their app.
+    const held = heldConfirmation(signup, subscriber.id);
+    if (held) await attachSignup(db, signup, subscriber.id, held);
     return;
   }
 
@@ -1851,7 +1864,7 @@ async function mailFreshConfirmation(
     token = confirmation.token;
     await save(confirmation);
     return attachSignup(db, signup, subscriber.id, confirmation.hash);
-  });
+  }, releaseUnusedConfirmationThrottle);
   if (!ready) return;
   await runMailTask(env, execCtx, () =>
     onMailAllowance(env, allowance, () =>
@@ -1896,15 +1909,18 @@ async function mailAlreadySubscribed(
   if (!ready.ok) return "not_allowed";
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
   if (!throttle.allowed) return "not_allowed";
-  await onMailAllowance(env, throttle.token, async () => {
-    let confirmUrl: string | null = null;
-    if (attach) {
-      const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
-      if (!(await attach(confirmation.hash))) return false;
-      confirmUrl = await buildConfirmEmailUrl(env, resolved.project.id, confirmation.token, { url, resolved });
-    }
-    return deliverAlreadySubscribed(env, url, resolved, subscriber, confirmUrl);
-  });
+  let confirmUrl: string | null = null;
+  const prepare = async (): Promise<boolean> => {
+    if (!attach) return true;
+    const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
+    confirmUrl = await buildConfirmEmailUrl(env, resolved.project.id, confirmation.token, { url, resolved });
+    return attach(confirmation.hash);
+  };
+  if (await onMailAllowance(env, throttle.token, prepare, releaseUnusedConfirmationThrottle)) {
+    await onMailAllowance(env, throttle.token, () =>
+      deliverAlreadySubscribed(env, url, resolved, subscriber, confirmUrl),
+    );
+  }
   return "done";
 }
 

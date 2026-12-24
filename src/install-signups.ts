@@ -35,10 +35,11 @@ export interface InstallState {
   subscriber: SubscriberRow | null;
 }
 
-/** The sign-up a request is making, with the one it replaces. */
+/** The sign-up a request is making. */
 export interface InstallSignup {
   signupId: string;
   installId: string;
+  /** The one it replaces, only when the request carried its `signup_token`. */
   previous: InstallSignupRow | null;
   /** The subscription this install proves is its own with its last `signup_token`, for the same address. */
   ownSubscriberId: string | null;
@@ -84,9 +85,9 @@ export async function installState(db: ProjectScope, installId: string, nowMs = 
 /**
  * Read what is needed to make a sign-up for this install. Depends on the install, not on the address's state.
  *
- * An `install_id` is no secret, so it does not make the subscription the caller's own. That takes the
- * `signup_token` of the install's current sign-up, once its owner confirmed it. Anything else counts as
- * any other sign-up, and the reply does not say so.
+ * An `install_id` is no secret, so it gives no claim on the install's current sign-up, confirmed or
+ * still waiting. That takes its `signup_token`. Without it the request counts as anybody's sign-up, and
+ * the reply does not say so.
  */
 export async function prepareInstallSignup(
   env: Env,
@@ -96,16 +97,13 @@ export async function prepareInstallSignup(
   presentedToken: string,
 ): Promise<{ signup: InstallSignup; token: string }> {
   const signupId = uuid();
-  const [previous, presentedId, token] = await Promise.all([
+  const [current, presentedId, token] = await Promise.all([
     db.installSignup(installId),
     presentedToken ? parseSignupToken(env, db.projectId, presentedToken) : null,
     newSignupToken(env, db.projectId, signupId),
   ]);
-  const proven =
-    previous !== null &&
-    presentedId === previous.signup_id &&
-    previous.proven_at !== null &&
-    previous.withdrawn_at === null;
+  const previous = current && presentedId === current.signup_id ? current : null;
+  const proven = previous !== null && previous.proven_at !== null && previous.withdrawn_at === null;
   const linked = proven && previous.subscriber_id ? await db.subscriberById(previous.subscriber_id) : null;
   const own = linked && linked.email === email && linked.status === "subscribed" ? linked.id : null;
   return { signup: { signupId, installId, previous, ownSubscriberId: own }, token };

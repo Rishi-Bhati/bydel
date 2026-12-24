@@ -70,6 +70,18 @@ afterEach(() => {
 });
 
 describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-security.md S6)", () => {
+  it("says that confirmation on one public form holds for every caller without an API key", () => {
+    const summary = formatConfirmationSummary(
+      resolveEffectiveConfirmation("off", "inherit", { website: "on", hosted_page: "off", app: "off", api: "inherit" }),
+    );
+    expect(summary).toEqual({
+      website: "Website signups: confirmation email, set for this source",
+      hosted_page: "Hosted page signups: confirmation email, because website signups need it",
+      app: "App signups: subscribed at once with a Subscribers API key, confirmation email without one, set for this source",
+      api: "API signups: subscribed at once with a Subscribers API key, confirmation email without one, inherited from instance default",
+    });
+  });
+
   it("resolves every lookup combination (instance x project x source = 18 combinations) with exact provenance and plain-words summary", async () => {
     const instanceValues: ("on" | "off")[] = ["on", "off"];
     const projectValues: ConfirmationChoice[] = ["inherit", "on", "off"];
@@ -148,7 +160,7 @@ describe("S6: Confirmation setting (design/11-email-config.md 11.5, design/17-se
       "Website signups: confirmation email, set for this source",
     );
     expect(detail.project.effective_confirmation_summary.app).toBe(
-      "App signups: subscribed at once, set on this project",
+      "App signups: subscribed at once with a Subscribers API key, confirmation email without one, set on this project",
     );
 
     // Public /v1/config reflects per-source resolution

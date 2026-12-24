@@ -469,6 +469,15 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(hash);
   },
 
+  async addOptedOutTopics(ctx) {
+    const { id } = await seedSharedSignup(ctx);
+    const topic = ctx.fixture.sharedCategoryId;
+    await ctx.scopeA.addOptedOutTopics(id, [topic], T1);
+    await ctx.scopeA.addOptedOutTopics(id, [], T2);
+    expect(await ctx.scopeA.listSubscriberOptedOutTopics(id)).toEqual([topic]);
+    expect(await ctx.scopeB.listSubscriberOptedOutTopics(id)).toEqual([]);
+  },
+
   async claimConfirmation(ctx) {
     const { id } = await seedSharedSignup(ctx);
     // Somebody else relies on A's link now, so there nobody may switch it off any more.
@@ -481,10 +490,11 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     const { id, hash } = await seedSharedSignup(ctx);
     await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
     await ctx.scopeB.endInstallSignup(SHARED_SIGNUP, T2);
-    expect(await ctx.scopeA.relyOnConfirmation(id, SHARED_SIGNUP, T2)).toBe(hash);
+    await ctx.scopeA.relyOnConfirmation(id, SHARED_SIGNUP, T2);
     expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe(hash);
     expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(`withdrawn:${hash}`);
-    expect(await ctx.scopeA.relyOnConfirmation(id, null, T2)).toBeNull();
+    await ctx.scopeA.relyOnConfirmation(id, null, T2);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_signup_id).toBeNull();
     expect((await ctx.scopeB.subscriberById(id))?.confirm_signup_id).toBe(SHARED_SIGNUP);
   },
 
