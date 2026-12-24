@@ -43,7 +43,7 @@ import {
   type TemplateRow,
 } from "./data";
 import { maskConnection } from "./delivery";
-import { stripSecretSettings } from "./delivery/connections";
+import { secretsToEnterAgain, stripSecretSettings } from "./delivery/connections";
 import { normalizeEmail } from "./data";
 import {
   checkNonConfigurableOverrides,
@@ -462,6 +462,16 @@ export async function importConfig(
       for (const prob of adapter.validate(settingsObj, {})) {
         if (secretKeys.has(prob.field)) continue;
         problems.push({ path: `${p}.settings.${prob.field}`, code: prob.code, message: prob.message });
+      }
+      const existing = CONN_ID_RE.test(id) ? await getConnection(env, id) : null;
+      if (existing) {
+        for (const prob of await secretsToEnterAgain(env, existing, settingsObj)) {
+          problems.push({
+            path: `${p}.settings`,
+            code: prob.code,
+            message: `${prob.message} An import cannot carry it: change connection "${id}" in the admin first, then import.`,
+          });
+        }
       }
     }
   }
@@ -974,7 +984,7 @@ export async function importConfig(
 
 export type RevertResult =
   | { ok: true; reverted_id: number; entity: string; entity_id: string; project_id: string | null }
-  | { ok: false; code: string; status: number };
+  | { ok: false; code: string; status: number; message?: string };
 
 export async function revertConfigHistoryEntry(
   env: Env,
@@ -1351,6 +1361,17 @@ export async function revertConfigHistoryEntry(
         const nonSecretProblems = adapter.validate(settingsObj, {}).filter((p) => !secretKeys.has(p.field));
         if (nonSecretProblems.length > 0) {
           return { ok: false, code: "invalid_revert_state", status: 400 };
+        }
+      }
+      if (b.settings && typeof b.settings === "object" && !Array.isArray(b.settings)) {
+        const [again] = await secretsToEnterAgain(env, current, b.settings as ConnectionSettings);
+        if (again) {
+          return {
+            ok: false,
+            code: again.code,
+            status: 409,
+            message: `${again.message} Change the connection itself instead of reverting.`,
+          };
         }
       }
       const beforeMasked = await maskConnection(env, current);

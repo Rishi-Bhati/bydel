@@ -1,12 +1,22 @@
 export type JsonObject = Record<string, unknown>;
 
+/** What the server says went wrong, in words, when it does. */
+function explain(body: JsonObject): string {
+  const problems = Array.isArray(body.problems) ? (body.problems as JsonObject[]) : [];
+  const lines = problems
+    .filter((p) => typeof p?.message === "string")
+    .map((p) => `\n  ${p.path ?? p.field ?? "problem"}: ${String(p.message)}`);
+  if (lines.length) return lines.join("");
+  return typeof body.message === "string" ? `\n  ${body.message}` : "";
+}
+
 export class BydelApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly body: JsonObject;
 
   constructor(status: number, code: string, body: JsonObject) {
-    super(`Bydel API error (${status}): ${code}`);
+    super(`Bydel API error (${status}): ${code}${explain(body)}`);
     this.name = "BydelApiError";
     this.status = status;
     this.code = code;

@@ -794,6 +794,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "409":
+          description: Not reverted. `secret_required_again` when it would point a connection at another host with its saved secrets; `message` says what to do.
   /api/admin/people/export:
     get:
       summary: Export all data for an email address across projects

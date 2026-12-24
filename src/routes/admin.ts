@@ -392,7 +392,7 @@ async function dispatchAdmin(
     }
     if (action === "/revert" && method === "POST") {
       const res = await revertConfigHistoryEntry(env, entryId);
-      if (!res.ok) return fail(res.code, res.status);
+      if (!res.ok) return fail(res.code, res.status, res.message ? { message: res.message } : {});
       return json(res);
     }
   }

@@ -545,6 +545,28 @@ describe("22.3 bydel CLI", () => {
     assert.equal(seenRedirectMode, "manual");
   });
 
+  it("says in the server's words what to do about a refused change", async () => {
+    const { BydelAdminClient } = await import("../src/client.js");
+    const answer = (body: unknown) =>
+      new BydelAdminClient({
+        url: "http://localhost:8787",
+        token: issuedToken,
+        fetch: async () =>
+          new Response(JSON.stringify(body), { status: 400, headers: { "content-type": "application/json" } }),
+      }).importConfig({ version: 1 }, false);
+    const message = 'Base URL now points to another host. Enter "API key" again, so the saved one is not sent there.';
+    await assert.rejects(
+      answer({ ok: false, error: "invalid_import", problems: [{ path: "connections[0].settings", code: "secret_required_again", message }] }),
+      (err: Error) => {
+        assert.ok(err.message.includes(`connections[0].settings: ${message}`), err.message);
+        return true;
+      },
+    );
+    await assert.rejects(answer({ ok: false, error: "invalid_import" }), {
+      message: "Bydel API error (400): invalid_import",
+    });
+  });
+
   it("Finding 14: stray /callback?state=wrong probe does not abort an in-flight browser login", async () => {
     const strayCredFile = join(tempDir, "stray-credentials.json");
     let strayStatus = 0;

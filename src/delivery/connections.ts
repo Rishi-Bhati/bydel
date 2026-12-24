@@ -153,6 +153,55 @@ export async function loadRuntimeConnection(
   return conn;
 }
 
+/** Where a host setting (a URL, or a mail server's name) sends to. Empty when it is not set. */
+function destination(type: string, value: unknown): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (type !== "url") return raw.toLowerCase().replace(/\.$/, "");
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Saved secrets were entered for one service. When a change points the connection at another host, they
+ * have to be entered again: otherwise whoever may edit a connection, but can never see its secrets,
+ * could have them sent to a server of their own. Returns one problem per saved secret that is missing
+ * from `entered`; an empty value there removes the secret, so it counts.
+ *
+ * Webhook secrets only check what comes in and are never sent, so they stay. A connection without saved
+ * secrets, for example one that relies on a service binding alone, has nothing to protect.
+ */
+export async function secretsToEnterAgain(
+  env: Env,
+  existing: ConnectionRow,
+  nextSettings: ConnectionSettings,
+  entered: ConnectionSecrets = {},
+): Promise<Problem[]> {
+  const schema = getAdapter(existing.adapter)?.settingsSchema ?? [];
+  const current = parseSettingsJson(existing.settings);
+  const moved = schema.find((field) => {
+    if (field.type !== "url" && field.key !== "host") return false;
+    const next = destination(field.type, nextSettings[field.key]);
+    return next !== "" && next !== destination(field.type, current[field.key]);
+  });
+  if (!moved || !existing.secrets_enc) return [];
+  // Secrets that cannot be read cannot be sent either.
+  const saved = await decryptSecrets(env, existing.secrets_enc).catch(() => ({}));
+  return Object.entries(saved)
+    .filter(([key, value]) => value && !/webhook/.test(key))
+    .filter(([key]) => entered[key] === undefined || entered[key] === SECRET_MASK)
+    .map(([key]) => {
+      const name = schema.find((field) => field.key === key)?.label ?? key;
+      return {
+        field: key,
+        code: "secret_required_again",
+        message: `${moved.label} now points to another host. Enter "${name}" again, so the saved one is not sent there.`,
+      };
+    });
+}
+
 export interface SaveConnectionInput {
   id: string;
   adapter: string;
@@ -249,6 +298,8 @@ export async function updateValidatedConnection(
       ],
     };
   }
+  const again = await secretsToEnterAgain(env, existing, nextSettings, patch.secrets);
+  if (again.length) return { ok: false, problems: again };
   const currentSecrets = await decryptSecrets(env, existing.secrets_enc);
   const mergedSecrets: ConnectionSecrets = { ...currentSecrets };
   if (patch.secrets) {

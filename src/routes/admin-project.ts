@@ -487,7 +487,7 @@ export async function handleProjectAdmin(
   if (revertMatch && method === "POST") {
     const entryId = Number.parseInt(revertMatch[1]!, 10);
     const res = await revertConfigHistoryEntry(env, entryId, { expectedProjectId: project.id });
-    if (!res.ok) return fail(res.code, res.status);
+    if (!res.ok) return fail(res.code, res.status, res.message ? { message: res.message } : {});
     return json(res);
   }
 
