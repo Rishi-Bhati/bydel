@@ -37,6 +37,7 @@ import {
   sendImmediateMessage,
   type PipelineOptions,
 } from "../delivery";
+import { listUnsubscribeHeaders } from "../delivery/list-unsubscribe";
 import {
   buildSequenceIdempotencyKey,
   parseExitChannels,
@@ -720,10 +721,7 @@ async function renderSequenceStepEmail(
     subject: subjectLine,
     html: renderedLayout.html,
     text: renderedLayout.text,
-    headers: {
-      "List-Unsubscribe": `<${unsubUrl}>, <mailto:${target.unsubscribeMailto}>`,
-      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-    },
+    headers: listUnsubscribeHeaders(unsubUrl, target.unsubscribeMailto),
   };
 }
 

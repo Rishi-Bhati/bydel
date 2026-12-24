@@ -53,7 +53,7 @@ function makeProjectConfig(wordmark, siteUrl, accent) {
       attack_fallback: true,
     },
     daily_share: 90,
-    unsubscribe_mailto: "unsubscribe@example.com",
+    unsubscribe_mailto: null,
     prompt_policy: { reask_after_days: 30, max_asks: 2 },
   });
 }

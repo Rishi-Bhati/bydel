@@ -803,6 +803,22 @@ describe("H3 delivery core", () => {
     await createValidatedConnection(env, { id: "conn-fail", adapter: "fake-fail", label: "Fail" });
 
     const flaky = "flaky@example.com";
+    // Topic mail only goes to someone who can unsubscribe from it (11.4.2).
+    for (const pid of [fixture.projectA, fixture.projectB]) {
+      await scope(env, pid).createSubscriber({
+        id: "sub-flaky",
+        email: flaky,
+        name: null,
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: new Date().toISOString(),
+      });
+    }
     for (const pid of [fixture.projectA, fixture.projectB, fixture.projectA]) {
       const r = await sendImmediateMessage(env, {
         projectId: pid,

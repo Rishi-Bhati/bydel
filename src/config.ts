@@ -101,6 +101,7 @@ export interface ProjectConfig {
   list_on_home: boolean;
   confirmation: ConfirmationPolicy;
   daily_share: number | null;
+  /** Also offered in `List-Unsubscribe`, after the person's own link. Null: only the link. */
   unsubscribe_mailto: string | null;
   prompt_policy: PromptPolicy;
   turnstile?: TurnstileConfig;
@@ -124,6 +125,12 @@ export const PROJECT_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const ID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const CONFIRMATION_CHOICES = new Set<ConfirmationChoice>(["inherit", "on", "off"]);
+
+/**
+ * Migration 0002 and older versions stored this example address in every project. Nobody reads its mail,
+ * so it counts as "no unsubscribe address" wherever a config is read, saved, exported or imported.
+ */
+const PLACEHOLDER_UNSUBSCRIBE_MAILTO = "unsubscribe@example.com";
 
 export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
   brand: {
@@ -157,7 +164,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
     trust_verified_email: false,
   },
   daily_share: 90,
-  unsubscribe_mailto: "unsubscribe@example.com",
+  unsubscribe_mailto: null,
   prompt_policy: {
     first_ask_after_days: 0,
     reask_after_days: 30,
@@ -534,7 +541,8 @@ export function validateProjectConfig(input: unknown): ValidationResult {
     } else if (typeof input.unsubscribe_mailto !== "string" || !isSimpleEmail(input.unsubscribe_mailto)) {
       errors.push({ path: "unsubscribe_mailto", message: "must be a valid email address or null" });
     } else {
-      unsubscribeMailto = input.unsubscribe_mailto.trim().toLowerCase();
+      const address = input.unsubscribe_mailto.trim().toLowerCase();
+      unsubscribeMailto = address === PLACEHOLDER_UNSUBSCRIBE_MAILTO ? null : address;
     }
   }
 

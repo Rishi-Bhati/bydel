@@ -162,6 +162,20 @@ describe("H17 email dashboard API", () => {
   it("message detail, timeline, outbox body preview, and resend rules", async () => {
     const ctx = await createClashContext({ withAdmin: true });
     const a = ctx.fixture.projectA;
+    // Topic mail only goes to someone who can unsubscribe from it (11.4.2).
+    await scope(env, a).createSubscriber({
+      id: "sub-retry",
+      email: "retry@example.com",
+      name: null,
+      status: "subscribed",
+      channel: "stable",
+      signupBuildChannel: "website",
+      source: "website",
+      signupVersion: null,
+      confirmHash: null,
+      confirmExpiresAt: null,
+      at: iso(3),
+    });
     const failedId = await insertMessage({ projectId: a, status: "failed", to: "retry@example.com", remoteId: "outbox-1", error: "boom" });
     await env.DB.prepare(
       "INSERT INTO mail_outbox (id, project_id, category_id, to_address, from_address, subject, headers, html, text, created_at) VALUES ('outbox-1', ?, 'updates', 'retry@example.com', 'news@example.com', 'Hello there', '{}', '<p>hi</p>', 'hi', ?)",

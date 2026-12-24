@@ -39,6 +39,7 @@ import {
 import { buildSubscriberEmailLinks, resolveProjectEmailBase } from "../email-links";
 import { loadRuntimeConnection } from "./connections";
 import { computeSendQuota } from "./limits";
+import { listUnsubscribeHeaders, withListUnsubscribe } from "./list-unsubscribe";
 import { resolveDeliveryTarget, type ResolvedDeliveryTarget } from "./resolve";
 import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
 
@@ -270,6 +271,9 @@ export async function sendImmediateMessage(
     };
   }
 
+  // Whose unsubscribe link the mail carries: the subscriber it is for, also when only the address was given.
+  let linkSubscriberId = input.subscriberId ?? null;
+
   // Rule 11.4.3: for topic / important, honor subscriber status & topic opt-out (by subscriberId or email).
   if (target.categoryType === "topic" || target.categoryType === "important") {
     const db = scope(env, input.projectId);
@@ -294,6 +298,7 @@ export async function sendImmediateMessage(
         adapterKind: target.adapter.kind,
       };
     }
+    linkSubscriberId = sub?.id ?? null;
     if (sub && target.categoryType === "topic" && (await db.isTopicOptedOut(sub.id, input.categoryId))) {
       return {
         ok: false,
@@ -384,22 +389,23 @@ export async function sendImmediateMessage(
   const subject = oneLine(input.subject, 200);
   let headers = target.adapter.capabilities.customHeaders ? filterHeaders(input.headers) : undefined;
   // Rule 11.4.2: topic and important mail always carries List-Unsubscribe and List-Unsubscribe-Post.
+  // Someone who is not a subscriber has no link of their own, only the project's address. Without one
+  // they would have no way out, so the mail is refused.
   if (target.categoryType === "topic" || target.categoryType === "important") {
-    const merged: Record<string, string> = { ...(headers ?? {}) };
-    const hasUnsub = Object.keys(merged).some((k) => k.toLowerCase() === "list-unsubscribe");
-    const hasPost = Object.keys(merged).some((k) => k.toLowerCase() === "list-unsubscribe-post");
-    if (!hasUnsub) {
-      if (input.subscriberId) {
-        const { unsubscribeUrl } = await buildSubscriberEmailLinks(env, input.projectId, input.subscriberId);
-        merged["List-Unsubscribe"] = `<${unsubscribeUrl}>, <mailto:${target.unsubscribeMailto}>`;
-      } else {
-        merged["List-Unsubscribe"] = `<mailto:${target.unsubscribeMailto}>`;
-      }
+    const link = linkSubscriberId
+      ? (await buildSubscriberEmailLinks(env, input.projectId, linkSubscriberId)).unsubscribeUrl
+      : null;
+    const complete = withListUnsubscribe(headers, link, target.unsubscribeMailto);
+    if (!complete) {
+      return {
+        ok: false,
+        code: "no_unsubscribe_target",
+        error: `'${input.categoryId}' mail must offer a way to unsubscribe (rule 11.4.2), but the recipient is not a subscriber and the project has no unsubscribe address.`,
+        connectionId: target.connectionRow.id,
+        adapterKind: target.adapter.kind,
+      };
     }
-    if (!hasPost) {
-      merged["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
-    }
-    headers = merged;
+    headers = complete;
   }
   const outgoing: OutgoingMessage = {
     to,
@@ -793,10 +799,7 @@ export async function sendCampaignBatch(
 
     const msgId = uuid();
     const idempotencyKey = buildIdempotencyKey(instanceId, projectId, campaign.category_id, msgId);
-    const headers: Record<string, string> = {
-      "List-Unsubscribe": `<${unsubUrl}>, <mailto:${target.unsubscribeMailto}>`,
-      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-    };
+    const headers = listUnsubscribeHeaders(unsubUrl, target.unsubscribeMailto);
 
     const outgoing: OutgoingMessage = {
       to: email,

@@ -42,7 +42,8 @@ export interface ResolvedDeliveryTarget {
   layout: Pick<LayoutRow, "id" | "name" | "html" | "text">;
   layoutSource: ConfigSource;
   footerAddress: string;
-  unsubscribeMailto: string;
+  /** The project's own unsubscribe address, or null when it has none. */
+  unsubscribeMailto: string | null;
   emailConfig: ResolvedEmailConfig;
 }
 
@@ -105,7 +106,7 @@ export async function resolveDeliveryTarget(
     layout: emailConfig.layout.value,
     layoutSource: emailConfig.layout.source,
     footerAddress,
-    unsubscribeMailto: emailConfig.projectConfig.unsubscribe_mailto || "unsubscribe@example.com",
+    unsubscribeMailto: emailConfig.projectConfig.unsubscribe_mailto,
     emailConfig,
   };
 }

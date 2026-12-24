@@ -758,6 +758,19 @@ describe("H8 email configuration", () => {
 
       // Allowed on connection with customHeaders, and List-Unsubscribe + List-Unsubscribe-Post are ALWAYS attached
       await db.updateSender("default", { connectionId: "conn-wh" });
+      await db.createSubscriber({
+        id: "sub-r2-1",
+        email: "user@example.com",
+        name: null,
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        at: "2026-12-14T00:00:00.000Z",
+      });
       const okTopic = await sendImmediateMessage(env, {
         projectId: "p-r2",
         categoryId: "updates",
