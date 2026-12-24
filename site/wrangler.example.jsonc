@@ -1,0 +1,12 @@
+// Bydel's product page: a static site on Workers static assets. Copy to wrangler.jsonc (gitignored) and add
+// your own "routes" (custom domain) there. Deploy with `npx wrangler deploy` from this folder.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bydel-site",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
+  }
+}
