@@ -4,6 +4,17 @@ All notable changes to `@bydel/client` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `bydel.unsubscribe()` and `bydel.canUnsubscribe()`: end the sign-up made from this app, confirmed or not, without asking for the email address. Needs a Bydel server that sends `signup_token`; with an older one `canUnsubscribe()` stays `false`.
+
+### Fixed
+
+- Signing up while `sync()` was waiting for the status of an earlier sign-up could put the state back to `not_asked`, after which the app never learned that the person confirmed. Such late replies are now ignored.
+- When an earlier sign-up ran out while a browser check was still open, the client stopped asking for the status and missed the sign-up finished in the browser.
+
 ## [0.2.0] - unreleased
 
 ### Added

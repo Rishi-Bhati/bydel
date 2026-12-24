@@ -129,6 +129,8 @@ export type SubscribeResult =
   | { ok: true; next: "check_email" | "done" | "queued"; queued: boolean }
   | { ok: false; error: string; challengeUrl?: string; retryAfter?: number };
 
+export type UnsubscribeResult = { ok: true } | { ok: false; error: string; retryAfter?: number };
+
 export interface SyncResult {
   ok: boolean;
   synced: boolean;
@@ -160,6 +162,8 @@ export interface StorageData {
   last_sync_at: string | null;
   config_etag: string | null;
   config: ProjectConfig | null;
+  /** Proof of this install's latest sign-up, needed to unsubscribe from the app. */
+  signup_token: string | null;
   queue: QueueItem[];
   [extra: string]: unknown;
 }

@@ -5,7 +5,7 @@ import { scope } from "../src/data";
 import { SECRET_MASK } from "../src/delivery/secrets";
 import {
   DEFAULT_MIN_SUBMIT_MS,
-  isTimingTooFast,
+  readSignupTiming,
   parseStartedAt,
   resetTurnstileTransport,
   setTurnstileTransport,
@@ -524,20 +524,26 @@ describe("S2: Turnstile siteverify, hostname match, honeypot, timing, and challe
     expect(parseStartedAt(1700000000000)).toBe(1700000000000);
     expect(parseStartedAt("1700000000000")).toBe(1700000000000);
     expect(parseStartedAt("invalid")).toBeNull();
-    expect(isTimingTooFast(1000, DEFAULT_PROJECT_CONFIG, 1000 + DEFAULT_MIN_SUBMIT_MS - 1)).toBe(true);
-    expect(isTimingTooFast(1000, DEFAULT_PROJECT_CONFIG, 1000 + DEFAULT_MIN_SUBMIT_MS)).toBe(false);
-    expect(isTimingTooFast(2000, DEFAULT_PROJECT_CONFIG, 1000)).toBe(true); // future timestamp
+    const timing = (form: Record<string, unknown>, nowMs?: number) =>
+      readSignupTiming(form, DEFAULT_PROJECT_CONFIG, nowMs);
+    expect(timing({ elapsed_ms: DEFAULT_MIN_SUBMIT_MS - 1 })).toBe("too_fast");
+    expect(timing({ elapsed_ms: String(DEFAULT_MIN_SUBMIT_MS) })).toBe("ok");
+    // Comparing two clocks proves nothing about a person, so it never counts as "too_fast".
+    expect(timing({ started_at: 1000 }, 1000 + DEFAULT_MIN_SUBMIT_MS - 1)).toBe("unclear");
+    expect(timing({ started_at: 1000 }, 1000 + DEFAULT_MIN_SUBMIT_MS)).toBe("ok");
+    expect(timing({ started_at: 2000 }, 1000)).toBe("unknown"); // clock ahead
+    expect(timing({})).toBe("unknown");
 
     const outboxBefore = (await dbA.listOutbox()).length;
 
-    // Too-fast submission (200ms after render) -> fake 200, no subscriber, no email
+    // Too-fast submission (measured: 200ms after render) -> fake 200, no subscriber, no email
     const fastRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/subscribe`, {
       method: "POST",
       headers: ipHeaders("10.35.0.1", { "content-type": "application/json" }),
       body: JSON.stringify({
         email: "fast-bot@example.com",
         source: "website",
-        started_at: Date.now() - 200,
+        elapsed_ms: 200,
       }),
     });
     expect(fastRes.status).toBe(200);

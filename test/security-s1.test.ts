@@ -474,20 +474,22 @@ describe("S1 security model: throttle, no requester text, identical replies, pen
     expect(snapshots[0]?.status).toBe(200);
     expect(JSON.parse(snapshots[0]!.body)).toEqual({ ok: true, next: "check_email" });
 
-    // Passing an attacker install_id on subscribe for an existing victim must NOT leak state via /v1/status.
-    const probeInstall = "inst-probe-oracle-1234";
-    await jsonSubscribe(
-      `/p/${clash.projectA}`,
-      { email: clash.sharedEmail, install_id: probeInstall },
-      "198.51.101.99",
-    );
-    const statusRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/status`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.101.99" },
-      body: JSON.stringify({ install_id: probeInstall }),
-    });
-    expect(statusRes.status).toBe(200);
-    expect((await statusRes.json() as { state: string }).state).toBe("not_asked");
+    // Passing an attacker install_id on subscribe must NOT leak state via /v1/status: a subscribed
+    // victim reads exactly like an address nobody has signed up (test/signup-privacy.test.ts).
+    const replies: string[] = [];
+    for (const email of [clash.sharedEmail, "state-untouched@example.com"]) {
+      const probeInstall = `inst-probe-oracle-${replies.length}`;
+      await jsonSubscribe(`/p/${clash.projectA}`, { email, install_id: probeInstall }, "198.51.101.99");
+      const statusRes = await SELF.fetch(`https://bydel.example.com/p/${clash.projectA}/v1/status`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.101.99" },
+        body: JSON.stringify({ install_id: probeInstall }),
+      });
+      expect(statusRes.status).toBe(200);
+      replies.push(await statusRes.text());
+    }
+    expect(replies[0]).toBe(replies[1]);
+    expect(JSON.parse(replies[0]!).state).toBe("pending");
   });
 
   it("shows the exact same confirm page for bad tokens and expired tokens", async () => {

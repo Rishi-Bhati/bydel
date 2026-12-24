@@ -66,6 +66,7 @@
 <li><a href="#hosted-signup-page">Hosted signup page</a></li>
 <li><a href="#embed-script">Embed script</a></li>
 <li><a href="#signup-api">Signup API</a></li>
+<li><a href="#let-people-unsubscribe-from-your-app">Let people unsubscribe from your app</a></li>
 <li><a href="#add-a-checkbox-to-your-own-sign-up-form">Add a checkbox to your own sign-up form</a></li>
 <li><a href="#channels-and-topics">Channels and topics</a></li>
 <li><a href="#preferences-and-unsubscribing">Preferences and unsubscribing</a></li>
@@ -168,7 +169,8 @@
 <tr><td><code>platform</code>, <code>source</code>, <code>version</code>, <code>build_channel</code></td><td>Optional labels for where the signup came from.</td></tr>
 <tr><td><code>turnstile_token</code></td><td>The token from a Turnstile widget, when the project uses one.</td></tr>
 <tr><td><code>hp</code></td><td>A hidden &quot;honeypot&quot; field. Leave it empty. Real users never fill it in. Bots do.</td></tr>
-<tr><td><code>started_at</code></td><td>When the form was shown, in milliseconds since 1970. Forms submitted faster than <code>min_submit_ms</code> (default 1500) are treated as bots.</td></tr>
+<tr><td><code>elapsed_ms</code></td><td>How long the form was open, in milliseconds, measured in the browser (<code>performance.now()</code>). Forms submitted faster than <code>min_submit_ms</code> (default 1500) are treated as bots and get a success answer without being signed up.</td></tr>
+<tr><td><code>started_at</code></td><td>When the form was shown, in milliseconds since 1970. Prefer <code>elapsed_ms</code>: a visitor&#39;s clock may be wrong. Without <code>elapsed_ms</code>, a form that looks too fast gets <code>403 challenge_required</code>, and a time in the future is ignored.</td></tr>
 </tbody>
 </table></div>
 <p>Answers:</p>
@@ -184,14 +186,32 @@
 <tr><td><code>429 rate_limited</code></td><td>Too many requests. See the <code>Retry-After</code> header.</td></tr>
 </tbody>
 </table></div>
-<p>If an address is already subscribed, Bydel sends it an &quot;already subscribed&quot; email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list.</p>
+<p>If an address is already subscribed, Bydel sends it an &quot;already subscribed&quot; email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list. When the signup came from an app, that email asks &quot;was it you?&quot;: the <strong>Yes, it was me</strong> link shows the app its subscription, just as the confirmation link does for a new address.</p>
+<p>With confirmation switched off, one difference remains: an address that is waiting for confirmation, unsubscribed or marked mail as spam still has to confirm and gets <code>check_email</code>, while others get <code>done</code>. Keep confirmation on if that matters to you.</p>
 <p>Other public endpoints:</p>
 <ul>
 <li><code>GET {p}/v1/config</code> returns what a form needs to know: channels, topics, confirmation and Turnstile settings, wording and the hosted signup address.</li>
 <li><code>POST {p}/v1/events</code> records an anonymous prompt event from an app install, such as <code>prompt_shown</code>, <code>prompt_deferred</code>, <code>prompt_never</code>, <code>settings_opened</code> or <code>subscribed</code>. It uses a random <code>install_id</code>, never an email.</li>
-<li><code>POST {p}/v1/status</code> tells an app whether its <code>install_id</code> is subscribed. It never returns an email address.</li>
+<li><code>POST {p}/v1/status</code> tells an app how the sign-up its <code>install_id</code> made is doing. It never returns an email address, and until the person confirms through the email that sign-up sent, it answers <code>pending</code> for every address, whether or not it was on the list before.</li>
+<li><code>POST {p}/v1/unsubscribe</code> ends a sign-up from inside the app. See the next section.</li>
 </ul>
 <p>See the <a href="/docs/api-reference/">API reference</a> and the <a href="/docs/client-sdks/">client SDKs</a>.</p>
+<h2 id="let-people-unsubscribe-from-your-app"><a class="heading-anchor" href="#let-people-unsubscribe-from-your-app" aria-hidden="true" tabindex="-1">#</a>Let people unsubscribe from your app</h2>
+<p>A signup that sends an <code>install_id</code> gets a <code>signup_token</code> back. It is the app&#39;s proof that it made that signup:</p>
+<div class="code-block"><span class="code-lang">json</span><pre tabindex="0"><code class="language-json">{ &quot;ok&quot;: true, &quot;next&quot;: &quot;check_email&quot;, &quot;signup_token&quot;: &quot;v1.news.0b6f7c1e-….signup.Wm9…&quot; }
+</code></pre></div>
+<p>Store it with the <code>install_id</code>, and replace it whenever a new signup succeeds. For an &quot;Unsubscribe&quot; or &quot;Cancel&quot; button, send it back:</p>
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">curl -X POST https://mail.example.com/p/news/v1/unsubscribe \
+  -H &#39;content-type: application/json&#39; \
+  -d &#39;{&quot;signup_token&quot;:&quot;v1.news.0b6f7c1e-….signup.Wm9…&quot;}&#39;
+</code></pre></div>
+<ul>
+<li>If the person has confirmed, they are unsubscribed.</li>
+<li>If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups. Signing up again makes the link work again.</li>
+<li>The answer is <code>200 {&quot;ok&quot;:true}</code> for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets <code>400 invalid_token</code>.</li>
+</ul>
+<p>The token only ends what its own signup started. If someone types an address that is already subscribed, their token does nothing to that subscription, and the answer does not say so. Only the owner of the address can change that, by confirming the app from the email they get.</p>
+<p>An app has no token when the person finished signing up in the browser after a bot check, or signed up before you added this. Point them to the link in any email then.</p>
 <h2 id="add-a-checkbox-to-your-own-sign-up-form"><a class="heading-anchor" href="#add-a-checkbox-to-your-own-sign-up-form" aria-hidden="true" tabindex="-1">#</a>Add a checkbox to your own sign-up form</h2>
 <p>If your product already has accounts, keep them. Put a newsletter checkbox in your own sign-up form and let your server tell Bydel who ticked it. Bydel stores the subscriber and their consent. It never stores your users, passwords or sessions.</p>
 <ol>

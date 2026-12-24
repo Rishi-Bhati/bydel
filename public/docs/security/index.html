@@ -152,6 +152,7 @@
 <tr><td><code>POST /v1/subscribe</code> (no Turnstile token)</td><td>10</td><td>300</td></tr>
 <tr><td><code>POST /v1/subscribe</code> (with Turnstile token)</td><td>30</td><td>300</td></tr>
 <tr><td><code>POST /v1/events</code>, <code>/v1/status</code>, <code>GET /v1/config</code></td><td>120</td><td>2,000</td></tr>
+<tr><td><code>POST /v1/unsubscribe</code></td><td>60</td><td>2,000</td></tr>
 <tr><td>Instance-wide per-IP public bucket (<code>global:public</code>)</td><td>300 across all projects</td><td>—</td></tr>
 <tr><td>Hosted <code>/subscribe</code> page</td><td>120</td><td>6,000</td></tr>
 <tr><td>Hosted confirm / manage / unsubscribe <code>GET</code></td><td>60</td><td>6,000</td></tr>
@@ -162,7 +163,8 @@
 <p>Additional built-in protections:</p>
 <ul>
 <li><strong>Confirmation throttle</strong>: at most 1 confirmation email per address per project per 24 hours, and at most 3 per address across the whole instance per 24 hours.</li>
-<li><strong>Honeypot (<code>hp</code>) and timing (<code>started_at</code>)</strong>: submissions that fill the hidden <code>hp</code> field or arrive faster than <code>min_submit_ms</code> (default 1,500 ms) are rejected silently.</li>
+<li><strong>Honeypot (<code>hp</code>) and timing (<code>elapsed_ms</code>)</strong>: submissions that fill the hidden <code>hp</code> field or took less than <code>min_submit_ms</code> (default 1,500 ms) to fill in are rejected silently. A form that sends only <code>started_at</code>, a time from the visitor&#39;s own clock, is never rejected silently: if it looks too fast, the visitor is asked for a bot check.</li>
+<li><strong>Nobody can look up an address</strong>: signing an address up, checking that signup with <code>/v1/status</code> and ending it with <code>/v1/unsubscribe</code> answer the same whether or not the address was on your list. Only when its owner clicks the link that signup sent does the app that made it see the real state. With confirmation switched off, <code>next</code> still shows which addresses must confirm first.</li>
 <li><strong>Disposable emails</strong>: known throwaway-address domains are blocked (<code>400 disposable_email</code>). Manage extra domains under <code>Instance</code> security settings (<code>/api/admin/security/disposable-domains</code>).</li>
 <li><strong>Allowed websites (CORS)</strong>: browser signups from unlisted origins are rejected (<code>403 origin_not_allowed</code>) and logged on the project&#39;s <strong>Integrate</strong> screen.</li>
 <li><strong>Monitoring</strong>: <strong>Project → Security</strong> shows hourly signups, confirmations, confirmation rate drops, blocked requests by reason, and plain-English anomaly alerts.</li>

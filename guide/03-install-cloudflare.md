@@ -100,7 +100,7 @@ These live in `wrangler.jsonc` under `vars`:
 | `MAIL_FOOTER_ADDRESS` | Fallback postal address for email footers. |
 | `DAILY_SEND_LIMIT` | The instance's starting daily cap. Default `90`. You can change it later in the admin under **Instance**. |
 | `PUBLIC_SIGNUP` | `on` allows public signup forms. |
-| `ENVIRONMENT` | A label shown by `/health`. |
+| `ENVIRONMENT` | Keep `production` on a public instance. With confirmation on, signup replies then take equally long for every address, known or not. Also shown by `/health`. |
 
 > **Note:** The default daily cap of 90 is very low on purpose, because new sending domains must warm up slowly. Raise it under **Instance** when your provider and domain are ready.
 

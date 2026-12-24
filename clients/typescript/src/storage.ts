@@ -100,6 +100,7 @@ export function createFreshStorage(nowMs: number, uuidFn: () => string): Storage
     last_sync_at: null,
     config_etag: null,
     config: null,
+    signup_token: null,
     queue: [],
   };
 }
@@ -158,6 +159,7 @@ export function parseAndMigrateStorage(
     last_sync_at: validIso(parsed.last_sync_at),
     config_etag: typeof parsed.config_etag === "string" ? parsed.config_etag : null,
     config: isPlainObject(parsed.config) ? (parsed.config as unknown as ProjectConfig) : null,
+    signup_token: typeof parsed.signup_token === "string" ? parsed.signup_token : null,
     queue,
   };
 

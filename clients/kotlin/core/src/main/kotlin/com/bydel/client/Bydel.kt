@@ -479,9 +479,9 @@ class Bydel(private val config: BydelConfig) {
                 data.preSubscribeState = null
             }
             "not_asked" -> {
+                // An open browser check outlives the earlier sign-up: keep asking until it is finished.
                 if (data.state == PromptState.PENDING && !data.hasQueuedSubscribe()) {
                     data.state = PromptState.NOT_ASKED
-                    data.challengePending = false
                 }
             }
         }

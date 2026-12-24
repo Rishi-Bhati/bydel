@@ -5,6 +5,14 @@ All notable changes to `bydel-client` (Kotlin / Android) are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- When an earlier sign-up ran out while a browser check was still open, the
+  client stopped asking for the status and missed the sign-up finished in the
+  browser.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

@@ -239,6 +239,57 @@ describe("bydel-client unit & build tests", () => {
     expect(client.state()).toBe("subscribed");
   });
 
+  it("ignores a status reply that is older than the latest sign-up or unsubscribe", async () => {
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    for (const [act, stale, expected] of [
+      ["subscribe", "not_asked", "pending"],
+      ["unsubscribe", "subscribed", "never"],
+    ] as const) {
+      let answerStatus: (res: Response) => void = () => {};
+      let asked: () => void = () => {};
+      const statusAsked = new Promise<void>((done) => (asked = done));
+      const client = new Bydel({
+        projectUrl: "https://news.example.com",
+        platform: "web",
+        storage: memoryStorage(),
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.endsWith("/v1/status")) {
+            asked();
+            return new Promise<Response>((done) => (answerStatus = done));
+          }
+          return json({ ok: true, next: "check_email", signup_token: "token" });
+        },
+      });
+      await client.prompt.subscribe({ email: "user@example.com" });
+      const syncing = client.sync({ force: true });
+      await statusAsked;
+      if (act === "subscribe") await client.prompt.subscribe({ email: "other@example.com" });
+      else await client.unsubscribe();
+      answerStatus(json({ ok: true, state: stale, channel: null }));
+      expect((await syncing).ok).toBe(true);
+      expect(client.state(), act).toBe(expected);
+      expect(client.canUnsubscribe(), act).toBe(act === "subscribe");
+    }
+  });
+
+  it("does not mistake a network's login page for a finished unsubscribe", async () => {
+    const storage = memoryStorage();
+    let reply = JSON.stringify({ ok: true, next: "done", signup_token: "token-1" });
+    const client = new Bydel({
+      projectUrl: "https://news.example.com",
+      platform: "website",
+      storage,
+      fetch: async () => new Response(reply, { status: 200 }),
+    });
+    await client.prompt.subscribe({ email: "portal@example.com" });
+    reply = "<!doctype html><title>Sign in to this network</title>";
+    expect(await client.unsubscribe()).toEqual({ ok: false, error: "http_200" });
+    expect(client.state()).toBe("subscribed");
+    expect(client.canUnsubscribe()).toBe(true);
+  });
+
   it("renders accessible <BydelPrompt> and supports headless & keyboard interactions", async () => {
     const storage = memoryStorage();
     const client = new Bydel({

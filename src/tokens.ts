@@ -121,6 +121,31 @@ export async function parseLinkToken(
   return null;
 }
 
+/**
+ * Token for one sign-up, kept by the app install that made it (design 16.8):
+ * `v1.<projectId>.<signupId>.signup.<hmac>`. The id is random for every sign-up, so the token says
+ * nothing about the address. What it may do is looked up in `install_signups`.
+ */
+export async function newSignupToken(env: Env, projectId: string, signupId: string): Promise<string> {
+  const payload = `${TOKEN_VERSION}.${projectId}.${signupId}.signup`;
+  return `${payload}.${await projectHmac(env.MANAGE_SECRET, projectId, payload)}`;
+}
+
+/** The sign-up id in a token minted for this project, or null. */
+export async function parseSignupToken(env: Env, projectId: string, token: string): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 5) return null;
+  const [version, tokProject, signupId, purpose, sig] = parts as [string, string, string, string, string];
+  if (version !== TOKEN_VERSION || tokProject !== projectId || purpose !== "signup") return null;
+  if (!UUID_RE.test(signupId)) return null;
+  const expected = await projectHmac(
+    env.MANAGE_SECRET,
+    projectId,
+    `${TOKEN_VERSION}.${projectId}.${signupId}.signup`,
+  );
+  return timingSafeEqual(expected, sig) ? signupId : null;
+}
+
 /** Generate a legacy v0 link token (used only in tests to verify graceful fallback). */
 export async function legacyLinkToken(
   env: Env,

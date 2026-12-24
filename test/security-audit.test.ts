@@ -60,7 +60,7 @@ describe("Security audit regressions", () => {
       body: JSON.stringify({ email: "victim-unsub@example.com", source: "app", install_id: "attk-install-0001" }),
     });
     expect(r1.status).toBe(200);
-    expect(await r1.json()).toEqual({ ok: true, next: "check_email" });
+    expect(await r1.json()).toEqual({ ok: true, next: "check_email", signup_token: expect.any(String) });
 
     // Request 2 with source=app -> MUST stay pending (never auto-promote)
     const r2 = await SELF.fetch(baseUrl, {
@@ -69,7 +69,7 @@ describe("Security audit regressions", () => {
       body: JSON.stringify({ email: "victim-unsub@example.com", source: "app", install_id: "attk-install-0001" }),
     });
     expect(r2.status).toBe(200);
-    expect(await r2.json()).toEqual({ ok: true, next: "check_email" });
+    expect(await r2.json()).toEqual({ ok: true, next: "check_email", signup_token: expect.any(String) });
 
     const sub = await db.subscriberByEmail("victim-unsub@example.com");
     expect(sub?.status).toBe("pending");

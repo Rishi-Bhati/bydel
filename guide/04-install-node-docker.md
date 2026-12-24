@@ -137,7 +137,7 @@ All settings are environment variables.
 | `TRUST_PROXY` | off | Set to `true` or `1` when Bydel is behind a reverse proxy that sets `X-Forwarded-*` headers. See below. |
 | `BYDEL_ALLOW_PRIVATE_HOSTS` | none | Comma-separated host names that may resolve to private or loopback addresses, such as a relay on your own network. Off by default. |
 | `UNSENT_URL` | none | A trusted internal Unsent address, for example `http://unsent:8787`. |
-| `ENVIRONMENT` | `production` in Docker | A label shown by `/health`. |
+| `ENVIRONMENT` | `production` in Docker | Keep `production` on a public instance. With confirmation on, signup replies then take equally long for every address, known or not. Also shown by `/health`. |
 | `MAIL_MODE` | `outbox` | Keep `outbox` and add real connections in the admin. |
 | `MAIL_FROM`, `MAIL_REPLY_TO` | placeholders | Fallback sender before you create your own. |
 | `MAIL_FOOTER_ADDRESS` | placeholder | Fallback postal address for footers. |

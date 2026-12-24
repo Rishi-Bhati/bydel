@@ -201,7 +201,12 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
       { authorization: `Bearer ${rawAppKey}` },
     );
     expect(appRes.status).toBe(200);
-    expect(await appRes.json()).toEqual({ ok: true, next: "done" });
+    // It named an install, so the reply also carries the token that can undo the sign-up (16.8).
+    expect(await appRes.json()).toEqual({
+      ok: true,
+      next: "done",
+      signup_token: expect.stringMatching(/^v1\.single-proj\./),
+    });
     const sub = await db.subscriberByEmail("fast@example.com");
     expect(sub?.status).toBe("subscribed");
     expect(sub?.channel).toBe("beta");
@@ -406,10 +411,12 @@ describe("public API v1, tokens, CORS, rate limits, pages, and clash isolation",
     });
     const reqLogs = await dbA.listPublicRequests(20);
     expect(reqLogs.length).toBeGreaterThanOrEqual(2);
-    expect(reqLogs[0]?.endpoint).toBe("subscribe");
-    expect(reqLogs[0]?.platform).toBe("linux");
-    expect(reqLogs[0]?.version).toBe("1.0.0");
-    expect(reqLogs[0]?.result).toBe("check_email");
+    // The confirmation email is attempted after the reply, so its own entry comes after the request's.
+    expect(reqLogs.find((row) => row.result === "check_email")).toMatchObject({
+      endpoint: "subscribe",
+      platform: "linux",
+      version: "1.0.0",
+    });
     expect(JSON.stringify(reqLogs)).not.toContain("secret-person@example.com");
 
     // Ring buffer pruning: inserting 10 rows with maxEntries=5 keeps only 5

@@ -73,6 +73,19 @@ const bydel = new Bydel({
 await bydel.sync();
 ```
 
+### Unsubscribe from the app
+
+```ts
+if (bydel.canUnsubscribe()) {
+  const result = await bydel.unsubscribe();
+  if (!result.ok) showError("Could not unsubscribe. Check your connection and try again.");
+} else {
+  // Signed up in the browser or before this was added: point to the link in any email.
+}
+```
+
+This ends the signup the app made, confirmed or not, without asking for the address. It comes after `@bydel/client` 0.2.0, so build it from a checkout for now. The Rust and Kotlin clients do not have it yet; call [`POST {p}/v1/unsubscribe`](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app) yourself there.
+
 ### React (`@bydel/client/react`)
 
 `<BydelPrompt>` renders an accessible, keyboard-usable prompt (or accepts a `children` render prop for headless styling):

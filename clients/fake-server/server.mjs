@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Dependency-free fake Bydel v1 server for client library conformance tests.
 // Usage: node clients/fake-server/server.mjs --port 8795
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { pathToFileURL } from "node:url";
 
@@ -91,9 +92,9 @@ function normalizeEmail(raw) {
 
 function parseV1Route(pathname) {
   const clean = pathname.replace(/\/+$/, "") || "/";
-  const pathMatch = clean.match(/^\/p\/([a-z0-9-]{2,32})\/v1\/(config|subscribe|events|status)$/);
+  const pathMatch = clean.match(/^\/p\/([a-z0-9-]{2,32})\/v1\/(config|subscribe|events|status|unsubscribe)$/);
   if (pathMatch) return { slug: pathMatch[1], endpoint: pathMatch[2], prefix: `/p/${pathMatch[1]}` };
-  const rootMatch = clean.match(/^\/v1\/(config|subscribe|events|status)$/);
+  const rootMatch = clean.match(/^\/v1\/(config|subscribe|events|status|unsubscribe)$/);
   if (rootMatch) return { slug: "example", endpoint: rootMatch[1], prefix: "" };
   return null;
 }
@@ -241,12 +242,26 @@ export function createFakeServer() {
         if (typeof installId !== "string" || !INSTALL_ID_RE.test(installId)) {
           return sendJson(res, 400, { ok: false, error: "invalid_install_id" }, cors);
         }
+        const token = `v1.${route.slug}.${randomUUID()}.signup.fake`;
         installs.set(installId, {
           state: "pending",
           channel: typeof parsedBody.channel === "string" ? parsedBody.channel : "stable",
+          token,
         });
+        return sendJson(res, 200, { ok: true, next: "check_email", signup_token: token }, cors);
       }
       return sendJson(res, 200, { ok: true, next: "check_email" }, cors);
+    }
+
+    if (route.endpoint === "unsubscribe") {
+      const token = parsedBody.signup_token;
+      const [version, slug, , purpose, signature] = typeof token === "string" ? token.split(".") : [];
+      if (version !== "v1" || slug !== route.slug || purpose !== "signup" || signature !== "fake") {
+        return sendJson(res, 400, { ok: false, error: "invalid_token" }, cors);
+      }
+      // Same reply whether or not the sign-up is still known (SPEC §2.6).
+      for (const rec of installs.values()) if (rec.token === token) rec.state = "unsubscribed";
+      return sendJson(res, 200, { ok: true }, cors);
     }
 
     if (route.endpoint === "events") {

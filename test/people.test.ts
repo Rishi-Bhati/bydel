@@ -25,6 +25,7 @@ const EMAIL_TABLES: [table: string, column: string][] = [
 const SUBSCRIBER_ID_TABLES = [
   "subscriber_platforms",
   "subscriber_installs",
+  "install_signups",
   "subscriber_topics",
   "campaign_recipients",
   "sequence_enrollments",
@@ -156,6 +157,15 @@ async function seedPersonRows(
   ]);
 
   await db.setSubscriberOptedOutTopics(subscriberId, ["updates"], AT);
+  await db.startInstallSignup({
+    installId: "inst-signed-up",
+    signupId: crypto.randomUUID(),
+    next: "check_email",
+    channel: "stable",
+    subscriberId,
+    proven: false,
+    at: AT,
+  });
 }
 
 async function countRows(sql: string, ...args: unknown[]): Promise<number> {

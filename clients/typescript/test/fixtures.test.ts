@@ -52,11 +52,11 @@ interface FixtureSuite {
   cases: FixtureCase[];
 }
 
-function loadSuites(): FixtureSuite[] {
-  return readdirSync(FIXTURES_DIR)
+function loadSuites(dir: string): FixtureSuite[] {
+  return readdirSync(dir)
     .filter((f) => f.endsWith(".json") && f !== "schema.json")
     .sort()
-    .map((f) => JSON.parse(readFileSync(join(FIXTURES_DIR, f), "utf8")) as FixtureSuite);
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as FixtureSuite);
 }
 
 function rewriteMatchingOrigin<T>(value: T, rawOrigin: string, targetOrigin: string): T {
@@ -187,16 +187,19 @@ afterAll(async () => {
   });
 });
 
-const suites = loadSuites();
+const suites = loadSuites(FIXTURES_DIR);
+/** Things a client may leave out (SPEC §3.6). This one has them. */
+const optionalSuites = loadSuites(join(FIXTURES_DIR, "optional"));
 
-describe("Bydel conformance fixtures (53 shared cases)", () => {
-  it("loads all 53 conformance cases across 7 suites", () => {
+describe("Bydel conformance fixtures (55 shared cases)", () => {
+  it("loads all 55 conformance cases across 7 suites", () => {
     const total = suites.reduce((sum, s) => sum + s.cases.length, 0);
     expect(suites.length).toBe(7);
-    expect(total).toBe(53);
+    expect(total).toBe(55);
+    expect(optionalSuites.map((s) => [s.suite, s.cases.length])).toEqual([["unsubscribe", 9]]);
   });
 
-  for (const suite of suites) {
+  for (const suite of [...suites, ...optionalSuites]) {
     describe(suite.suite, () => {
       for (const tc of suite.cases) {
         it(tc.id, async () => {
@@ -283,6 +286,12 @@ describe("Bydel conformance fixtures (53 shared cases)", () => {
                 break;
               case "subscribe":
                 actual = await client.prompt.subscribe(step.args as { email: string });
+                break;
+              case "canUnsubscribe":
+                actual = client.canUnsubscribe();
+                break;
+              case "unsubscribe":
+                actual = await client.unsubscribe();
                 break;
               case "sync":
                 actual = await client.sync(step.args as { force?: boolean } | undefined);

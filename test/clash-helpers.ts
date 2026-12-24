@@ -67,6 +67,7 @@ async function seedDefaultClashRows(fixture: ClashFixture): Promise<void> {
     env.DB.prepare("DELETE FROM subscriber_topics WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM subscriber_platforms WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM subscriber_installs WHERE project_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM install_signups WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM install_events WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM mail_outbox WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM project_api_keys WHERE project_id = ?").bind(id),

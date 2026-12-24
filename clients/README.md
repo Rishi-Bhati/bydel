@@ -10,7 +10,8 @@ Every Bydel client library (TypeScript, Rust, Kotlin, and future languages) impl
 | `clients/openapi.yaml` | OpenAPI 3.1.0 definition for public API v1 (`/v1/config`, `/v1/subscribe`, `/v1/events`, `/v1/status`). |
 | `clients/check-openapi.mjs` | Zero-dependency validator that cross-checks `openapi.yaml` against `SPEC.md`. |
 | `clients/fixtures/schema.json` | JSON Schema (Draft 2020-12) for the shared conformance fixture suites. |
-| `clients/fixtures/*.json` | 53 shared conformance test cases across 7 suites covering the full contract. |
+| `clients/fixtures/*.json` | 55 shared conformance test cases across 7 suites that every client must pass. |
+| `clients/fixtures/optional/*.json` | Cases for features a client may leave out: `unsubscribe()` (9 cases, TypeScript only so far). |
 | `clients/fake-server/server.mjs` | Dependency-free Node HTTP fake Bydel server with `/__control/*` scripting endpoints. |
 | `clients/fake-server/run-fixture.mjs` | Smoke script and reference harness documenting how libraries drive the fake server. |
 | `clients/<language>/` | Language implementations (`typescript/`, `rust/`, `kotlin/`, added in tasks C3–C5). |

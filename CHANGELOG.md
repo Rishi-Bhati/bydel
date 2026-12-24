@@ -6,6 +6,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 ## [Unreleased]
 
 ### Added
+- **Unsubscribe from inside an app**: `POST {p}/v1/unsubscribe` ends a sign-up with the `signup_token` that `/v1/subscribe` now returns to apps that send an `install_id`. It unsubscribes a confirmed address and withdraws an unconfirmed one, and cannot touch a subscription somebody else started. `@bydel/client` gets `unsubscribe()` and `canUnsubscribe()` (after 0.2.0, not on npm yet). Migration `0023_install_signups.sql`.
+- `elapsed_ms` on `/v1/subscribe`: how long a form was open, measured in the browser. The embed script sends it.
 - **Newsletter checkbox for products with their own sign-up and login**: a server-side API under `{p}/v1/subscribers` lets your backend subscribe the people who ticked the box, look up and change their choice from your account settings, move a subscription to a new address, and erase someone who deletes their account. Bydel still keeps no users or passwords. The per-IP limits and bot checks for public forms do not apply; each key may make 600 calls a minute.
 - **API key permissions**: project API keys now list what they may do, `send` or `subscribers`. Existing keys keep working for sending. Migration `0022_api_key_permissions.sql`.
 - **Trust addresses my app has verified** (Project → Settings, off by default): skips Bydel's confirmation email when your server says it has verified the address. People who unsubscribed before must still confirm.
@@ -28,6 +30,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - An API key skips confirmation on `POST {p}/v1/subscribe` (when it is off for the app or API source) only if it has the `subscribers` permission. Before, any send key could. Keys without it now lead to a confirmation email; add the permission under Integrate → API keys.
 
 ### Fixed
+- **People whose computer clock was wrong were told to check their inbox but never signed up**: a clock running ahead made a normal sign-up look too fast to be human. `started_at` can no longer cause that silent rejection. A time in the future is ignored; one that looks too fast now asks for a bot check (`403 challenge_required`) instead.
 - The Integrate screen showed the old package name `bydel-client` for npm; it now shows `@bydel/client`. The Rust and Kotlin snippets say that those packages are not published yet.
 
 ### Documentation
@@ -35,6 +38,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Security
 
+- **An address's state could be looked up**: signing an address up and then asking `/v1/status` showed whether it was already on the list. The status now describes the sign-up the app made and is the same for every address until its owner confirms. Apps see one change: signing up an address that is already on the list now reads `pending` until the person clicks the link in their email, or for about 7 days, where it used to fall back to `not_asked`. For people already on the list, the "already subscribed" email now has that link, and each sign-up's own link keeps working for its 7 days.
 - Independent security audit fixes: password changes and "Log out everywhere" (when revoking tokens) now immediately revoke pending and approved CLI PKCE and device authorization codes; `POST /subscribe/confirm` checks global suppressions before confirming (generic invalid-link page); config import validates `reply_to` on imported senders and categories; the Node/Docker pinned fetch enforces a 10 MiB response body cap and a 30 s default idle timeout; CLI device-code start validates project slug syntax only and defers project existence to authenticated approval.
 - **First-run claim protection**: removed the well-known default admin password `bydel` so a stranger who finds a newly deployed URL cannot claim the instance. First sign-in now requires a 64-bit one-time setup code derived via HMAC-SHA256 from `SESSION_SECRET` (`src/setup-code.ts`), printed to install output and server logs, compared in constant time, rate-limited, atomically single-use under concurrent claims, never returned by any HTTP endpoint, and regenerated on `reset-password`.
 - Admin sign-in lockout & rate limiting: made login failure counting atomic in SQL (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`), added an atomic pre-secret attempt gate on both per-subject and global buckets (refunded on success) across login, password change, TOTP/recovery verification, and password-gated security routes so parallel bursts cannot outrun lockout, and grouped IPv6 clients by their canonical `/64` prefix (mapping `::ffff:` IPv4-mapped addresses to IPv4) across Worker and Node runtimes.

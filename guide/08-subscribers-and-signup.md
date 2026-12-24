@@ -116,7 +116,8 @@ curl -X POST https://mail.example.com/p/news/v1/subscribe \
 | `platform`, `source`, `version`, `build_channel` | Optional labels for where the signup came from. |
 | `turnstile_token` | The token from a Turnstile widget, when the project uses one. |
 | `hp` | A hidden "honeypot" field. Leave it empty. Real users never fill it in. Bots do. |
-| `started_at` | When the form was shown, in milliseconds since 1970. Forms submitted faster than `min_submit_ms` (default 1500) are treated as bots. |
+| `elapsed_ms` | How long the form was open, in milliseconds, measured in the browser (`performance.now()`). Forms submitted faster than `min_submit_ms` (default 1500) are treated as bots and get a success answer without being signed up. |
+| `started_at` | When the form was shown, in milliseconds since 1970. Prefer `elapsed_ms`: a visitor's clock may be wrong. Without `elapsed_ms`, a form that looks too fast gets `403 challenge_required`, and a time in the future is ignored. |
 
 Answers:
 
@@ -130,15 +131,42 @@ Answers:
 | `400 invalid_email`, `disposable_email`, `invalid_channel`, `invalid_topics` and so on | Fix the input. |
 | `429 rate_limited` | Too many requests. See the `Retry-After` header. |
 
-If an address is already subscribed, Bydel sends it an "already subscribed" email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list.
+If an address is already subscribed, Bydel sends it an "already subscribed" email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list. When the signup came from an app, that email asks "was it you?": the **Yes, it was me** link shows the app its subscription, just as the confirmation link does for a new address.
+
+With confirmation switched off, one difference remains: an address that is waiting for confirmation, unsubscribed or marked mail as spam still has to confirm and gets `check_email`, while others get `done`. Keep confirmation on if that matters to you.
 
 Other public endpoints:
 
 - `GET {p}/v1/config` returns what a form needs to know: channels, topics, confirmation and Turnstile settings, wording and the hosted signup address.
 - `POST {p}/v1/events` records an anonymous prompt event from an app install, such as `prompt_shown`, `prompt_deferred`, `prompt_never`, `settings_opened` or `subscribed`. It uses a random `install_id`, never an email.
-- `POST {p}/v1/status` tells an app whether its `install_id` is subscribed. It never returns an email address.
+- `POST {p}/v1/status` tells an app how the sign-up its `install_id` made is doing. It never returns an email address, and until the person confirms through the email that sign-up sent, it answers `pending` for every address, whether or not it was on the list before.
+- `POST {p}/v1/unsubscribe` ends a sign-up from inside the app. See the next section.
 
 See the [API reference](18-api-reference.md) and the [client SDKs](17-client-sdks.md).
+
+## Let people unsubscribe from your app
+
+A signup that sends an `install_id` gets a `signup_token` back. It is the app's proof that it made that signup:
+
+```json
+{ "ok": true, "next": "check_email", "signup_token": "v1.news.0b6f7c1e-….signup.Wm9…" }
+```
+
+Store it with the `install_id`, and replace it whenever a new signup succeeds. For an "Unsubscribe" or "Cancel" button, send it back:
+
+```bash
+curl -X POST https://mail.example.com/p/news/v1/unsubscribe \
+  -H 'content-type: application/json' \
+  -d '{"signup_token":"v1.news.0b6f7c1e-….signup.Wm9…"}'
+```
+
+- If the person has confirmed, they are unsubscribed.
+- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups. Signing up again makes the link work again.
+- The answer is `200 {"ok":true}` for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets `400 invalid_token`.
+
+The token only ends what its own signup started. If someone types an address that is already subscribed, their token does nothing to that subscription, and the answer does not say so. Only the owner of the address can change that, by confirming the app from the email they get.
+
+An app has no token when the person finished signing up in the browser after a bot check, or signed up before you added this. Point them to the link in any email then.
 
 ## Add a checkbox to your own sign-up form
 

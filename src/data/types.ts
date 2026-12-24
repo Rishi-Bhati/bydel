@@ -134,6 +134,21 @@ export interface SubscriberRow {
   updated_at: string;
 }
 
+/** One app install's latest sign-up (migration 0023, design 16.8). */
+export interface InstallSignupRow {
+  project_id: string;
+  install_id: string;
+  signup_id: string;
+  next: "check_email" | "done";
+  channel: string;
+  subscriber_id: string | null;
+  confirm_hash: string | null;
+  confirm_shared: number;
+  proven_at: string | null;
+  withdrawn_at: string | null;
+  created_at: string;
+}
+
 export interface PageTextRow {
   project_id: string;
   page: string;

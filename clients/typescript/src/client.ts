@@ -14,6 +14,7 @@ import type {
   SubscribeParams,
   SubscribeResult,
   SyncResult,
+  UnsubscribeResult,
 } from "./types.js";
 
 const DAY_MS = 86_400_000;
@@ -144,6 +145,8 @@ export class Bydel {
   private data: StorageData;
   private initPromise: Promise<this>;
   private queueSeq = 0;
+  /** Counts sign-ups started or ended here, to spot a status reply that is older than the latest. */
+  private signupSeq = 0;
 
   readonly prompt: {
     shouldAsk: (ctx: { goodMoment: boolean }) => boolean;
@@ -238,6 +241,48 @@ export class Bydel {
 
   settingsOpened(): void {
     this.enqueueEvent("settings_opened");
+  }
+
+  /**
+   * Whether `unsubscribe()` has a sign-up to end. False for people who finished signing up in the
+   * browser or before the app could do this: point them to the link in any email instead.
+   */
+  canUnsubscribe(): boolean {
+    return this.data.signup_token !== null || this.data.queue.some((q) => q.kind === "subscribe");
+  }
+
+  /**
+   * End the sign-up this install made: unsubscribe, or withdraw it while it waits to be confirmed.
+   * Needs a connection; on failure nothing has changed and it can be called again.
+   */
+  async unsubscribe(): Promise<UnsubscribeResult> {
+    await this.initPromise;
+    if (!this.canUnsubscribe()) return { ok: false, error: "no_signup_token" };
+
+    const token = this.data.signup_token;
+    if (token) {
+      const res = await this.postJson("/v1/unsubscribe", { signup_token: token });
+      if (res.networkError) return { ok: false, error: "network_error" };
+      // Only a clear yes counts: a login page of some network must not read as "unsubscribed".
+      if (res.status !== 200 || res.body?.ok !== true) {
+        const error = typeof res.body?.error === "string" ? res.body.error : `http_${res.status}`;
+        const retryAfter = parseRetryAfterSeconds(res.body, res.headers, this.nowFn());
+        if (error === "invalid_token" && this.data.signup_token === token) {
+          this.data.signup_token = null;
+          await this.persistAsync();
+        }
+        return { ok: false, error, ...(retryAfter !== undefined ? { retryAfter } : {}) };
+      }
+    }
+    this.signupSeq += 1;
+    // A sign-up still waiting in the queue never reached the server: forget it here.
+    this.removeQueuedSubscribe();
+    this.data.state = "never";
+    this.data.signup_token = null;
+    this.data.challenge_pending = false;
+    this.data.pre_subscribe_state = null;
+    await this.persistAsync();
+    return { ok: true };
   }
 
   async sync(options?: { force?: boolean }): Promise<SyncResult> {
@@ -355,13 +400,14 @@ export class Bydel {
         this.data.state === "subscribed" ||
         this.data.challenge_pending
       ) {
+        const seq = this.signupSeq;
         const statusRes = await this.postJson("/v1/status", this.metaFields({
           install_id: this.data.install_id,
         }));
         if (!statusRes.networkError && statusRes.status === 200 && statusRes.body && statusRes.body.ok !== false) {
           statusOk = true;
           mutated = true;
-          this.reconcileStatus(statusRes.body);
+          if (seq === this.signupSeq) this.reconcileStatus(statusRes.body);
         } else if (!configOk) {
           error = statusRes.networkError
             ? statusRes.error
@@ -499,7 +545,9 @@ export class Bydel {
   }
 
   private applySubscribeSuccess(body: Record<string, unknown> | null, channel?: string): void {
+    this.signupSeq += 1;
     this.data.state = body?.next === "done" ? "subscribed" : "pending";
+    this.data.signup_token = typeof body?.signup_token === "string" ? body.signup_token : null;
     this.data.challenge_pending = false;
     this.data.pre_subscribe_state = null;
     if (typeof channel === "string") {
@@ -515,6 +563,14 @@ export class Bydel {
   private reconcileStatus(body: Record<string, unknown>): void {
     const serverState = body.state;
     const serverChannel = typeof body.channel === "string" || body.channel === null ? body.channel : undefined;
+    // The stored token ended with its sign-up, or was replaced by one finished in the browser.
+    if (
+      serverState === "unsubscribed" ||
+      serverState === "not_asked" ||
+      (this.data.challenge_pending && (serverState === "pending" || serverState === "subscribed"))
+    ) {
+      this.data.signup_token = null;
+    }
 
     if (serverState === "subscribed") {
       this.data.state = "subscribed";
@@ -533,8 +589,8 @@ export class Bydel {
       this.data.pre_subscribe_state = null;
     } else if (serverState === "not_asked") {
       if (this.data.state === "pending" && !this.data.queue.some((q) => q.kind === "subscribe")) {
+        // An open browser check outlives the earlier sign-up: keep asking until it is finished.
         this.data.state = "not_asked";
-        this.data.challenge_pending = false;
       }
     }
 

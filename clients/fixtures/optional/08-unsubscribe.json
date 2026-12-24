@@ -1,0 +1,422 @@
+{
+  "$schema": "../schema.json",
+  "suite": "unsubscribe",
+  "description": "Ending a sign-up from the app with its signup_token (SPEC §2.6 and §3.6). Optional: a client without unsubscribe() skips this suite.",
+  "cases": [
+    {
+      "id": "un-01-unsubscribe-after-subscribing",
+      "description": "The token from the last sign-up is kept, sent once, and forgotten; nobody is asked again.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888801"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "next": "check_email",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl"
+          }
+        },
+        { "method": "POST", "path": "/v1/unsubscribe", "status": 200, "body": {"ok": true} }
+      ],
+      "steps": [
+        { "call": "canUnsubscribe", "expect": false },
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": true, "next": "check_email", "queued": false }
+        },
+        { "call": "canUnsubscribe", "expect": true },
+        { "call": "unsubscribe", "expect": {"ok": true} },
+        { "call": "state", "expect": "never" },
+        { "call": "canUnsubscribe", "expect": false }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "bodySubset": { "email": "user@example.com" },
+          "bodyAbsentKeys": ["signup_token"]
+        },
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "bodySubset": { "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl" },
+          "bodyAbsentKeys": ["email", "install_id"]
+        }
+      ],
+      "expectFinalStorage": { "state": "never", "signup_token": null, "queue_length": 0 }
+    },
+    {
+      "id": "un-02-newer-sign-up-replaces-the-token",
+      "description": "Only the token of the newest sign-up is kept.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888802"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "88888888-8888-4888-8888-888888888802",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "next": "done",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl"
+          }
+        },
+        { "method": "POST", "path": "/v1/unsubscribe", "status": 200, "body": {"ok": true} }
+      ],
+      "steps": [
+        { "call": "subscribe", "args": {"email": "user@example.com"}, "expect": {"ok": true, "next": "done"} },
+        { "call": "unsubscribe", "expect": {"ok": true} }
+      ],
+      "expectRequests": [
+        { "method": "POST", "path": "/v1/subscribe" },
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "bodySubset": { "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl" },
+          "bodyAbsentKeys": ["email", "install_id"]
+        }
+      ],
+      "expectFinalStorage": { "state": "never", "signup_token": null }
+    },
+    {
+      "id": "un-03-older-server-without-tokens",
+      "description": "A server that sends no token leaves nothing to unsubscribe with, and no request is made.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888803"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [{"method": "POST", "path": "/v1/subscribe", "status": 200, "body": {"ok": true, "next": "check_email"}}],
+      "steps": [
+        { "call": "subscribe", "args": {"email": "user@example.com"}, "expect": {"ok": true} },
+        { "call": "canUnsubscribe", "expect": false },
+        { "call": "unsubscribe", "expect": {"ok": false, "error": "no_signup_token"} },
+        { "call": "state", "expect": "pending" }
+      ],
+      "expectRequests": [{"method": "POST", "path": "/v1/subscribe"}],
+      "expectFinalStorage": { "state": "pending", "signup_token": null }
+    },
+    {
+      "id": "un-04-offline-changes-nothing",
+      "description": "A failed request is reported and nothing changes, so the app can try again.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888804"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "88888888-8888-4888-8888-888888888804",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "POST", "path": "/v1/unsubscribe", "networkError": true },
+        { "method": "POST", "path": "/v1/unsubscribe", "status": 200, "body": {"ok": true} }
+      ],
+      "steps": [
+        { "call": "unsubscribe", "expect": {"ok": false, "error": "network_error"} },
+        { "call": "state", "expect": "subscribed" },
+        { "call": "canUnsubscribe", "expect": true },
+        { "call": "unsubscribe", "expect": {"ok": true} },
+        { "call": "state", "expect": "never" }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "bodySubset": { "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl" },
+          "bodyAbsentKeys": ["email", "install_id"]
+        },
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "bodySubset": { "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl" },
+          "bodyAbsentKeys": ["email", "install_id"]
+        }
+      ],
+      "expectFinalStorage": { "state": "never", "signup_token": null }
+    },
+    {
+      "id": "un-05-rate-limited",
+      "description": "A rate limit is reported with the time to wait.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888805"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "88888888-8888-4888-8888-888888888805",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "status": 429,
+          "headers": { "Retry-After": "120" },
+          "body": { "ok": false, "error": "rate_limited", "retry_after": 120 }
+        }
+      ],
+      "steps": [
+        { "call": "unsubscribe", "expect": {"ok": false, "error": "rate_limited", "retryAfter": 120} },
+        { "call": "state", "expect": "subscribed" }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "bodySubset": { "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl" },
+          "bodyAbsentKeys": ["email", "install_id"]
+        }
+      ],
+      "expectFinalStorage": {
+        "state": "subscribed",
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl"
+      }
+    },
+    {
+      "id": "un-06-refused-token-is-forgotten",
+      "description": "A token the server refuses is dropped; the state stays, because nothing was unsubscribed.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888806"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "88888888-8888-4888-8888-888888888806",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "signup_token": "nonsense",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "status": 400,
+          "body": { "ok": false, "error": "invalid_token" }
+        }
+      ],
+      "steps": [
+        { "call": "unsubscribe", "expect": {"ok": false, "error": "invalid_token"} },
+        { "call": "state", "expect": "subscribed" },
+        { "call": "canUnsubscribe", "expect": false }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/unsubscribe",
+          "bodySubset": { "signup_token": "nonsense" },
+          "bodyAbsentKeys": ["email", "install_id"]
+        }
+      ],
+      "expectFinalStorage": { "state": "subscribed", "signup_token": null }
+    },
+    {
+      "id": "un-07-queued-sign-up-is-dropped",
+      "description": "A sign-up still waiting for a connection is forgotten without a request.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888807"
+      },
+      "initialStorage": null,
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [{"method": "POST", "path": "/v1/subscribe", "networkError": true}],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": true, "next": "queued", "queued": true }
+        },
+        { "call": "canUnsubscribe", "expect": true },
+        { "call": "unsubscribe", "expect": {"ok": true} },
+        { "call": "state", "expect": "never" }
+      ],
+      "expectRequests": [{"method": "POST", "path": "/v1/subscribe"}],
+      "expectFinalStorage": { "state": "never", "signup_token": null, "queue_length": 0 }
+    },
+    {
+      "id": "un-08-token-ends-with-its-sign-up",
+      "description": "The token is dropped once the server says the sign-up is over.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888808"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "88888888-8888-4888-8888-888888888808",
+        "state": "pending",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": null,
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "GET", "path": "/v1/config", "status": 304 },
+        {
+          "method": "POST",
+          "path": "/v1/status",
+          "status": 200,
+          "body": { "ok": true, "state": "not_asked", "channel": null }
+        }
+      ],
+      "steps": [
+        { "call": "sync", "expect": {"ok": true} },
+        { "call": "state", "expect": "not_asked" },
+        { "call": "canUnsubscribe", "expect": false }
+      ],
+      "expectRequests": [
+        { "method": "GET", "path": "/v1/config" },
+        { "method": "POST", "path": "/v1/status", "bodyAbsentKeys": ["signup_token"] }
+      ],
+      "expectFinalStorage": { "state": "not_asked", "signup_token": null }
+    },
+    {
+      "id": "un-09-sign-up-finished-in-the-browser",
+      "description": "A sign-up finished in the browser replaced the one the token was for.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "88888888-8888-4888-8888-888888888809"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "88888888-8888-4888-8888-888888888809",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": true,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": null,
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        { "method": "GET", "path": "/v1/config", "status": 304 },
+        {
+          "method": "POST",
+          "path": "/v1/status",
+          "status": 200,
+          "body": { "ok": true, "state": "pending", "channel": "stable" }
+        }
+      ],
+      "steps": [{"call": "sync", "expect": {"ok": true}}, {"call": "canUnsubscribe", "expect": false}],
+      "expectRequests": [{"method": "GET", "path": "/v1/config"}, {"method": "POST", "path": "/v1/status"}],
+      "expectFinalStorage": { "challenge_pending": false, "signup_token": null }
+    }
+  ]
+}

@@ -212,8 +212,9 @@ paths:
       operationId: getStatus
       summary: Check install subscription status and update platform metadata
       description: |
-        Looks up subscription status by random `install_id` and records the latest observed
-        platform, version, and build channel. Never returns an email address or subscriber name.
+        Looks up the sign-up a random `install_id` made and, once its address is confirmed, records the latest
+        observed platform, version, and build channel. Never returns an email address or subscriber name, and
+        until the address's owner confirms, never says whether the address was already on the list.
       requestBody:
         required: true
         content:
@@ -229,6 +230,62 @@ paths:
                 $ref: "#/components/schemas/StatusResponse"
         "400":
           description: Validation error (`invalid_body`, `invalid_install_id`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Request origin not allowed (`origin_not_allowed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found (`unknown_project`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded (`rate_limited`)
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateLimitedResponse"
+        "503":
+          description: Project paused (`project_paused`) or temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/unsubscribe:
+    post:
+      operationId: unsubscribe
+      summary: End the sign-up a token stands for
+      description: |
+        Unsubscribes a confirmed sign-up, or withdraws one that is still waiting for confirmation.
+        Every token this project issued gets the same reply, also when it was used before or its sign-up is gone.
+        A token never ends a subscription that another sign-up started.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UnsubscribeRequest"
+      responses:
+        "200":
+          description: Done, or nothing left to do
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation error (`invalid_body`, `invalid_token`)
           content:
             application/json:
               schema:
@@ -578,6 +635,7 @@ components:
         - invalid_channel
         - invalid_topics
         - invalid_platform
+        - invalid_token
         - signup_closed
         - origin_not_allowed
         - challenge_required
@@ -775,6 +833,10 @@ components:
           type: ["string", "null"]
         hp:
           type: ["string", "null"]
+        elapsed_ms:
+          type: ["integer", "null"]
+          minimum: 0
+          description: Time between showing the form and submitting it, measured on the visitor's device. Preferred over `started_at`.
         started_at:
           type: ["integer", "null"]
 
@@ -788,6 +850,17 @@ components:
         next:
           type: string
           enum: ["check_email", "done"]
+        signup_token:
+          type: string
+          description: Proof of this sign-up for `/v1/unsubscribe`. Present when the request had an `install_id`.
+
+    UnsubscribeRequest:
+      type: object
+      required: ["signup_token"]
+      properties:
+        signup_token:
+          type: string
+          maxLength: 512
 
     EventRequest:
       type: object

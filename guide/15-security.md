@@ -96,6 +96,7 @@ Bydel enforces layered rate limits on every public endpoint without storing raw 
 | `POST /v1/subscribe` (no Turnstile token) | 10 | 300 |
 | `POST /v1/subscribe` (with Turnstile token) | 30 | 300 |
 | `POST /v1/events`, `/v1/status`, `GET /v1/config` | 120 | 2,000 |
+| `POST /v1/unsubscribe` | 60 | 2,000 |
 | Instance-wide per-IP public bucket (`global:public`) | 300 across all projects | — |
 | Hosted `/subscribe` page | 120 | 6,000 |
 | Hosted confirm / manage / unsubscribe `GET` | 60 | 6,000 |
@@ -105,7 +106,8 @@ Bydel enforces layered rate limits on every public endpoint without storing raw 
 Additional built-in protections:
 
 - **Confirmation throttle**: at most 1 confirmation email per address per project per 24 hours, and at most 3 per address across the whole instance per 24 hours.
-- **Honeypot (`hp`) and timing (`started_at`)**: submissions that fill the hidden `hp` field or arrive faster than `min_submit_ms` (default 1,500 ms) are rejected silently.
+- **Honeypot (`hp`) and timing (`elapsed_ms`)**: submissions that fill the hidden `hp` field or took less than `min_submit_ms` (default 1,500 ms) to fill in are rejected silently. A form that sends only `started_at`, a time from the visitor's own clock, is never rejected silently: if it looks too fast, the visitor is asked for a bot check.
+- **Nobody can look up an address**: signing an address up, checking that signup with `/v1/status` and ending it with `/v1/unsubscribe` answer the same whether or not the address was on your list. Only when its owner clicks the link that signup sent does the app that made it see the real state. With confirmation switched off, `next` still shows which addresses must confirm first.
 - **Disposable emails**: known throwaway-address domains are blocked (`400 disposable_email`). Manage extra domains under `Instance` security settings (`/api/admin/security/disposable-domains`).
 - **Allowed websites (CORS)**: browser signups from unlisted origins are rejected (`403 origin_not_allowed`) and logged on the project's **Integrate** screen.
 - **Monitoring**: **Project → Security** shows hourly signups, confirmations, confirmation rate drops, blocked requests by reason, and plain-English anomaly alerts.

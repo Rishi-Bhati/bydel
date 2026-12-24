@@ -7,9 +7,11 @@ import f04 from "../clients/fixtures/04-errors-and-challenge.json";
 import f05 from "../clients/fixtures/05-offline-queue-and-retry.json";
 import f06 from "../clients/fixtures/06-storage-migration.json";
 import f07 from "../clients/fixtures/07-privacy-and-clock.json";
+import f08 from "../clients/fixtures/optional/08-unsubscribe.json";
 import { DEFAULT_PROJECT_CONFIG, type ProjectConfig } from "../src/config";
 import { setManualAttackMode } from "../src/attack-mode";
 import { addProjectHost, createProject, scope } from "../src/data";
+import { DEFAULT_RATE_LIMIT_TIERS } from "../src/ratelimit";
 import { setupTestDb } from "./helpers";
 
 interface FixtureServerSpec {
@@ -37,7 +39,7 @@ interface FixtureCase {
   steps: { call: string; args?: Record<string, unknown> }[];
 }
 
-const ALL_SUITES = [f01, f02, f03, f04, f05, f06, f07] as unknown as {
+const ALL_SUITES = [f01, f02, f03, f04, f05, f06, f07, f08] as unknown as {
   suite: string;
   cases: FixtureCase[];
 }[];
@@ -54,6 +56,7 @@ async function seedFixtureProject(
     env.DB.prepare("DELETE FROM subscriber_topics WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM subscriber_platforms WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM subscriber_installs WHERE project_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM install_signups WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM install_events WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM mail_outbox WHERE project_id = ?").bind(id),
     env.DB.prepare("DELETE FROM blocked_origins WHERE project_id = ?").bind(id),
@@ -100,13 +103,13 @@ async function seedFixtureProject(
   });
 }
 
-describe("clients/fixtures server contract conformance (all 53 fixtures)", () => {
+describe("clients/fixtures server contract conformance (all 64 fixtures)", () => {
   beforeEach(async () => {
     await setupTestDb();
   });
 
-  it("accounts for all 53 fixtures across the 7 suites", () => {
-    expect(ALL_CASES).toHaveLength(53);
+  it("accounts for all 55 shared and 9 optional fixtures", () => {
+    expect(ALL_CASES).toHaveLength(55 + 9);
     const withServer = ALL_CASES.filter((c) => c.server.length > 0);
     expect(withServer.length).toBeGreaterThan(20);
   });
@@ -270,6 +273,40 @@ describe("clients/fixtures server contract conformance (all 53 fixtures)", () =>
           } else {
             expect(body.ok, fc.id).toBe(true);
             expect(body.next, fc.id).toBe(spec.body?.next);
+            // Extra fields are only what the spec allows (§2.2).
+            expect(Object.keys(body).sort(), fc.id).toEqual(["next", "ok", "signup_token"]);
+          }
+          continue;
+        }
+
+        // --- POST /v1/unsubscribe ---
+        if (spec.method === "POST" && spec.path.endsWith("/v1/unsubscribe")) {
+          const post = (path: string, payload: Record<string, unknown>): Promise<Response> =>
+            SELF.fetch(`${base.origin}${path}`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+              body: JSON.stringify(payload),
+            });
+          let token = "nonsense";
+          if (!expectedError) {
+            const signup = await post(spec.path.replace("/unsubscribe", "/subscribe"), {
+              email: "user@example.com",
+              install_id: installId,
+            });
+            token = ((await signup.json()) as { signup_token: string }).signup_token;
+          } else if (expectedError === "rate_limited") {
+            for (let i = 0; i < DEFAULT_RATE_LIMIT_TIERS.unsubscribe.perIpProject; i++) {
+              await post(spec.path, { signup_token: token });
+            }
+          }
+          const res = await post(spec.path, { signup_token: token });
+          expect(res.status, fc.id).toBe(expectedStatus);
+          const body = (await res.json()) as Record<string, unknown>;
+          if (expectedError === "rate_limited") {
+            expect(Number(res.headers.get("retry-after")), fc.id).toBeGreaterThan(0);
+            expect(body.error, fc.id).toBe(expectedError);
+          } else {
+            expect(body, fc.id).toEqual(spec.body);
           }
           continue;
         }

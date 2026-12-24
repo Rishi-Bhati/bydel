@@ -22,4 +22,5 @@ export type {
   SyncResult,
   Topic,
   TurnstileConfig,
+  UnsubscribeResult,
 } from "./types.js";

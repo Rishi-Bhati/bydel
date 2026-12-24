@@ -15,6 +15,7 @@ import {
   getInstance,
   getInstanceDefaults,
   isSuppressed,
+  isWithdrawnConfirmHash,
   LIMITS,
   normalizeEmail,
   normalizeName,
@@ -60,12 +61,19 @@ import {
   DEFAULT_RATE_LIMIT_TIERS,
   releaseConfirmationThrottle,
 } from "../ratelimit";
+import {
+  installState,
+  prepareInstallSignup,
+  heldConfirmation,
+  SIGNUP_PENDING_MS,
+  SIGNUP_TTL_MS,
+  type InstallSignup,
+} from "../install-signups";
 import { getProjectAttackModeStatus, recordSignupAndEvaluateAttackMode } from "../attack-mode";
 import { isBlockedDisposableEmail } from "../disposable";
 import {
   isSuspiciousSignup,
-  isTimingTooFast,
-  parseStartedAt,
+  readSignupTiming,
   resolveAllowedTurnstileHostnames,
   verifyTurnstileToken,
 } from "../turnstile";
@@ -83,12 +91,11 @@ import {
   parseConfirmToken,
   parseLinkToken,
   parseReconfirmToken,
+  parseSignupToken,
   randomNonce,
 } from "../tokens";
 import { EMBED_V1_JS } from "../../embed/v1-bundle";
 
-const DAY_MS = 86_400_000;
-const CONFIRM_TTL_MS = 7 * DAY_MS;
 const TOKEN_MAX = 512;
 const INSTALL_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
 const PLATFORM_RE = /^[a-z0-9][a-z0-9_-]{0,19}$/;
@@ -160,6 +167,31 @@ export function runMailTask(env: Env, ctx: ExecutionContext | undefined, task: (
     return Promise.resolve();
   }
   return task().then(() => undefined);
+}
+
+/**
+ * Work whose size depends on whether the address is known. In production it starts after the reply is
+ * ready, so the time a reply takes says nothing about the address. It gets a second try, because
+ * nobody is left to tell when it fails; every step is safe to run again.
+ */
+async function afterReply(
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  db: ProjectScope,
+  endpoint: string,
+  task: () => Promise<unknown>,
+): Promise<void> {
+  if (!ctx || env.ENVIRONMENT !== "production") {
+    await task();
+    return;
+  }
+  ctx.waitUntil(
+    Promise.resolve()
+      .then(task)
+      .catch(task)
+      .catch(() => db.recordPublicRequest({ endpoint, result: "server_error" }))
+      .catch(() => {}),
+  );
 }
 
 export async function handlePublic(
@@ -253,6 +285,11 @@ export async function handlePublic(
       return statusV1(request, env, db, resolved, cors.headers);
     }
 
+    if (path === "/v1/unsubscribe") {
+      if (method !== "POST") return withHeaders(methodNotAllowed(["POST"]), cors.headers);
+      return unsubscribeV1(request, env, url, db, resolved, cors.headers, ctx);
+    }
+
     return withHeaders(fail("not_found", 404), cors.headers);
   }
 
@@ -338,6 +375,7 @@ function v1EndpointName(path: string): string {
   if (path === "/v1/subscribe") return "subscribe";
   if (path === "/v1/events") return "events";
   if (path === "/v1/status") return "status";
+  if (path === "/v1/unsubscribe") return "unsubscribe";
   return path.replace(/^\/v1\//, "") || "unknown";
 }
 
@@ -768,7 +806,7 @@ export async function issueConfirmation(env: Env, projectId: string, subscriberI
   return {
     token: await newConfirmToken(env, projectId, subscriberId, nonce),
     hash: await nonceHash(nonce),
-    expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
+    expiresAt: new Date(Date.now() + SIGNUP_TTL_MS).toISOString(),
   };
 }
 
@@ -953,6 +991,8 @@ async function deliverAlreadySubscribed(
   url: URL,
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
+  /** Set when an app signed this address up: clicking it tells the app that the address is theirs. */
+  confirmUrl: string | null,
 ): Promise<boolean> {
   const wordmark = resolved.config.brand.wordmark || "Bydel";
   const footerAddress = resolved.config.brand.footer_address || (await mailConfig(env)).footerAddress;
@@ -962,10 +1002,19 @@ async function deliverAlreadySubscribed(
   });
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
-    body: `This address is already on the ${wordmark} list. You can change what you get at any time.`,
-    actionLabel: "Manage preferences",
-    actionUrl: manageUrl,
-    footnote: "You can unsubscribe from the preferences page at any time.",
+    ...(confirmUrl
+      ? {
+          body: `This address is already on the ${wordmark} list. If you just signed up in an app, confirm it was you: the app can then show your subscription and end it for you. If it was not you, ignore this email and nothing changes.`,
+          actionLabel: "Yes, it was me",
+          actionUrl: confirmUrl,
+          footnote: `This link works for 7 days. To change what you get or unsubscribe: ${manageUrl}`,
+        }
+      : {
+          body: `This address is already on the ${wordmark} list. You can change what you get at any time.`,
+          actionLabel: "Manage preferences",
+          actionUrl: manageUrl,
+          footnote: "You can unsubscribe from the preferences page at any time.",
+        }),
     footerAddress,
     reason: `This address is on the ${wordmark} newsletter list.`,
   });
@@ -1065,7 +1114,9 @@ async function subscribeV1(
   const noJsForm = parsed ? isNoJsFormRequest(request, parsed.isForm) : false;
 
   const respondNoJs = async (
-    outcome: { ok: true; next: "check_email" | "done" } | { ok: false; error: string; status: number },
+    outcome:
+      | { ok: true; next: "check_email" | "done" }
+      | { ok: false; error: string; status: number; formUrl?: string },
   ): Promise<Response> => {
     const redirectTo = str(parsed?.body?.redirect_to, 1000);
     const referer = request.headers.get("referer") ?? "";
@@ -1093,7 +1144,7 @@ async function subscribeV1(
         heading: "Could not subscribe",
         body: lookupSubscribeErrorMessage(outcome.error) ?? "Check your details and try again.",
         actionLabel: "Back to signup form",
-        actionHref: `${resolved.basePath}/subscribe`,
+        actionHref: outcome.formUrl ?? `${resolved.basePath}/subscribe`,
       }),
       outcome.status,
     );
@@ -1108,7 +1159,10 @@ async function subscribeV1(
     version: string | null = null,
   ): Promise<Response> => {
     await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: code });
-    if (noJsForm) return respondNoJs({ ok: false, error: code, status });
+    if (noJsForm) {
+      const formUrl = typeof extra.challenge_url === "string" ? extra.challenge_url : undefined;
+      return respondNoJs({ ok: false, error: code, status, ...(formUrl ? { formUrl } : {}) });
+    }
     const message = lookupSubscribeErrorMessage(code) ?? "Check your details and try again.";
     return json({ ok: false, error: code, message, ...extra }, status, { ...corsHeaders, ...extraHeaders });
   };
@@ -1279,21 +1333,25 @@ async function subscribeV1(
     }
   }
 
+  // Every success carries the same fields for the same request, whatever the address is (16.8).
+  const prepared = installId ? await prepareInstallSignup(env, db, installId, email) : null;
+  const signup = prepared?.signup ?? null;
+  const succeed = async (next: "check_email" | "done", result: string = next): Promise<Response> => {
+    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result });
+    if (noJsForm) return respondNoJs({ ok: true, next });
+    return json({ ok: true, next, ...(prepared ? { signup_token: prepared.token } : {}) }, 200, corsHeaders);
+  };
+
   // Honeypot: fake success without DB write, Turnstile verify, or mail (17.3, S2)
   if (typeof body.hp === "string" && body.hp.trim().length > 0) {
-    const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
-    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "honeypot" });
-    if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
-    return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+    return succeed(baseConfirmRequired ? "check_email" : "done", "honeypot");
   }
 
-  // Timing check: fake success when web form submitted faster than min_submit_ms (17.3, S2)
-  const startedAt = parseStartedAt(body.started_at);
-  if (isTimingTooFast(startedAt, resolved.config)) {
-    const fakeNext: "check_email" | "done" = baseConfirmRequired ? "check_email" : "done";
-    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: "timing_rejected" });
-    if (noJsForm) return respondNoJs({ ok: true, next: fakeNext });
-    return json({ ok: true, next: fakeNext }, 200, corsHeaders);
+  // Timing check: fake success when the form was submitted faster than min_submit_ms (17.3, S2).
+  // Only a measured time may do that; a comparison with the visitor's clock leads to a bot check below.
+  const timing = readSignupTiming(body, resolved.config);
+  if (timing === "too_fast") {
+    return succeed(baseConfirmRequired ? "check_email" : "done", "timing_rejected");
   }
 
   // Security audit #11: enforce the verification-independent project-overall tier BEFORE
@@ -1378,12 +1436,14 @@ async function subscribeV1(
   // Turnstile enforcement (17.3, 17.4, S2):
   // - mode "always" or active attack mode -> verified token required
   // - mode "suspicious" -> verified token required when risk check flags the request or a bad token was supplied
+  // - any mode, form timing looks too fast but may be a wrong clock -> verified token, or the hosted
+  //   page, which times the form with our own clock
   const turnstileMode = resolved.config.turnstile?.mode ?? "off";
   const suspicious =
     turnstileMode === "suspicious" &&
     isSuspiciousSignup({
       consentSource,
-      startedAt,
+      timing,
       ipProjectCount: rl.ipProjectCount,
       ipProjectLimit: rl.ipProjectLimit,
       attackStatus,
@@ -1391,7 +1451,11 @@ async function subscribeV1(
     });
   const badTokenInSuspicious = turnstileMode === "suspicious" && Boolean(turnstileToken) && !turnstileVerified;
   const turnstileRequired =
-    turnstileMode === "always" || attackStatus.active || suspicious || badTokenInSuspicious;
+    turnstileMode === "always" ||
+    attackStatus.active ||
+    suspicious ||
+    badTokenInSuspicious ||
+    timing === "unclear";
   if (turnstileRequired && !turnstileVerified) {
     const params = new URLSearchParams({ email, from: consentSource });
     if (installId) params.set("install_id", installId);
@@ -1401,136 +1465,238 @@ async function subscribeV1(
     return failSubscribe("challenge_required", 403, { challenge_url: challengeUrl }, {}, platform, version);
   }
 
-  // Global suppression check (anti-enumeration + rule 11.4.7)
-  if (await isSuppressed(env, email)) {
-    const silentNext: "check_email" | "done" = confirmRequired ? "check_email" : "done";
-    await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: silentNext });
-    if (noJsForm) return respondNoJs({ ok: true, next: silentNext });
-    return json({ ok: true, next: silentNext }, 200, corsHeaders);
-  }
-
   const at = now();
-  const [existing, pageTextRows] = await Promise.all([
-    db.subscriberByEmail(email),
-    db.listPageTexts(),
-  ]);
   const resolvedTexts = resolvePageTexts(
-    pageTextRows,
+    await db.listPageTexts(),
     resolved.config.brand.wordmark,
     hasReleaseCategories(categories),
   );
-  const consentTextVersion = await computeConsentTextVersion(resolvedTexts, resolved.config.brand);
-  let next: "check_email" | "done" = confirmRequired ? "check_email" : "done";
-  let subscriberId: string;
+  const signupRequest: SignupRequest = {
+    email,
+    name,
+    channel,
+    signupBuild,
+    observed,
+    platform,
+    version,
+    storedSource,
+    consentSource,
+    consentTextVersion: await computeConsentTextVersion(resolvedTexts, resolved.config.brand),
+    optedOutTopics,
+    signup,
+    at,
+  };
 
-  if (existing) {
-    subscriberId = existing.id;
-    if (confirmRequired) {
-      next = "check_email";
-      if (existing.status === "pending") {
-        await refreshPending(env, url, db, resolved, existing, at, execCtx);
-      } else if (existing.status === "subscribed") {
-        await refreshSubscribed(env, url, db, resolved, existing, at, execCtx);
-      } else if (existing.status === "unsubscribed" || existing.status === "complained") {
-        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion, execCtx);
-      }
-      // bounced: silent accept, no mail
-    } else {
-      // Single opt-in (11.5)
-      if (existing.status === "pending") {
-        // Never auto-promote a pending row on single opt-in: preserves Rule 11.4.7
-        // (prevents two-step bypass after restartSubscription) and 11.5 ("turning confirmation
-        // off does not subscribe pending rows; they still need their click, or expire").
-        await refreshPending(env, url, db, resolved, existing, at, execCtx);
-        next = "check_email";
-      } else if (existing.status === "subscribed") {
-        // Section 11.5: confirmation off + already subscribed -> nothing changes, no email
-        next = "done";
-      } else if (existing.status === "unsubscribed" || existing.status === "complained") {
-        // Rule 11.4.7: previously unsubscribed/complained MUST re-confirm via email
-        await restartSubscription(env, url, db, resolved, existing, at, consentSource, consentTextVersion, execCtx);
-        next = "check_email";
-      } else {
-        // bounced: silent accept, no mail
-        next = "done";
-      }
-    }
-  } else {
-    subscriberId = uuid();
-    if (confirmRequired) {
-      next = "check_email";
-      const confirmation = await issueConfirmation(env, resolved.project.id, subscriberId);
-      await db.createSubscriber({
-        id: subscriberId,
-        email,
-        name,
-        status: "pending",
+  // Double opt-in: the reply is settled before the address is looked up.
+  if (confirmRequired) {
+    if (signup) {
+      await db.startInstallSignup({
+        installId: signup.installId,
+        signupId: signup.signupId,
+        next: "check_email",
         channel,
-        signupBuildChannel: signupBuild,
-        source: storedSource,
-        signupVersion: version,
-        confirmHash: confirmation.hash,
-        confirmExpiresAt: confirmation.expiresAt,
-        consentMethod: "double_opt_in",
-        consentSource,
-        consentAt: null,
-        consentTextVersion,
+        subscriberId: signup.ownSubscriberId,
+        proven: signup.ownSubscriberId !== null,
         at,
       });
-      const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
-      if (!ready.ok) {
-        await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
-      } else {
-        const throttle = await checkConfirmationThrottle(env, resolved.project.id, email);
-        if (throttle.allowed) {
-          await runMailTask(env, execCtx, async () => {
-            const sent = await deliverConfirmation(env, url, resolved, email, confirmation.token, subscriberId);
-            if (!sent) await releaseConfirmationThrottle(env, throttle.token);
-          });
-        }
-      }
-    } else {
-      next = "done";
-      await db.createSubscriber({
-        id: subscriberId,
-        email,
-        name,
-        status: "subscribed",
-        channel,
-        signupBuildChannel: signupBuild,
-        source: storedSource,
-        signupVersion: version,
-        confirmHash: null,
-        confirmExpiresAt: null,
-        confirmedAt: at,
-        consentMethod: "single_opt_in",
-        consentSource,
-        consentAt: at,
-        consentTextVersion,
-        at,
-      });
-      await runMailTask(env, execCtx, () =>
-        deliverWelcomeIfEnabled(env, url, resolved, email, subscriberId, name),
-      );
     }
-
-    if (optedOutTopics !== null) {
-      await db.setSubscriberOptedOutTopics(subscriberId, optedOutTopics, at);
-    }
-    if (platform) {
-      await db.touchPlatform(subscriberId, platform, version, observed, at);
-    }
-    if (installId) {
-      await db.linkInstall(installId, subscriberId, platform, version, observed, at);
-    }
-    if (!confirmRequired) {
-      await onSubscriberConfirmed(env, resolved.project.id, subscriberId, at);
-    }
+    const response = await succeed("check_email");
+    await afterReply(env, execCtx, db, "subscribe", () => signUpWithConfirmation(env, url, db, resolved, signupRequest));
+    return response;
   }
 
-  await db.recordPublicRequest({ endpoint: "subscribe", platform, version, result: next });
-  if (noJsForm) return respondNoJs({ ok: true, next });
-  return json({ ok: true, next }, 200, corsHeaders);
+  return succeed(await signUpDirectly(env, url, db, resolved, signupRequest, execCtx));
+}
+
+interface SignupRequest {
+  email: string;
+  name: string | null;
+  channel: string;
+  signupBuild: BuildChannel;
+  observed: ObservedBuildChannel;
+  platform: string | null;
+  version: string | null;
+  storedSource: string;
+  consentSource: ConsentSource;
+  consentTextVersion: string | null;
+  optedOutTopics: string[] | null;
+  signup: InstallSignup | null;
+  at: string;
+}
+
+/** Double opt-in. Returns nothing: the caller has already answered `check_email`, whatever happens here. */
+async function signUpWithConfirmation(
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+  req: SignupRequest,
+): Promise<void> {
+  // Global suppression check (rule 11.4.7).
+  if (await isSuppressed(env, req.email)) return;
+  const existing = await db.subscriberByEmail(req.email);
+  if (existing?.status === "pending") {
+    return refreshPending(env, url, db, resolved, existing, req.at, undefined, req.signup);
+  }
+  if (existing?.status === "subscribed") {
+    return refreshSubscribed(env, url, db, resolved, existing, req.at, req.signup);
+  }
+  if (existing?.status === "unsubscribed" || existing?.status === "complained") {
+    return restartSubscription(
+      env,
+      url,
+      db,
+      resolved,
+      existing,
+      req.at,
+      req.consentSource,
+      req.consentTextVersion,
+      undefined,
+      req.signup,
+    );
+  }
+  if (existing) return; // bounced: silent accept, no mail
+
+  const subscriberId = uuid();
+  const confirmation = await issueConfirmation(env, resolved.project.id, subscriberId);
+  await createSignupSubscriber(db, subscriberId, req, {
+    status: "pending",
+    confirmHash: confirmation.hash,
+    confirmExpiresAt: confirmation.expiresAt,
+    consentMethod: "double_opt_in",
+    consentAt: null,
+  });
+  if (req.signup) {
+    await db.attachInstallSignup(req.signup.signupId, {
+      subscriberId,
+      confirmHash: confirmation.hash,
+      shared: false,
+    });
+  }
+  const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
+  if (!ready.ok) {
+    await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
+    return;
+  }
+  const throttle = await checkConfirmationThrottle(env, resolved.project.id, req.email);
+  if (!throttle.allowed) return;
+  const sent = await deliverConfirmation(env, url, resolved, req.email, confirmation.token, subscriberId);
+  if (!sent) await releaseConfirmationThrottle(env, throttle.token);
+}
+
+/**
+ * Single opt-in (11.5). Whoever unsubscribed, complained or is still pending has to confirm by email
+ * (rule 11.4.7), and is told so: the accepted trade-off of turning confirmation off (17.2). Within
+ * each answer, the install learns nothing more.
+ */
+async function signUpDirectly(
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+  req: SignupRequest,
+  execCtx?: ExecutionContext,
+): Promise<"check_email" | "done"> {
+  const { signup, at } = req;
+  const startSignup = async (
+    next: "check_email" | "done",
+    subscriberId: string | null,
+    proven: boolean,
+  ): Promise<void> => {
+    if (!signup) return;
+    const { installId, signupId } = signup;
+    await db.startInstallSignup({ installId, signupId, next, channel: req.channel, subscriberId, proven, at });
+  };
+
+  const suppressed = await isSuppressed(env, req.email);
+  const existing = suppressed ? null : await db.subscriberByEmail(req.email);
+  if (suppressed || existing?.status === "bounced") {
+    await startSignup("done", null, false);
+    return "done"; // silent accept, no mail
+  }
+  if (existing?.status === "subscribed") {
+    // Nothing changes, no email. The install may follow the subscription but did not start it.
+    await startSignup("done", existing.id, signup?.ownSubscriberId === existing.id);
+    return "done";
+  }
+  if (existing) {
+    await startSignup("check_email", null, false);
+    if (existing.status === "pending") {
+      // Never auto-promote a pending row on single opt-in: preserves rule 11.4.7 (prevents a two-step
+      // bypass after restartSubscription) and 11.5 ("turning confirmation off does not subscribe
+      // pending rows; they still need their click, or expire").
+      await refreshPending(env, url, db, resolved, existing, at, execCtx, signup);
+    } else {
+      await restartSubscription(
+        env,
+        url,
+        db,
+        resolved,
+        existing,
+        at,
+        req.consentSource,
+        req.consentTextVersion,
+        execCtx,
+        signup,
+      );
+    }
+    return "check_email";
+  }
+
+  const subscriberId = uuid();
+  await createSignupSubscriber(db, subscriberId, req, {
+    status: "subscribed",
+    confirmHash: null,
+    confirmExpiresAt: null,
+    confirmedAt: at,
+    consentMethod: "single_opt_in",
+    consentAt: at,
+  });
+  await startSignup("done", subscriberId, true);
+  if (signup) {
+    await db.linkInstall(signup.installId, subscriberId, req.platform, req.version, req.observed, at);
+  }
+  await runMailTask(env, execCtx, () =>
+    deliverWelcomeIfEnabled(env, url, resolved, req.email, subscriberId, req.name),
+  );
+  await onSubscriberConfirmed(env, resolved.project.id, subscriberId, at);
+  return "done";
+}
+
+async function createSignupSubscriber(
+  db: ProjectScope,
+  id: string,
+  req: SignupRequest,
+  consent: Pick<
+    Parameters<ProjectScope["createSubscriber"]>[0],
+    "status" | "confirmHash" | "confirmExpiresAt" | "confirmedAt" | "consentMethod" | "consentAt"
+  >,
+): Promise<void> {
+  await db.createSubscriber({
+    id,
+    email: req.email,
+    name: req.name,
+    channel: req.channel,
+    signupBuildChannel: req.signupBuild,
+    source: req.storedSource,
+    signupVersion: req.version,
+    consentSource: req.consentSource,
+    consentTextVersion: req.consentTextVersion,
+    at: req.at,
+    ...consent,
+  });
+  if (req.optedOutTopics !== null) await db.setSubscriberOptedOutTopics(id, req.optedOutTopics, req.at);
+  if (req.platform) await db.touchPlatform(id, req.platform, req.version, req.observed, req.at);
+  if (req.signup) {
+    await db.recordInstallEvent({
+      installId: req.signup.installId,
+      event: "subscribed",
+      platform: req.platform,
+      version: req.version,
+      buildChannel: req.observed,
+      at: req.at,
+    });
+  }
 }
 
 export async function refreshPending(
@@ -1541,17 +1707,47 @@ export async function refreshPending(
   subscriber: SubscriberRow,
   at: string,
   execCtx?: ExecutionContext,
+  signup?: InstallSignup | null,
 ): Promise<void> {
+  const outstanding = subscriber.confirm_hash;
+  // The same install signing up again keeps its hold on the link it already caused to be sent.
+  const held = heldConfirmation(signup, subscriber.id);
+  const heldIsShared = signup?.previous?.confirm_shared === 1;
+
   const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
   if (!ready.ok) {
     await recordConfirmDeliveryFailure(env, db, resolved.project.id, ready.error || ready.code);
+  }
+  const throttle = ready.ok ? await checkConfirmationThrottle(env, resolved.project.id, subscriber.email) : null;
+  if (!throttle?.allowed) {
+    // No new email, so this sign-up depends on the one already sent. If that sign-up was withdrawn,
+    // its link has to work again: otherwise signing up and withdrawing every day would keep the
+    // address's owner from ever getting a working link.
+    const revived = await db.reviveWithdrawnConfirmation(subscriber.id, at);
+    const link = revived ?? held;
+    if (signup && link) {
+      await db.attachInstallSignup(signup.signupId, {
+        subscriberId: subscriber.id,
+        confirmHash: link,
+        shared: !revived && heldIsShared,
+      });
+    }
+    if (outstanding && !revived && outstanding !== held) await db.shareConfirmation(subscriber.id, outstanding);
     return;
   }
-  const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
-  if (!throttle.allowed) return;
 
   const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
   await db.updatePendingConfirmation(subscriber.id, null, confirmation.hash, confirmation.expiresAt, at);
+  if (signup) {
+    // The new link replaces the old one. Whoever waited on that one now needs this one, so only a
+    // sign-up nobody else depended on may be withdrawn.
+    const nobodyWaiting = isWithdrawnConfirmHash(outstanding) || confirmExpired(subscriber);
+    await db.attachInstallSignup(signup.signupId, {
+      subscriberId: subscriber.id,
+      confirmHash: confirmation.hash,
+      shared: !nobodyWaiting && (held !== outstanding || heldIsShared),
+    });
+  }
   await runMailTask(env, execCtx, async () => {
     const sent = await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
     if (!sent) await releaseConfirmationThrottle(env, throttle.token);
@@ -1565,18 +1761,44 @@ async function refreshSubscribed(
   resolved: ResolvedProject,
   subscriber: SubscriberRow,
   at: string,
-  execCtx?: ExecutionContext,
+  signup: InstallSignup | null,
 ): Promise<void> {
   await db.refreshSubscribedSubscriber(subscriber.id, null, at);
+  // The app that signed up is told `pending`, as for a new address. Its email carries a link that ends
+  // the wait the same way. An install already known to be this person's needs none.
+  const waiting = signup && !signup.ownSubscriberId ? signup : null;
+  const attach = async (confirmHash: string, shared: boolean): Promise<void> => {
+    if (waiting) await db.attachInstallSignup(waiting.signupId, { subscriberId: subscriber.id, confirmHash, shared });
+  };
+  const outcome = await mailAlreadySubscribed(env, url, resolved, subscriber, waiting ? attach : null);
+  const held = heldConfirmation(waiting, subscriber.id);
+  if (outcome === "not_sent" && held) await attach(held, waiting?.previous?.confirm_shared === 1);
+}
+
+/**
+ * "You're already subscribed", with the person's own preferences link. At most one a day (17.2). With
+ * `attach`, also a confirmation link, whose hash is passed to it before the email goes out.
+ */
+async function mailAlreadySubscribed(
+  env: Env,
+  url: URL,
+  resolved: ResolvedProject,
+  subscriber: SubscriberRow,
+  attach: ((confirmHash: string, shared: boolean) => Promise<void>) | null,
+): Promise<"mailed" | "not_sent"> {
   const ready = await canSendImmediateCategory(env, resolved.project.id, "already_subscribed");
-  if (!ready.ok) return;
+  if (!ready.ok) return "not_sent";
   const throttle = await checkConfirmationThrottle(env, resolved.project.id, subscriber.email);
-  if (throttle.allowed) {
-    await runMailTask(env, execCtx, async () => {
-      const sent = await deliverAlreadySubscribed(env, url, resolved, subscriber);
-      if (!sent) await releaseConfirmationThrottle(env, throttle.token);
-    });
+  if (!throttle.allowed) return "not_sent";
+  let confirmUrl: string | null = null;
+  if (attach) {
+    const confirmation = await issueConfirmation(env, resolved.project.id, subscriber.id);
+    await attach(confirmation.hash, false);
+    confirmUrl = await buildConfirmEmailUrl(env, resolved.project.id, confirmation.token, { url, resolved });
   }
+  const sent = await deliverAlreadySubscribed(env, url, resolved, subscriber, confirmUrl);
+  if (!sent) await releaseConfirmationThrottle(env, throttle.token);
+  return "mailed";
 }
 
 export async function restartSubscription(
@@ -1589,6 +1811,7 @@ export async function restartSubscription(
   consentSource?: string,
   consentTextVersion?: string | null,
   execCtx?: ExecutionContext,
+  signup?: InstallSignup | null,
 ): Promise<void> {
   const ready = await canSendImmediateCategory(env, resolved.project.id, "confirm");
   if (!ready.ok) {
@@ -1603,6 +1826,13 @@ export async function restartSubscription(
     consentSource,
     consentTextVersion,
   });
+  if (signup) {
+    await db.attachInstallSignup(signup.signupId, {
+      subscriberId: subscriber.id,
+      confirmHash: confirmation.hash,
+      shared: false,
+    });
+  }
   await runMailTask(env, execCtx, async () => {
     const sent = await deliverConfirmation(env, url, resolved, subscriber.email, confirmation.token, subscriber.id);
     if (!sent) await releaseConfirmationThrottle(env, throttle.token);
@@ -1733,32 +1963,20 @@ async function statusV1(
   const version = str(body.version, LIMITS.version) || null;
   const buildChannel = optionalObservedBuild(body.build_channel, version ?? "");
 
-  const [subscriberId, categories] = await Promise.all([
-    db.findInstallSubscriber(installId),
+  const [{ state, channel, subscriber }, categories] = await Promise.all([
+    installState(db, installId),
     db.listCategories(),
   ]);
 
-  let state: "not_asked" | "pending" | "subscribed" | "unsubscribed" = "not_asked";
-  let channel: string | null = null;
-
-  if (subscriberId) {
-    const subscriber = await db.subscriberById(subscriberId);
-    if (subscriber) {
-      const at = now();
-      if (platform) {
-        const seen = await db.touchSeenPlatform(subscriber.id, platform, version, buildChannel, at);
-        if (seen.inserted) {
-          await onSubscriberPlatformSeen(env, db.projectId, subscriber.id, platform, true, at);
-        }
+  if (subscriber) {
+    const at = now();
+    if (platform) {
+      const seen = await db.touchSeenPlatform(subscriber.id, platform, version, buildChannel, at);
+      if (seen.inserted) {
+        await onSubscriberPlatformSeen(env, db.projectId, subscriber.id, platform, true, at);
       }
-      await db.touchSubscriberLastSeen(subscriber.id, at);
-
-      // SPEC §2.4: bounced and complained map to "unsubscribed" so internal states are never leaked.
-      if (subscriber.status === "pending") state = "pending";
-      else if (subscriber.status === "subscribed") state = "subscribed";
-      else state = "unsubscribed";
-      channel = subscriber.channel;
     }
+    await db.touchSubscriberLastSeen(subscriber.id, at);
   }
 
   await db.recordPublicRequest({ endpoint: "status", platform, version, result: state });
@@ -1774,6 +1992,65 @@ async function statusV1(
     200,
     corsHeaders,
   );
+}
+
+// ---------------------------------------------------------------------------
+// POST /{p}/v1/unsubscribe
+// ---------------------------------------------------------------------------
+
+/**
+ * Undo the sign-up a `signup_token` stands for: unsubscribe it once confirmed, withdraw it before.
+ * Every valid token gets the same reply, whatever its sign-up came to; a token that was not signed
+ * for this project is refused, which says nothing about any address.
+ */
+async function unsubscribeV1(
+  request: Request,
+  env: Env,
+  url: URL,
+  db: ProjectScope,
+  resolved: ResolvedProject,
+  corsHeaders: Record<string, string>,
+  execCtx?: ExecutionContext,
+): Promise<Response> {
+  const refuse = async (error: string, status: number): Promise<Response> => {
+    await db.recordPublicRequest({ endpoint: "unsubscribe", result: error });
+    return json({ ok: false, error }, status, corsHeaders);
+  };
+  const rl = await checkPublicRateLimit(
+    env,
+    request,
+    db.projectId,
+    "unsubscribe",
+    DEFAULT_RATE_LIMIT_TIERS.unsubscribe.perIpProject,
+    DEFAULT_RATE_LIMIT_TIERS.windowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.globalPerIpLimit,
+    DEFAULT_RATE_LIMIT_TIERS.globalWindowSeconds,
+    DEFAULT_RATE_LIMIT_TIERS.unsubscribe.perProjectOverall,
+  );
+  if (!rl.allowed) {
+    await db.recordPublicRequest({ endpoint: "unsubscribe", result: "rate_limited" });
+    return rateLimitedResponse(rl.retryAfter, corsHeaders);
+  }
+
+  const parsed = await parsePublicBody(request);
+  if (parsed?.tooLarge) return refuse("payload_too_large", 413);
+  if (!parsed) return refuse("invalid_body", 400);
+  const signupId = await parseSignupToken(env, db.projectId, str(parsed.body.signup_token, TOKEN_MAX));
+  if (!signupId) return refuse("invalid_token", 400);
+
+  const at = now();
+  const ended = await db.endInstallSignup(signupId, at);
+  await db.recordPublicRequest({ endpoint: "unsubscribe", result: "ok" });
+  await afterReply(env, execCtx, db, "unsubscribe", async () => {
+    if (ended.unsubscribedId) await onSubscriberUnsubscribed(env, db.projectId, ended.unsubscribedId, at);
+    if (ended.notSubscribedByIt) {
+      // The install was told "done", but this subscription was there before it. Only the person can end
+      // it, so they get their own link by email.
+      const subscriber = await db.subscriberById(ended.notSubscribedByIt);
+      if (subscriber?.status === "subscribed") await mailAlreadySubscribed(env, url, resolved, subscriber, null);
+    }
+  });
+  return json({ ok: true }, 200, corsHeaders);
 }
 
 // ---------------------------------------------------------------------------
@@ -1844,32 +2121,23 @@ async function statusLegacy(request: Request, env: Env, db: ProjectScope): Promi
   const installId = validInstallId(body.install_id);
   if (!installId) return ok({ state: "not_asked" });
 
-  const subscriberId = await db.findInstallSubscriber(installId);
-  if (!subscriberId) return ok({ state: "not_asked" });
+  const { state, channel, subscriber } = await installState(db, installId);
+  if (state === "not_asked") return ok({ state });
 
-  const subscriber = await db.subscriberById(subscriberId);
-  if (!subscriber) return ok({ state: "not_asked" });
-
-  const at = now();
-  const p = str(body.platform, 20).toLowerCase();
-  const version = str(body.version, LIMITS.version);
-  const buildChannel = optionalObservedBuild(body.build_channel, version);
-  if (PLATFORM_RE.test(p)) {
-    const seen = await db.touchSeenPlatform(subscriber.id, p, version || null, buildChannel, at);
-    if (seen.inserted) {
-      await onSubscriberPlatformSeen(env, db.projectId, subscriber.id, p, true, at);
+  if (subscriber) {
+    const at = now();
+    const p = str(body.platform, 20).toLowerCase();
+    const version = str(body.version, LIMITS.version);
+    const buildChannel = optionalObservedBuild(body.build_channel, version);
+    if (PLATFORM_RE.test(p)) {
+      const seen = await db.touchSeenPlatform(subscriber.id, p, version || null, buildChannel, at);
+      if (seen.inserted) {
+        await onSubscriberPlatformSeen(env, db.projectId, subscriber.id, p, true, at);
+      }
     }
+    await db.touchSubscriberLastSeen(subscriber.id, at);
   }
-  await db.touchSubscriberLastSeen(subscriber.id, at);
-
-  // Never leak internal bounced/complained states (match statusV1 / SPEC §2.4).
-  const state =
-    subscriber.status === "pending"
-      ? "pending"
-      : subscriber.status === "subscribed"
-        ? "subscribed"
-        : "unsubscribed";
-  return ok({ state, channel: subscriber.channel });
+  return ok({ state, channel });
 }
 
 // ---------------------------------------------------------------------------
@@ -1945,7 +2213,13 @@ function confirmExpired(subscriber: SubscriberRow): boolean {
 interface ConfirmationLookup {
   subscriber: SubscriberRow;
   hash: string;
+  /** It is the newest link sent to a pending subscriber. */
   hashMatches: boolean;
+  /**
+   * An app's sign-up waits for this very link. It keeps working when a later sign-up sent another one,
+   * and for someone who is subscribed already.
+   */
+  awaited: boolean;
 }
 
 async function lookupConfirmation(
@@ -1959,7 +2233,18 @@ async function lookupConfirmation(
   if (!subscriber) return null;
   const hash = await nonceHash(parsed.nonce);
   const hashMatches = subscriber.confirm_hash ? timingSafeEqual(hash, subscriber.confirm_hash) : false;
-  return { subscriber, hash, hashMatches };
+  const awaited = await db.awaitsConfirmation(
+    subscriber.id,
+    hash,
+    new Date(Date.now() - SIGNUP_PENDING_MS).toISOString(),
+  );
+  return { subscriber, hash, hashMatches, awaited };
+}
+
+/** The owner of the address vouched for the sign-up that sent this link, so its install is theirs. */
+async function proveInstall(db: ProjectScope, lookup: ConfirmationLookup, at: string): Promise<void> {
+  const installId = await db.proveInstallSignup(lookup.subscriber.id, lookup.hash, at);
+  if (installId) await db.linkInstall(installId, lookup.subscriber.id, null, null, null, at);
 }
 
 async function confirmGet(
@@ -1971,13 +2256,11 @@ async function confirmGet(
   const ctx = await loadPageContext(env, url, db, resolved);
   const token = formValue(null, url, "t");
   const lookup = await lookupConfirmation(env, db, token);
-  if (
-    lookup?.hashMatches &&
-    lookup.subscriber.status === "pending" &&
-    !confirmExpired(lookup.subscriber)
-  ) {
-    return pageResponse(confirmPage({ ctx, token }));
-  }
+  const confirmable =
+    lookup?.subscriber.status === "pending"
+      ? (lookup.hashMatches || lookup.awaited) && !confirmExpired(lookup.subscriber)
+      : lookup?.subscriber.status === "subscribed" && lookup.awaited;
+  if (confirmable) return pageResponse(confirmPage({ ctx, token }));
 
   // Design 17.5: a bad token must show the exact same page as an expired one.
   return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
@@ -2025,17 +2308,19 @@ async function confirmPost(
       now(),
       true,
     );
+    await db.replaceConfirmation(lookup.subscriber.id, lookup.hash, confirmation.hash, now());
     const sent = await deliverConfirmation(env, url, resolved, lookup.subscriber.email, confirmation.token, lookup.subscriber.id);
     // A failed send must not use up the resend allowance (E2E B2), bounded by F6 refund rules.
     if (!sent) await releaseConfirmationThrottle(env, throttle.token);
     return pageResponse(resendPage({ ctx, token, state: "sent" }));
   }
 
-  if (!lookup?.hashMatches) {
+  if (!lookup?.hashMatches && !lookup?.awaited) {
     return pageResponse(resendPage({ ctx, token, state: "invalid" }), 400);
   }
 
   if (lookup.subscriber.status === "subscribed") {
+    if (lookup.awaited) await proveInstall(db, lookup, now());
     const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(
       env,
       lookup.subscriber.id,
@@ -2055,6 +2340,7 @@ async function confirmPost(
 
   const confirmedAt = now();
   await db.confirmSubscriber(lookup.subscriber.id, confirmedAt);
+  await proveInstall(db, lookup, confirmedAt);
   await onSubscriberConfirmed(env, resolved.project.id, lookup.subscriber.id, confirmedAt);
 
   const manageUrl = `${ctx.origin}${resolved.basePath}/manage?t=${await linkToken(

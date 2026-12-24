@@ -59,6 +59,10 @@ export const DEFAULT_RATE_LIMIT_TIERS = {
     perIpProject: 120,
     perProjectOverall: 2000,
   },
+  unsubscribe: {
+    perIpProject: 60,
+    perProjectOverall: 2000,
+  },
 } as const;
 
 async function hmacHex(secret: string, message: string): Promise<string> {

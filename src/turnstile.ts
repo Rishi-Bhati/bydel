@@ -274,20 +274,39 @@ export function parseStartedAt(raw: unknown): number | null {
   return null;
 }
 
+/** Parse `elapsed_ms` (a duration in ms) from a JSON number or HTML form string, or `null`. */
+export function parseElapsedMs(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === "string" && /^\d{1,16}$/.test(raw.trim())) return Number.parseInt(raw.trim(), 10);
+  return null;
+}
+
 /**
- * Returns `true` when `started_at` was supplied and the submission arrived faster than `min_submit_ms`
- * (or with a future timestamp). Returns `false` when `started_at` is absent or `min_submit_ms` is 0.
+ * What the form's timing says about who filled it in:
+ * - `ok`: took at least `min_submit_ms`.
+ * - `too_fast`: a measured time under `min_submit_ms`.
+ * - `unclear`: looks too fast, but by comparing two clocks. A person whose clock runs ahead by
+ *   roughly the time they took looks exactly like this, so it must never decide on its own.
+ * - `unknown`: no timing, or a `started_at` in the future, which only says that the clock is wrong.
  */
-export function isTimingTooFast(
-  startedAt: number | null,
+export type SignupTiming = "ok" | "too_fast" | "unclear" | "unknown";
+
+/**
+ * `elapsed_ms` is measured with one clock, on the visitor's side, so it is right however wrong that
+ * clock is. `started_at` is a time on the visitor's clock (or on ours, from the hosted page) that has
+ * to be compared with ours, and is used only without `elapsed_ms`.
+ */
+export function readSignupTiming(
+  form: { started_at?: unknown; elapsed_ms?: unknown },
   config?: ProjectConfig,
   nowMs = Date.now(),
-): boolean {
-  if (startedAt === null) return false;
+): SignupTiming {
   const minMs = resolveMinSubmitMs(config);
-  if (minMs <= 0) return false;
-  const elapsed = nowMs - startedAt;
-  return elapsed < minMs;
+  const elapsed = parseElapsedMs(form.elapsed_ms);
+  if (elapsed !== null) return elapsed < minMs ? "too_fast" : "ok";
+  const startedAt = parseStartedAt(form.started_at);
+  if (startedAt === null || startedAt > nowMs) return "unknown";
+  return nowMs - startedAt < minMs ? "unclear" : "ok";
 }
 
 /**
@@ -295,11 +314,11 @@ export function isTimingTooFast(
  * Flags requests as suspicious when:
  * - The IP has already consumed >= half its per-IP/project subscribe limit in the current window
  * - The project's signup window is at or above half its attack-mode trip threshold
- * - A website/hosted_page submission omits a valid `started_at` timestamp (bot posting directly without rendering)
+ * - A website/hosted_page submission has no usable timing (bot posting directly without rendering)
  */
 export function isSuspiciousSignup(input: {
   consentSource: "app" | "website" | "hosted_page" | "api";
-  startedAt: number | null;
+  timing: SignupTiming;
   ipProjectCount?: number;
   ipProjectLimit?: number;
   attackStatus: AttackModeStatus;
@@ -324,7 +343,7 @@ export function isSuspiciousSignup(input: {
   const elevatedThreshold = Math.max(5, Math.floor(tripThreshold / 2));
   if (input.attackStatus.lastWindowCount >= elevatedThreshold) return true;
 
-  if ((input.consentSource === "website" || input.consentSource === "hosted_page") && input.startedAt === null) {
+  if ((input.consentSource === "website" || input.consentSource === "hosted_page") && input.timing === "unknown") {
     return true;
   }
 

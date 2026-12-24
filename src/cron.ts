@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import {
   cleanupAllTurnstileUsedTokens,
+  cleanupExpiredInstallSignups,
   cleanupPublicRequestHourly,
   finalizeProjectPersonErasure,
   listDueAutoUnsubscribeReconfirmCampaigns,
@@ -29,6 +30,7 @@ import { sweepAttackMode } from "./attack-mode";
 import { sendDailySecurityDigest, type DailyDigestResult } from "./security-monitoring";
 import { parseProjectConfig, type ProjectConfig } from "./config";
 import { isInsideSendWindow, nextWindowOpenIso } from "./send-window";
+import { SIGNUP_PENDING_MS } from "./install-signups";
 import { runSequencesCron, type SequencesCronResult } from "./sequences";
 
 /**
@@ -151,6 +153,10 @@ export async function runCron(
       console.error("cron: expired pending cleanup failed", projectId, error);
     }
   }
+
+  await isolateCronStep("expired install sign-ups", undefined, () =>
+    cleanupExpiredInstallSignups(env, new Date(effectiveNowMs - SIGNUP_PENDING_MS).toISOString()),
+  );
 
   // 3. Campaign batches: normal before bulk, round-robin over projects (respecting scheduled_at & send windows)
   const maxCampaigns = Math.min(Math.max(opts.maxCampaigns ?? 50, 1), 200);

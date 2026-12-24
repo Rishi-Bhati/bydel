@@ -13,6 +13,7 @@ import type {
   CategoryRow,
   ConsentMethod,
   DeliveryEventRow,
+  InstallSignupRow,
   LayoutRow,
   MessageRow,
   OutboxRow,
@@ -42,6 +43,14 @@ import type {
   SuppressionRow,
   TemplateRow,
 } from "./types";
+
+/** Put before a pending row's `confirm_hash` when its sign-up is withdrawn, so the emailed link stops working. */
+const WITHDRAWN_HASH_PREFIX = "withdrawn:";
+
+/** True when the pending row's confirmation link was switched off by `endInstallSignup()`. */
+export function isWithdrawnConfirmHash(confirmHash: string | null): boolean {
+  return confirmHash?.startsWith(WITHDRAWN_HASH_PREFIX) ?? false;
+}
 
 export interface SubscriberFilterInput {
   query?: string;
@@ -108,6 +117,22 @@ export function scope(env: Env, projectId: string) {
   const run = (sql: string, ...args: unknown[]): Promise<D1Result> =>
     db.prepare(sql).bind(...args).run();
 
+  // An unproven sign-up outlives the subscriber it was about, minus every trace of them: an install
+  // must not see its sign-up end early because the address it typed was erased.
+  const FORGET_UNPROVEN_SIGNUPS = `UPDATE install_signups SET subscriber_id = NULL, confirm_hash = NULL
+     WHERE proven_at IS NULL AND next = 'check_email' AND project_id = ? AND subscriber_id`;
+
+  /** Installs whose latest sign-up is about these subscribers. `ids` must fit one IN list. */
+  async function installsSignedUpAs(ids: string[]): Promise<string[]> {
+    const rows = await all<{ install_id: string }>(
+      `SELECT install_id FROM install_signups
+       WHERE project_id = ? AND subscriber_id IN (${sqlPlaceholders(ids.length)})`,
+      projectId,
+      ...ids,
+    );
+    return rows.map((row) => row.install_id);
+  }
+
   /**
    * Erase everything one project stores about these subscriber rows (design 13, 17.2 and 21.9):
    * subscriber-keyed tables, messages and their delivery events, outbox bodies (which carry live
@@ -141,6 +166,7 @@ export function scope(env: Env, projectId: string) {
         ...chunk,
       );
       for (const row of installs) installIdSet.add(row.install_id);
+      for (const id of await installsSignedUpAs(chunk)) installIdSet.add(id);
     }
     const installIds = [...installIdSet];
 
@@ -192,6 +218,8 @@ export function scope(env: Env, projectId: string) {
     pushIn("DELETE FROM campaign_recipients WHERE project_id = ? AND subscriber_id", ids);
     pushIn("DELETE FROM subscriber_platforms WHERE project_id = ? AND subscriber_id", ids);
     pushIn("DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id", ids);
+    pushIn(FORGET_UNPROVEN_SIGNUPS, ids);
+    pushIn("DELETE FROM install_signups WHERE project_id = ? AND subscriber_id", ids);
     pushIn("DELETE FROM subscriber_topics WHERE project_id = ? AND subscriber_id", ids);
     pushIn(
       "DELETE FROM config_history WHERE entity = 'suppression' AND project_id = ? AND lower(entity_id)",
@@ -612,6 +640,207 @@ export function scope(env: Env, projectId: string) {
         installId,
       );
       return row?.subscriber_id ?? null;
+    },
+
+    // --- Install sign-ups (16.8) -------------------------------------------
+
+    installSignup(installId: string): Promise<InstallSignupRow | null> {
+      return one<InstallSignupRow>(
+        "SELECT * FROM install_signups WHERE project_id = ? AND install_id = ?",
+        projectId,
+        installId,
+      );
+    },
+
+    /**
+     * Record this install's sign-up in place of its previous one. Unless the sign-up is `proven`,
+     * the install also stops being linked to whoever it was linked to, so its status changes in the
+     * same way for every address.
+     */
+    async startInstallSignup(input: {
+      installId: string;
+      signupId: string;
+      next: "check_email" | "done";
+      channel: string;
+      subscriberId: string | null;
+      proven: boolean;
+      at: string;
+    }): Promise<void> {
+      const statements = [
+        db
+          .prepare(
+            `INSERT INTO install_signups
+               (project_id, install_id, signup_id, next, channel, subscriber_id, proven_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(project_id, install_id) DO UPDATE SET
+               signup_id = excluded.signup_id, next = excluded.next, channel = excluded.channel,
+               subscriber_id = excluded.subscriber_id, confirm_hash = NULL, confirm_shared = 0,
+               proven_at = excluded.proven_at, withdrawn_at = NULL, created_at = excluded.created_at`,
+          )
+          .bind(
+            projectId,
+            input.installId,
+            input.signupId,
+            input.next,
+            input.channel,
+            input.subscriberId,
+            input.proven ? input.at : null,
+            input.at,
+          ),
+      ];
+      if (!input.proven) {
+        statements.push(
+          db
+            .prepare("DELETE FROM subscriber_installs WHERE project_id = ? AND install_id = ?")
+            .bind(projectId, input.installId),
+        );
+      }
+      await db.batch(statements);
+    },
+
+    /** Tie a sign-up to the pending subscriber and the confirmation link it waits on. */
+    async attachInstallSignup(
+      signupId: string,
+      input: { subscriberId: string; confirmHash: string; shared: boolean },
+    ): Promise<void> {
+      await run(
+        `UPDATE install_signups SET subscriber_id = ?, confirm_hash = ?, confirm_shared = ?
+         WHERE project_id = ? AND signup_id = ? AND proven_at IS NULL`,
+        input.subscriberId,
+        input.confirmHash,
+        input.shared ? 1 : 0,
+        projectId,
+        signupId,
+      );
+    },
+
+    /** Somebody else now relies on this confirmation link too: withdrawing must not switch it off. */
+    async shareConfirmation(subscriberId: string, confirmHash: string): Promise<void> {
+      await run(
+        `UPDATE install_signups SET confirm_shared = 1
+         WHERE project_id = ? AND subscriber_id = ? AND confirm_hash = ?`,
+        projectId,
+        subscriberId,
+        confirmHash,
+      );
+    },
+
+    /**
+     * The address's owner asked for their link again: whoever waited on the old one waits on the new
+     * one, for as long as that one works.
+     */
+    async replaceConfirmation(subscriberId: string, oldHash: string, newHash: string, at: string): Promise<void> {
+      await run(
+        `UPDATE install_signups SET confirm_hash = ?, created_at = ?
+         WHERE project_id = ? AND subscriber_id = ? AND confirm_hash = ?
+           AND proven_at IS NULL AND withdrawn_at IS NULL`,
+        newHash,
+        at,
+        projectId,
+        subscriberId,
+        oldHash,
+      );
+    },
+
+    /** Whether a sign-up made after `createdAfter` still waits for its owner to click this link. */
+    async awaitsConfirmation(subscriberId: string, confirmHash: string, createdAfter: string): Promise<boolean> {
+      const row = await one<{ found: number }>(
+        `SELECT 1 AS found FROM install_signups
+         WHERE project_id = ? AND subscriber_id = ? AND confirm_hash = ?
+           AND proven_at IS NULL AND withdrawn_at IS NULL AND created_at > ?`,
+        projectId,
+        subscriberId,
+        confirmHash,
+        createdAfter,
+      );
+      return row !== null;
+    },
+
+    /**
+     * The address's owner clicked this confirmation link. Returns the install whose sign-up sent it,
+     * which may now be linked to the subscriber, or null.
+     */
+    async proveInstallSignup(subscriberId: string, confirmHash: string, at: string): Promise<string | null> {
+      const row = await one<{ install_id: string }>(
+        `UPDATE install_signups SET proven_at = ?
+         WHERE project_id = ? AND subscriber_id = ? AND confirm_hash = ?
+           AND proven_at IS NULL AND withdrawn_at IS NULL
+         RETURNING install_id`,
+        at,
+        projectId,
+        subscriberId,
+        confirmHash,
+      );
+      return row?.install_id ?? null;
+    },
+
+    /** Switch a withdrawn confirmation link back on. Returns its hash, or null when it was not withdrawn. */
+    async reviveWithdrawnConfirmation(subscriberId: string, at: string): Promise<string | null> {
+      const row = await one<{ confirm_hash: string }>(
+        `UPDATE subscribers SET confirm_hash = substr(confirm_hash, ?), updated_at = ?
+         WHERE project_id = ? AND id = ? AND status = 'pending' AND substr(confirm_hash, 1, ?) = ?
+         RETURNING confirm_hash`,
+        WITHDRAWN_HASH_PREFIX.length + 1,
+        at,
+        projectId,
+        subscriberId,
+        WITHDRAWN_HASH_PREFIX.length,
+        WITHDRAWN_HASH_PREFIX,
+      );
+      return row?.confirm_hash ?? null;
+    },
+
+    /**
+     * Undo one sign-up: unsubscribe the subscription it proved, or switch off the confirmation link
+     * only it relies on. Anything another sign-up started is left alone.
+     *
+     * Always the same statements in one transaction, whatever the sign-up turns out to be, so neither
+     * the reply nor the time it takes says whether the address was on the list. Running it again
+     * changes nothing.
+     */
+    async endInstallSignup(
+      signupId: string,
+      at: string,
+    ): Promise<{ unsubscribedId: string | null; notSubscribedByIt: string | null }> {
+      const mine = `FROM install_signups WHERE project_id = ? AND signup_id = ? AND withdrawn_at IS NULL`;
+      const results = await db.batch<Record<string, unknown>>([
+        db
+          .prepare(
+            `UPDATE subscribers SET status = 'unsubscribed', unsubscribed_at = ?, updated_at = ?
+             WHERE project_id = ? AND status = 'subscribed'
+               AND id = (SELECT subscriber_id ${mine} AND proven_at IS NOT NULL)
+             RETURNING id`,
+          )
+          .bind(at, at, projectId, projectId, signupId),
+        db
+          .prepare(
+            `UPDATE subscribers SET confirm_hash = ? || confirm_hash, updated_at = ?
+             WHERE project_id = ? AND status = 'pending'
+               AND id = (SELECT subscriber_id ${mine} AND proven_at IS NULL)
+               AND confirm_hash = (SELECT confirm_hash ${mine} AND proven_at IS NULL AND confirm_shared = 0)`,
+          )
+          .bind(WITHDRAWN_HASH_PREFIX, at, projectId, projectId, signupId, projectId, signupId),
+        db
+          .prepare(
+            `DELETE FROM subscriber_installs WHERE project_id = ? AND install_id = (SELECT install_id ${mine})`,
+          )
+          .bind(projectId, projectId, signupId),
+        db
+          .prepare(
+            `UPDATE install_signups SET withdrawn_at = ?
+             WHERE project_id = ? AND signup_id = ? AND withdrawn_at IS NULL
+             RETURNING next, subscriber_id, proven_at`,
+          )
+          .bind(at, projectId, signupId),
+      ]);
+      const unsubscribed = results[0]?.results?.[0] as { id: string } | undefined;
+      const ended = results[3]?.results?.[0] as
+        | Pick<InstallSignupRow, "next" | "subscriber_id" | "proven_at">
+        | undefined;
+      return {
+        unsubscribedId: unsubscribed?.id ?? null,
+        notSubscribedByIt: ended && !ended.proven_at && ended.next === "done" ? ended.subscriber_id : null,
+      };
     },
 
     async recordInstallEvent(input: {
@@ -1166,7 +1395,9 @@ export function scope(env: Env, projectId: string) {
            WHERE project_id = ?
              AND event IN ('deferred','never')
              AND install_id NOT IN (SELECT install_id FROM subscriber_installs WHERE project_id = ?)
+             AND install_id NOT IN (SELECT install_id FROM install_signups WHERE project_id = ?)
            GROUP BY install_id)`,
+        projectId,
         projectId,
         projectId,
       );
@@ -2509,9 +2740,14 @@ export function scope(env: Env, projectId: string) {
 
       const installs = subscriberId
         ? await all<PersonInstallRow>(
-            `SELECT install_id, linked_at FROM subscriber_installs
-             WHERE project_id = ? AND subscriber_id = ?
+            `SELECT install_id, MIN(at) AS linked_at FROM (
+               SELECT install_id, linked_at AS at FROM subscriber_installs WHERE project_id = ? AND subscriber_id = ?
+               UNION ALL
+               SELECT install_id, created_at FROM install_signups WHERE project_id = ? AND subscriber_id = ?)
+             GROUP BY install_id
              ORDER BY linked_at ASC, install_id ASC`,
+            projectId,
+            subscriberId,
             projectId,
             subscriberId,
           )
@@ -2677,6 +2913,7 @@ export function scope(env: Env, projectId: string) {
           ...chunk,
         );
         for (const row of installs) installIdSet.add(row.install_id);
+        for (const id of await installsSignedUpAs(chunk)) installIdSet.add(id);
       }
       const installIds = [...installIdSet];
 
@@ -2761,6 +2998,14 @@ export function scope(env: Env, projectId: string) {
         pushChunked(
           "subscriber_installs",
           "DELETE FROM subscriber_installs WHERE project_id = ? AND subscriber_id",
+          "",
+          subscriberIds,
+          [projectId],
+        );
+        pushChunked("install_signups", FORGET_UNPROVEN_SIGNUPS, "", subscriberIds, [projectId]);
+        pushChunked(
+          "install_signups",
+          "DELETE FROM install_signups WHERE project_id = ? AND subscriber_id",
           "",
           subscriberIds,
           [projectId],

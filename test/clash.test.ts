@@ -74,6 +74,28 @@ async function seedPendingShared(ctx: ClashContext): Promise<{
   return { id, hashA, hashB };
 }
 
+const SHARED_SIGNUP = "66666666-6666-4666-8666-666666666666";
+
+/** The same install, sign-up id, pending subscriber id and confirmation hash waiting in both projects. */
+async function seedSharedSignup(ctx: ClashContext): Promise<{ id: string; hash: string }> {
+  const { id } = await seedPendingShared(ctx);
+  const hash = "hash-shared-by-both-projects";
+  for (const db of [ctx.scopeA, ctx.scopeB]) {
+    await db.updatePendingConfirmation(id, null, hash, new Date(Date.now() + 86_400_000).toISOString(), T1);
+    await db.startInstallSignup({
+      installId: ctx.fixture.sharedInstallId,
+      signupId: SHARED_SIGNUP,
+      next: "check_email",
+      channel: db === ctx.scopeA ? "stable" : "beta",
+      subscriberId: null,
+      proven: false,
+      at: T1,
+    });
+    await db.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: hash, shared: false });
+  }
+  return { id, hash };
+}
+
 const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>> = {
   async subscriberByEmail({ fixture, scopeA, scopeB }) {
     expect((await scopeA.subscriberByEmail(fixture.sharedEmail))?.name).toBe("Alpha Reader");
@@ -393,6 +415,126 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     await scopeA.linkInstall("inst-only-a", fixture.sharedSubscriberId, "linux", "1.0.0", "stable", T1);
     expect(await scopeA.findInstallSubscriber("inst-only-a")).toBe(fixture.sharedSubscriberId);
     expect(await scopeB.findInstallSubscriber("inst-only-a")).toBeNull();
+  },
+
+  async installSignup({ fixture, scopeA, scopeB }) {
+    await scopeA.startInstallSignup({
+      installId: "inst-only-a",
+      signupId: SHARED_SIGNUP,
+      next: "check_email",
+      channel: "stable",
+      subscriberId: null,
+      proven: false,
+      at: T1,
+    });
+    expect((await scopeA.installSignup("inst-only-a"))?.project_id).toBe(fixture.projectA);
+    expect(await scopeB.installSignup("inst-only-a")).toBeNull();
+  },
+
+  async startInstallSignup({ fixture, scopeA, scopeB }) {
+    const start = (db: ProjectScope, channel: string, proven: boolean) =>
+      db.startInstallSignup({
+        installId: fixture.sharedInstallId,
+        signupId: SHARED_SIGNUP,
+        next: "done",
+        channel,
+        subscriberId: fixture.sharedSubscriberId,
+        proven,
+        at: T1,
+      });
+    await start(scopeB, "beta", true);
+    await start(scopeA, "stable", false);
+    expect((await scopeA.installSignup(fixture.sharedInstallId))?.channel).toBe("stable");
+    expect((await scopeA.installSignup(fixture.sharedInstallId))?.proven_at).toBeNull();
+    expect((await scopeB.installSignup(fixture.sharedInstallId))?.channel).toBe("beta");
+    expect((await scopeB.installSignup(fixture.sharedInstallId))?.proven_at).toBe(T1);
+    // An unproven sign-up unlinks the install, in its own project only.
+    expect(await scopeA.findInstallSubscriber(fixture.sharedInstallId)).toBeNull();
+    expect(await scopeB.findInstallSubscriber(fixture.sharedInstallId)).toBe(fixture.sharedSubscriberId);
+  },
+
+  async attachInstallSignup(ctx) {
+    const { id, hash } = await seedSharedSignup(ctx);
+    await ctx.scopeA.attachInstallSignup(SHARED_SIGNUP, { subscriberId: id, confirmHash: "hash-a-v2", shared: true });
+    const a = await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId);
+    const b = await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId);
+    expect([a?.confirm_hash, a?.confirm_shared]).toEqual(["hash-a-v2", 1]);
+    expect([b?.confirm_hash, b?.confirm_shared]).toEqual([hash, 0]);
+  },
+
+  async shareConfirmation(ctx) {
+    const { id, hash } = await seedSharedSignup(ctx);
+    await ctx.scopeA.shareConfirmation(id, hash);
+    expect((await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId))?.confirm_shared).toBe(1);
+    expect((await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId))?.confirm_shared).toBe(0);
+  },
+
+  async replaceConfirmation(ctx) {
+    const { id, hash } = await seedSharedSignup(ctx);
+    await ctx.scopeA.replaceConfirmation(id, hash, "hash-a-v2", T2);
+    expect(await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId)).toMatchObject({
+      confirm_hash: "hash-a-v2",
+      created_at: T2,
+    });
+    expect(await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId)).toMatchObject({
+      confirm_hash: hash,
+      created_at: T1,
+    });
+  },
+
+  async awaitsConfirmation(ctx) {
+    const { id, hash } = await seedSharedSignup(ctx);
+    await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
+    expect(await ctx.scopeA.awaitsConfirmation(id, hash, "2026-12-01T00:00:00.000Z")).toBe(false);
+    expect(await ctx.scopeB.awaitsConfirmation(id, hash, "2026-12-01T00:00:00.000Z")).toBe(true);
+    expect(await ctx.scopeB.awaitsConfirmation(id, hash, T1)).toBe(false);
+  },
+
+  async proveInstallSignup(ctx) {
+    const { id, hash } = await seedSharedSignup(ctx);
+    expect(await ctx.scopeA.proveInstallSignup(id, hash, T2)).toBe(ctx.fixture.sharedInstallId);
+    expect((await ctx.scopeA.installSignup(ctx.fixture.sharedInstallId))?.proven_at).toBe(T2);
+    expect((await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId))?.proven_at).toBeNull();
+  },
+
+  async reviveWithdrawnConfirmation(ctx) {
+    const { id, hash } = await seedSharedSignup(ctx);
+    await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
+    await ctx.scopeB.endInstallSignup(SHARED_SIGNUP, T2);
+    expect(await ctx.scopeA.reviveWithdrawnConfirmation(id, T2)).toBe(hash);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe(hash);
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(`withdrawn:${hash}`);
+  },
+
+  async endInstallSignup(ctx) {
+    // Before the address is confirmed: only this project's link is switched off.
+    const { id, hash } = await seedSharedSignup(ctx);
+    await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2);
+    expect((await ctx.scopeA.subscriberById(id))?.confirm_hash).toBe(`withdrawn:${hash}`);
+    expect((await ctx.scopeB.subscriberById(id))?.confirm_hash).toBe(hash);
+    expect((await ctx.scopeB.installSignup(ctx.fixture.sharedInstallId))?.withdrawn_at).toBeNull();
+
+    // After: only this project's subscriber is unsubscribed.
+    for (const db of [ctx.scopeA, ctx.scopeB]) {
+      await db.startInstallSignup({
+        installId: ctx.fixture.sharedInstallId,
+        signupId: SHARED_SIGNUP,
+        next: "done",
+        channel: "stable",
+        subscriberId: ctx.fixture.sharedSubscriberId,
+        proven: true,
+        at: T1,
+      });
+      await db.linkInstall(ctx.fixture.sharedInstallId, ctx.fixture.sharedSubscriberId, "linux", "1.0.0", "stable", T1);
+    }
+    expect(await ctx.scopeA.endInstallSignup(SHARED_SIGNUP, T2)).toEqual({
+      unsubscribedId: ctx.fixture.sharedSubscriberId,
+      notSubscribedByIt: null,
+    });
+    expect((await ctx.scopeA.subscriberById(ctx.fixture.sharedSubscriberId))?.status).toBe("unsubscribed");
+    expect((await ctx.scopeB.subscriberById(ctx.fixture.sharedSubscriberId))?.status).toBe("subscribed");
+    expect(await ctx.scopeA.findInstallSubscriber(ctx.fixture.sharedInstallId)).toBeNull();
+    expect(await ctx.scopeB.findInstallSubscriber(ctx.fixture.sharedInstallId)).toBe(ctx.fixture.sharedSubscriberId);
   },
 
   async recordInstallEvent({ fixture, scopeA, scopeB }) {

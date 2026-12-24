@@ -14,12 +14,13 @@ const specText = readFileSync(join(HERE, "SPEC.md"), "utf8");
 assert.match(openapiText, /^openapi:\s*3\.1\.0$/m, "openapi.yaml must declare openapi: 3.1.0");
 assert.ok(!openapiText.includes("\t"), "openapi.yaml must not contain tab characters");
 
-// 2. Verify all 4 v1 endpoints and their HTTP methods exist in both SPEC.md and openapi.yaml
+// 2. Verify all v1 endpoints and their HTTP methods exist in both SPEC.md and openapi.yaml
 const expectedEndpoints = [
   { path: "/v1/config", method: "get" },
   { path: "/v1/subscribe", method: "post" },
   { path: "/v1/events", method: "post" },
   { path: "/v1/status", method: "post" },
+  { path: "/v1/unsubscribe", method: "post" },
 ];
 
 for (const { path, method } of expectedEndpoints) {
@@ -59,6 +60,7 @@ const expectedErrors = [
   "invalid_channel",
   "invalid_topics",
   "invalid_platform",
+  "invalid_token",
   "signup_closed",
   "origin_not_allowed",
   "challenge_required",
@@ -101,6 +103,8 @@ for (const field of [
   "attack_mode",
   "build_channel",
   "occurred_at",
+  "elapsed_ms",
+  "signup_token",
 ]) {
   assert.ok(specText.includes(field), `SPEC.md missing field ${field}`);
   assert.ok(openapiText.includes(field), `openapi.yaml missing field ${field}`);

@@ -710,6 +710,15 @@ export async function cleanupPublicRequestHourly(env: Env, beforeHour: string): 
   await env.DB.prepare("DELETE FROM public_request_hourly WHERE hour < ?").bind(beforeHour).run();
 }
 
+/** Deletes sign-ups nobody confirmed (16.8). Their install already reads as never having signed up. */
+export async function cleanupExpiredInstallSignups(env: Env, createdBefore: string): Promise<void> {
+  await env.DB.prepare(
+    "DELETE FROM install_signups WHERE proven_at IS NULL AND next = 'check_email' AND created_at <= ?",
+  )
+    .bind(createdBefore)
+    .run();
+}
+
 export async function listDisposableDomains(
   env: Env,
   opts: { query?: string; limit?: number; offset?: number } = {},

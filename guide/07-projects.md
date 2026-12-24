@@ -41,7 +41,8 @@ The public API for a project lives under its base URL:
 | `GET {p}/v1/config` | The project's public signup settings. |
 | `POST {p}/v1/subscribe` | Sign someone up. |
 | `POST {p}/v1/events` | Record an anonymous signup-prompt event from an app install. |
-| `POST {p}/v1/status` | Ask whether an app install is subscribed. Never returns an email address. |
+| `POST {p}/v1/status` | Ask how an app install's signup is doing. Never returns an email address. |
+| `POST {p}/v1/unsubscribe` | End a signup from the app that made it. |
 | `POST {p}/v1/send` | Send a transactional message with an API key. |
 | `POST {p}/v1/subscribers` | Add and manage subscribers from your own server with an API key. |
 

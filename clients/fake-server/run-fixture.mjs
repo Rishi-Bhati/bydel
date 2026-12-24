@@ -34,10 +34,13 @@ const REQUIRED_CASE_KEYS = [
   "expectFinalStorage",
 ];
 
+/** The suites every client must pass, then the ones in `optional/` (SPEC §3.6). */
 function loadAllFixtures() {
-  const files = readdirSync(FIXTURES_DIR)
-    .filter((f) => f.endsWith(".json") && f !== "schema.json")
-    .sort();
+  const inDir = (dir) => readdirSync(join(FIXTURES_DIR, dir)).filter((f) => f.endsWith(".json")).sort();
+  const files = [
+    ...inDir(".").filter((f) => f !== "schema.json"),
+    ...inDir("optional").map((f) => join("optional", f)),
+  ];
   const seenIds = new Set();
   const cases = [];
 
@@ -128,7 +131,8 @@ async function smokeDefaultMode(baseUrl) {
     }),
   });
   assert.equal(subRes.status, 200);
-  assert.deepEqual(await subRes.json(), { ok: true, next: "check_email" });
+  const { signup_token: signupToken, ...subscribed } = await subRes.json();
+  assert.deepEqual(subscribed, { ok: true, next: "check_email" });
 
   const statusRes = await fetch(`${baseUrl}/p/example/v1/status`, {
     method: "POST",
@@ -150,6 +154,16 @@ async function smokeDefaultMode(baseUrl) {
   });
   assert.equal(evRes.status, 200);
   assert.deepEqual(await evRes.json(), { ok: true });
+
+  const unsubscribe = (token) =>
+    fetch(`${baseUrl}/p/example/v1/unsubscribe`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ signup_token: token }),
+    });
+  assert.equal((await unsubscribe("nonsense")).status, 400);
+  assert.deepEqual(await (await unsubscribe(signupToken)).json(), { ok: true });
+  assert.deepEqual(await (await unsubscribe(signupToken)).json(), { ok: true });
 }
 
 async function main() {
@@ -171,6 +185,7 @@ async function main() {
       "ec-01-challenge-required-opens-url-and-syncs-later",
       "ec-09-rate-limited-with-retry-after",
       "oq-01-offline-subscribe-queues-and-flushes-to-done",
+      "un-01-unsubscribe-after-subscribing",
     ];
     for (const id of smokeIds) {
       const testCase = cases.find((c) => c.id === id);

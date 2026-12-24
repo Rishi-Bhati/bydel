@@ -22,6 +22,7 @@ Clients MUST strip any trailing `/` characters from `projectUrl` before construc
 | `{p}/v1/subscribe` | `POST` | Submit a subscription (app, website, or no-JS form) |
 | `{p}/v1/events` | `POST` | Record anonymous install prompt funnel events |
 | `{p}/v1/status` | `POST` | Query install subscription state and report platform/version |
+| `{p}/v1/unsubscribe` | `POST` | End the sign-up a `signup_token` stands for |
 
 ### 1.2 Versioning Policy
 - `/v1/` is stable and MUST remain supported for **at least two major Bydel releases** after a breaking `/v2/` is introduced.
@@ -177,14 +178,15 @@ Subscribes an email address to the project.
 | `name` | `string \| null` | No | Control chars stripped, whitespace collapsed, max 100 chars. |
 | `channel` | `string \| null` | No | Must match a configured channel `id` (if project has channels). If omitted, defaults to the `beta: true` channel when `build_channel === "beta"`, otherwise the `default: true` channel. |
 | `topics` | `string[] \| null` | No | List of `topic` category IDs the subscriber wants. When omitted or `null`, subscriber receives **all** enabled topics. When provided (including `[]`), any enabled `topic` category not in the list is recorded as opted out in `subscriber_topics`. |
-| `install_id` | `string \| null` | No | Random install identifier, matches `^[a-zA-Z0-9-]{8,64}$`. Links install to subscriber and records `subscribed` install event. |
+| `install_id` | `string \| null` | No | Random install identifier, matches `^[a-zA-Z0-9-]{8,64}$`. Lets the install follow its sign-up with `/v1/status` (§2.4), adds `signup_token` to the reply, and records the `subscribed` install event. |
 | `platform` | `string \| null` | No | Platform identifier (e.g. `"linux"`, `"windows"`, `"android"`, `"macos"`, `"ios"`, `"website"`), max 20 chars. |
 | `source` | `string \| null` | No | Signup source: `"app"`, `"website"`, `"hosted_page"`, `"api"`, or a platform id (compatible with legacy v0). Default inferred from `platform` / client. When effective `website` confirmation is `"on"`, claiming `"app"` or `"api"` requires a valid project API key (`Authorization: Bearer <key>` or `X-Api-Key: <key>`) to obtain single opt-in (`next: "done"`); unauthenticated callers receive `next: "check_email"`. |
 | `version` | `string \| null` | No | App version string, max 60 chars (e.g. `"3.1.0-beta.2"`). |
 | `build_channel` | `string \| null` | No | Observed build channel: `"stable"`, `"beta"`, or `"unknown"`. If omitted, server may derive from `version` (`/-beta[.\-]/i`). |
 | `turnstile_token` | `string \| null` | No | Cloudflare Turnstile token (website / embed / hosted page). |
 | `hp` | `string \| null` | No | Honeypot field (website / embed). Non-empty values receive a fake success without sending mail. |
-| `started_at` | `integer \| null` | No | Unix epoch ms when the web form was rendered (timing check for website / embed). |
+| `elapsed_ms` | `integer \| null` | No | Milliseconds between showing the web form and submitting it, measured on the visitor's device (`performance.now()`). Under `min_submit_ms` the request receives a fake success, like `hp`. **Preferred** over `started_at`, because it is right however wrong the device's clock is. |
+| `started_at` | `integer \| null` | No | Unix epoch ms when the web form was rendered. Used only without `elapsed_ms`. Because it compares two clocks it never leads to a fake success: a value in the future is ignored, and one less than `min_submit_ms` ago asks for a bot check (`403 challenge_required`). |
 
 #### Response `200 OK`
 ```json
@@ -201,6 +203,16 @@ or
 }
 ```
 
+With `install_id` in the request, both also carry a `signup_token`:
+```json
+{
+  "ok": true,
+  "next": "check_email",
+  "signup_token": "v1.example.0b6f7c1e-8a35-4f7e-9d59-2c1f0a7be913.signup.Wm9…"
+}
+```
+
+- `signup_token` (`string`, optional): Proof of this sign-up, for `POST {p}/v1/unsubscribe` (§2.6). Opaque and random; it says nothing about the address. Store it next to `install_id`, replace it on every new `200`, and do not log it or send it anywhere else. Older servers do not send it.
 - `next: "check_email"`: Confirmation email is required (double opt-in on, or previously unsubscribed/complained address per rule 11.4.7, or attack-mode fallback active). Client transitions to `pending` and shows "Check your inbox".
 - `next: "done"`: Confirmation is off for this source and the address is subscribed immediately. Client transitions to `subscribed` and shows "You're subscribed".
 - Suppressed addresses and throttled duplicates still return `200 OK` with `next` matching the project's confirmation mode without sending mail (anti-enumeration).
@@ -283,7 +295,9 @@ Records an anonymous prompt funnel event for an install. Server executes insert-
 
 ### 2.4 `POST {p}/v1/status`
 
-Queries the subscription status of a random `install_id` and updates the subscriber's last-seen platform, version, and build channel. **MUST NEVER return an email address or name.**
+Queries the state of the sign-up a random `install_id` made and, once the address is confirmed, updates the subscriber's last-seen platform, version, and build channel. **MUST NEVER return an email address or name.**
+
+Anyone can type anyone's address into a sign-up. So until the address's owner clicks the link that this install's sign-up sent, the reply describes the sign-up and not the address: it is the same whether the address is new, pending, subscribed, unsubscribed, bounced or suppressed.
 
 #### Request Body (JSON)
 | Field | Type | Required | Constraints / Notes |
@@ -316,11 +330,13 @@ Queries the subscription status of a random `install_id` and updates the subscri
 
 #### Field Definitions
 - `state` (`"not_asked" | "pending" | "subscribed" | "unsubscribed"`):
-  - `"not_asked"`: `install_id` is not linked to any subscriber (or invalid/unknown).
-  - `"pending"`: Linked subscriber is awaiting email confirmation.
-  - `"subscribed"`: Linked subscriber is active.
-  - `"unsubscribed"`: Linked subscriber unsubscribed (also returned for `bounced` or `complained` so internal delivery states are not leaked).
-- `channel` (`string | null`): The subscriber's current channel preference when linked; `null` when `state === "not_asked"`.
+  - `"not_asked"`: `install_id` has no sign-up, or nobody clicked the link in its email in time.
+  - `"pending"`: The sign-up was answered `check_email` and still waits for that click. Links work for 7 days; the state lasts an hour longer, so `not_asked` never comes while a link can still be clicked.
+  - `"subscribed"`: Confirmed and active, or answered `done`.
+  - `"unsubscribed"`: The subscription ended, or the sign-up was ended with `/v1/unsubscribe` (also returned for `bounced` or `complained` so internal delivery states are not leaked).
+- `channel` (`string | null`): The subscriber's current channel preference once confirmed, before that the channel the sign-up asked for; `null` when `state === "not_asked"`.
+
+> The state never says whether the address was already on the list. Someone who is already subscribed and signs up from a new install reads `pending` too. Their "already subscribed" email has a link that turns this install to `subscribed`. Bydel sends one such email per address and day, so a second install signing up on the same day may get no link of its own and stays `pending` until it ends.
 - `prompt_policy`, `channels`, `topics`: Current project configuration summary (same shapes as `/v1/config`). Clients MAY update their cached `prompt_policy`, `channels`, and `topics` from this response if present.
 
 #### Error Responses
@@ -345,6 +361,7 @@ Queries the subscription status of a random `install_id` and updates the subscri
 | `invalid_channel` | 400 | No | Channel ID not configured on project |
 | `invalid_topics` | 400 | No | One or more topic IDs invalid or not `topic` type |
 | `invalid_platform` | 400 | No | Invalid or overly long platform value |
+| `invalid_token` | 400 | No | `signup_token` missing, malformed, or not issued by this project |
 | `signup_closed` | 403 | No | Project has `public_signup: false` |
 | `origin_not_allowed` | 403 | No | Request `Origin` not in project's `cors_origins` |
 | `challenge_required` | 403 | No | Bot check required; response includes `challenge_url` |
@@ -357,6 +374,37 @@ Queries the subscription status of a random `install_id` and updates the subscri
 | `service_unavailable` | 503 | **Yes** | Temporary server unavailability |
 
 > Clients MUST also treat legacy `429` error code `too_many_requests` identically to `rate_limited`, and treat any network error, timeout, or `5xx` status as retryable.
+
+---
+
+### 2.6 `POST {p}/v1/unsubscribe`
+
+Ends the sign-up a `signup_token` stands for: a confirmed subscription is unsubscribed, a sign-up still waiting for confirmation is withdrawn and its emailed link stops working. For an app's own "unsubscribe" or "cancel" button; no email address is sent.
+
+#### Request Body (JSON)
+| Field | Type | Required | Constraints / Notes |
+|---|---|---|---|
+| `signup_token` | `string` | **Yes** | From the latest `200` reply of `/v1/subscribe`. |
+
+#### Response `200 OK`
+```json
+{
+  "ok": true
+}
+```
+
+- Every token this project issued gets this same reply, also when it was used before, replaced by a newer sign-up, or its sign-up has expired. Repeating a request is safe.
+- The token has power only over what its own sign-up started. Signing up an address that is already subscribed yields a token that does not end that subscription until its owner clicks the link in the email that sign-up caused, and nothing in the reply or in `/v1/status` says so. With confirmation off, the address's owner is instead emailed their own unsubscribe link (at most one such email a day).
+- Afterwards `/v1/status` answers `unsubscribed` for this install, until it signs up again.
+- Sign-ups finished in the browser (`challenge_url`) give the app no token. Use the unsubscribe link in any email there.
+
+#### Error Responses
+- `400 invalid_body`
+- `400 invalid_token`: malformed, or not issued by this project.
+- `403 origin_not_allowed`
+- `404 unknown_project`
+- `429 rate_limited` (60 requests per 10 minutes for one IP address and project)
+- `503 project_paused`
 
 ---
 
@@ -421,9 +469,28 @@ When `POST {p}/v1/status` succeeds with `{ state: serverState, channel }`:
 | `pending` | `pending`, `never`, `subscribed` | Unchanged | Preserves local `never` or `subscribed`. |
 | `unsubscribed` | `pending`, `subscribed` | `never` | User left the list; do not prompt again. Clears `challenge_pending`. |
 | `unsubscribed` | `not_asked`, `later`, `never` | `never` | Respects opt-out. |
-| `not_asked` | `pending` (no queued subscribe) | `not_asked` | Pending confirmation expired (>7 days) and was purged. |
+| `not_asked` | `pending` (no queued subscribe) | `not_asked` | The link in the email ran out without a click. `challenge_pending` stays as it is: a check still open in the browser may yet finish. |
 | `not_asked` | `pending` (has queued subscribe) | `pending` | Keep optimistic state until queue flushes. |
 | `not_asked` | `not_asked`, `later`, `never`, `subscribed` | Unchanged | Never clobber local `later`, `never`, or `subscribed`. |
+
+**One `not_asked` is final.** After it a client stops asking for the status (§5.1) and may show the prompt again. That is safe because the server records a sign-up before it answers `200`, and answers `pending` for as long as the emailed link works, whatever the address.
+
+**Stale replies:** A client that can sign up or unsubscribe while a `/v1/status` request is on its way MUST ignore that reply if it did. It describes the previous sign-up.
+
+### 3.6 Unsubscribing from the App (optional)
+A client MAY offer `unsubscribe()` (§2.6). One that does passes the suites in `clients/fixtures/optional/`, and:
+
+- Stores `signup_token` from every successful subscribe, including a queued one, in place of the previous token (`null` if the reply has none).
+- Clears it when `/v1/status` answers `unsubscribed` or `not_asked`, and when it answers `pending` or `subscribed` while `challenge_pending` is set: the sign-up was finished in the browser and replaced the one the token belongs to.
+- Offers `canUnsubscribe()`: `true` with a stored token or a queued subscribe. When `false`, apps SHOULD point to the link in any email.
+
+| `unsubscribe()` | Next State | Side Effects |
+|---|---|---|
+| No token, no queued subscribe | Unchanged | No request. Returns `{ ok: false, error: "no_signup_token" }`. |
+| `200` with `"ok": true` | `never` | Clears `signup_token`, any queued subscribe, `challenge_pending` and `pre_subscribe_state`. Returns `{ ok: true }`. |
+| Only a queued subscribe | `never` | As above without a request: the sign-up never reached the server. |
+| `400 invalid_token` | Unchanged | Clears `signup_token`. Returns the error. |
+| Anything else | Unchanged | Nothing changes and nothing is queued. Returns `{ ok: false, error, retryAfter? }`, with `network_error` for a failed request, so the app can say so and offer to try again. |
 
 ---
 
@@ -447,9 +514,12 @@ Clients persist a single JSON object via their `Storage` adapter:
   "last_sync_at": null,
   "config_etag": null,
   "config": null,
+  "signup_token": null,
   "queue": []
 }
 ```
+
+`signup_token` is only used by clients with `unsubscribe()` (§3.6). Others ignore it.
 
 #### Queue Item Shape
 Each entry in `queue` has:
@@ -558,7 +628,8 @@ When delivery of a queued item fails with a retryable error:
 1. **Random `install_id`**: Generated locally via a cryptographically secure RNG as a UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). Never derived from device IDs, hardware identifiers, emails, or account IDs.
 2. **Events opt-out (`events: false`)**: Disables all `POST {p}/v1/events` calls and prevents any event from being enqueued. Local prompt state transitions still work normally.
 3. **Minimal data at rest**: Email addresses are NOT persisted in storage except temporarily inside a queued offline `subscribe` payload, which is deleted as soon as the subscribe succeeds or is dropped.
-4. **No third-party requests, no cookies**: Clients only contact `projectUrl` and never send cookies or tracking headers.
+4. **`signup_token` stays on the device**: Sent only to `{p}/v1/unsubscribe`, never logged or shown.
+5. **No third-party requests, no cookies**: Clients only contact `projectUrl` and never send cookies or tracking headers.
 
 ---
 
@@ -600,6 +671,8 @@ export type SubscribeResult =
   | { ok: true; next: "check_email" | "done" | "queued"; queued: boolean }
   | { ok: false; error: string; challengeUrl?: string; retryAfter?: number };
 
+export type UnsubscribeResult = { ok: true } | { ok: false; error: string; retryAfter?: number };
+
 export interface SyncResult {
   ok: boolean;
   synced: boolean;
@@ -619,6 +692,8 @@ export class Bydel {
     never(): void;
   };
   settingsOpened(): void;
+  canUnsubscribe(): boolean;                // optional, §3.6
+  unsubscribe(): Promise<UnsubscribeResult>;
   state(): PromptState;
   config(): ProjectConfig | null;
   installId(): string;
@@ -639,6 +714,7 @@ export class Bydel {
 | Subscribe | `await bydel.prompt.subscribe(params)` | `bydel.prompt().subscribe(params)` | `bydel.prompt.subscribe(params)` |
 | Later / Never | `bydel.prompt.later()`, `bydel.prompt.never()` | `bydel.prompt().later()`, `bydel.prompt().never()` | `bydel.prompt.later()`, `bydel.prompt.never()` |
 | Settings event | `bydel.settingsOpened()` | `bydel.settings_opened()` | `bydel.settingsOpened()` |
+| Unsubscribe | `bydel.canUnsubscribe()`, `await bydel.unsubscribe()` | Not yet | Not yet |
 | State enum | `"not_asked" \| "later" \| ...` | `PromptState::{NotAsked, Later, Never, Pending, Subscribed}` | `PromptState.{NOT_ASKED, LATER, NEVER, PENDING, SUBSCRIBED}` |
 | Storage | `fileStorage(path)`, `localStorageAdapter(key)`, `memoryStorage()` | `trait Storage { fn get(&self) -> Option<String>; fn set(&self, val: &str); }` + `FileStorage`, `MemoryStorage` | `interface BydelStorage` + `SharedPreferencesStorage`, `MemoryStorage` |
 | HTTP client | Built-in `fetch` (injectable) | `trait HttpClient` (no default dep; optional `ureq` feature) | Built-in `HttpURLConnection` + `org.json` (zero external deps, injectable) |

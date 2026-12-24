@@ -2,7 +2,7 @@
 
 Zero-dependency TypeScript/JavaScript client library for [Bydel](../../README.md) (web, Electron, Node.js), plus an optional accessible `<BydelPrompt>` React component.
 
-Conforms to [`clients/SPEC.md`](../SPEC.md) (Public API v1) and passes all 50 shared conformance fixtures in [`clients/fixtures/`](../fixtures/).
+Conforms to [`clients/SPEC.md`](../SPEC.md) (Public API v1) and passes all 55 shared conformance fixtures, plus the optional ones for `unsubscribe()`, in [`clients/fixtures/`](../fixtures/).
 
 ## Features
 
@@ -75,6 +75,21 @@ const bydel = new Bydel({
 await bydel.sync();
 ```
 
+## Unsubscribing from the app
+
+```ts
+if (bydel.canUnsubscribe()) {
+  const result = await bydel.unsubscribe();
+  if (!result.ok) showError("Could not unsubscribe. Check your connection and try again.");
+}
+```
+
+`unsubscribe()` ends the sign-up this install made: it unsubscribes a confirmed address and withdraws one that is still waiting for confirmation. It never needs the email address.
+
+`canUnsubscribe()` is `false` when the app has no proof of its sign-up: the person finished signing up in the browser, or signed up before the app used a version with `unsubscribe()`. Point them to the unsubscribe link in any email then.
+
+If somebody typed an address that was already subscribed, `unsubscribe()` succeeds but leaves that subscription alone, because only its owner may end it.
+
 ## On your server (`@bydel/client/server`)
 
 For products that already have their own sign-up and login: tell Bydel who ticked the newsletter box. Needs a project API key with the **Subscribers** permission. Never ship that key to a browser or app.
@@ -129,6 +144,7 @@ Or use headless mode via a `children` render prop:
 - `bydel.prompt.later()`
 - `bydel.prompt.never()`
 - `bydel.settingsOpened()`
+- `bydel.canUnsubscribe()` / `await bydel.unsubscribe()`
 - `bydel.state()`
 - `bydel.config()`
 - `bydel.installId()`

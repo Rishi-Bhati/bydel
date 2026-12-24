@@ -651,6 +651,7 @@ function mountDropInForm(host: Element): void {
       form.appendChild(actions);
 
       const startedAt = Date.now();
+      const shownAt = performance.now();
       let busy = false;
 
       form.addEventListener("submit", async (e) => {
@@ -675,6 +676,8 @@ function mountDropInForm(host: Element): void {
           source,
           hp: hpInput.value,
           started_at: startedAt,
+          // Unlike started_at, right even when this device's clock is wrong.
+          elapsed_ms: Math.round(performance.now() - shownAt),
         };
         if (nameInput && nameInput.value.trim()) payload.name = nameInput.value.trim();
         if (showChannels) {
@@ -855,6 +858,8 @@ function bindOwnForm(form: HTMLFormElement): void {
       platform: String(fd.get("platform") || "website"),
       source: String(fd.get("source") || "website"),
       started_at: startedAt,
+      // Since the page opened: the form was there before this script was.
+      elapsed_ms: Math.round(performance.now()),
     };
     const name = fd.get("name");
     if (typeof name === "string" && name.trim()) payload.name = name.trim();
