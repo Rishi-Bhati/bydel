@@ -84,7 +84,7 @@
 <thead><tr><th scope="col">Method and path</th><th scope="col">Purpose</th></tr></thead>
 <tbody>
 <tr><td><code>GET {p}/v1/config</code></td><td>Project signup settings, channels, topics, confirmation rules, Turnstile site key, prompt policy and page texts. Supports <code>ETag</code> / <code>If-None-Match</code>.</td></tr>
-<tr><td><code>POST {p}/v1/subscribe</code></td><td>Subscribe an email address. Returns <code>next: &quot;check_email&quot;</code> or <code>next: &quot;done&quot;</code>, or <code>403 challenge_required</code>. With an <code>install_id</code>, also returns a <code>signup_token</code>.</td></tr>
+<tr><td><code>POST {p}/v1/subscribe</code></td><td>Subscribe an email address. Returns <code>next: &quot;check_email&quot;</code> or <code>next: &quot;done&quot;</code>, or <code>403 challenge_required</code>. With an <code>install_id</code>, also returns a <code>signup_token</code>; send the last one along when the same app signs up again.</td></tr>
 <tr><td><code>POST {p}/v1/events</code></td><td>Record an anonymous app prompt event (<code>prompt_shown</code>, <code>prompt_deferred</code>, <code>prompt_never</code>, <code>settings_opened</code>, <code>subscribed</code>) keyed by <code>install_id</code>.</td></tr>
 <tr><td><code>POST {p}/v1/status</code></td><td>Check how the signup made by an <code>install_id</code> is doing. Never returns an email address or says whether an address was already on the list.</td></tr>
 <tr><td><code>POST {p}/v1/unsubscribe</code></td><td>End a signup with its <code>signup_token</code>: unsubscribe, or withdraw it before it is confirmed. See <a href="/docs/subscribers-and-signup/#let-people-unsubscribe-from-your-app">Let people unsubscribe from your app</a>.</td></tr>

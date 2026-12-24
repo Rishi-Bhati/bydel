@@ -165,7 +165,7 @@ docker compose up -d --build bydel
 <tr><td><code>TRUST_PROXY</code></td><td>off</td><td>Set to <code>true</code> or <code>1</code> when Bydel is behind a reverse proxy that sets <code>X-Forwarded-*</code> headers. See below.</td></tr>
 <tr><td><code>BYDEL_ALLOW_PRIVATE_HOSTS</code></td><td>none</td><td>Comma-separated host names that may resolve to private or loopback addresses, such as a relay on your own network. Off by default.</td></tr>
 <tr><td><code>UNSENT_URL</code></td><td>none</td><td>A trusted internal Unsent address, for example <code>http://unsent:8787</code>.</td></tr>
-<tr><td><code>ENVIRONMENT</code></td><td><code>production</code> in Docker</td><td>Keep <code>production</code> on a public instance. With confirmation on, signup replies then take equally long for every address, known or not. Also shown by <code>/health</code>.</td></tr>
+<tr><td><code>ENVIRONMENT</code></td><td><code>production</code> in Docker</td><td>Keep <code>production</code> on a public instance: Bydel then never takes a caller&#39;s word for its IP address or for your site&#39;s address, and refuses plain <code>http://</code> delivery services. Never use <code>test</code>, which is for Bydel&#39;s own tests: signup replies would take longer for some addresses than for others. Also shown by <code>/health</code>.</td></tr>
 <tr><td><code>MAIL_MODE</code></td><td><code>outbox</code></td><td>Keep <code>outbox</code> and add real connections in the admin.</td></tr>
 <tr><td><code>MAIL_FROM</code>, <code>MAIL_REPLY_TO</code></td><td>placeholders</td><td>Fallback sender before you create your own.</td></tr>
 <tr><td><code>MAIL_FOOTER_ADDRESS</code></td><td>placeholder</td><td>Fallback postal address for footers.</td></tr>

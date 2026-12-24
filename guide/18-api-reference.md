@@ -18,7 +18,7 @@ Public signup, config, event and status endpoints require no authentication (bro
 | Method and path | Purpose |
 | --- | --- |
 | `GET {p}/v1/config` | Project signup settings, channels, topics, confirmation rules, Turnstile site key, prompt policy and page texts. Supports `ETag` / `If-None-Match`. |
-| `POST {p}/v1/subscribe` | Subscribe an email address. Returns `next: "check_email"` or `next: "done"`, or `403 challenge_required`. With an `install_id`, also returns a `signup_token`. |
+| `POST {p}/v1/subscribe` | Subscribe an email address. Returns `next: "check_email"` or `next: "done"`, or `403 challenge_required`. With an `install_id`, also returns a `signup_token`; send the last one along when the same app signs up again. |
 | `POST {p}/v1/events` | Record an anonymous app prompt event (`prompt_shown`, `prompt_deferred`, `prompt_never`, `settings_opened`, `subscribed`) keyed by `install_id`. |
 | `POST {p}/v1/status` | Check how the signup made by an `install_id` is doing. Never returns an email address or says whether an address was already on the list. |
 | `POST {p}/v1/unsubscribe` | End a signup with its `signup_token`: unsubscribe, or withdraw it before it is confirmed. See [Let people unsubscribe from your app](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app). |

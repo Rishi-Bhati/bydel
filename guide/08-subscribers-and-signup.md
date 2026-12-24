@@ -28,7 +28,9 @@ By default every signup must be confirmed. The flow is:
 
 Re-submitting the form for a pending address sends a new confirmation, but at most 1 per address per project and 3 per instance in 24 hours, to stop anyone using your server to spam an inbox.
 
-Turning confirmation off is possible per source (website, hosted page, app, API) under **Settings**, and for the whole instance under **Instance**. Think carefully before you do: without confirmation anyone can subscribe anyone else's address. Bydel responds by switching on [Turnstile](15-security.md#turnstile) bot checks for those sources and starts to send a welcome email. If an address previously unsubscribed or complained, Bydel always asks it to confirm, whatever the setting.
+Turning confirmation off is possible per source (website, hosted page, app, API) under **Settings**, and for the whole instance under **Instance**. Think carefully before you do: without confirmation anyone can subscribe anyone else's address. Bydel responds by switching on [Turnstile](15-security.md#turnstile) bot checks for those sources and starts to send a welcome email. If an address previously unsubscribed or complained, Bydel always asks it to confirm, whatever the setting. If nobody does, the address goes back to unsubscribed after 7 days, so a signup by somebody else never makes Bydel forget that a person left.
+
+Public signups cannot prove where they come from: anyone can send `"source": "hosted_page"` from a script. So when confirmation is on for the website or for the hosted page, every signup without an API key has to confirm, whatever source it names. To switch it off for your public forms, switch it off for both. Your own server can still use the setting for app or API with a [key that has the **Subscribers** permission](18-api-reference.md).
 
 ## Hosted signup page
 
@@ -113,6 +115,7 @@ curl -X POST https://mail.example.com/p/news/v1/subscribe \
 | `channel` | `stable` or `beta`, for projects with release categories. |
 | `topics` | Topic category ids to switch on. |
 | `install_id` | A random id (8 to 64 letters, digits or hyphens) for app signups. |
+| `signup_token` | The token this app got for its last signup, if it has one. See [Let people unsubscribe from your app](#let-people-unsubscribe-from-your-app). |
 | `platform`, `source`, `version`, `build_channel` | Optional labels for where the signup came from. |
 | `turnstile_token` | The token from a Turnstile widget, when the project uses one. |
 | `hp` | A hidden "honeypot" field. Leave it empty. Real users never fill it in. Bots do. |
@@ -131,7 +134,9 @@ Answers:
 | `400 invalid_email`, `disposable_email`, `invalid_channel`, `invalid_topics` and so on | Fix the input. |
 | `429 rate_limited` | Too many requests. See the `Retry-After` header. |
 
-If an address is already subscribed, Bydel sends it an "already subscribed" email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list. When the signup came from an app, that email asks "was it you?": the **Yes, it was me** link shows the app its subscription, just as the confirmation link does for a new address.
+If an address is already subscribed, Bydel sends it an "already subscribed" email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list. When the signup came from an app, that email asks "was it you?": the **Yes, it was me** link connects the app to the subscription, just as the confirmation link does for a new address.
+
+Emails and pages with such a link say what the click allows: "The app this sign-up came from can then see and end your subscription, and is counted as one of your devices." That ends when the person unsubscribes. If they subscribe again later, the app has to sign up and be confirmed again.
 
 With confirmation switched off, one difference remains: an address that is waiting for confirmation, unsubscribed or marked mail as spam still has to confirm and gets `check_email`, while others get `done`. Keep confirmation on if that matters to you.
 
@@ -161,11 +166,13 @@ curl -X POST https://mail.example.com/p/news/v1/unsubscribe \
 ```
 
 - If the person has confirmed, they are unsubscribed.
-- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups. Signing up again makes the link work again.
+- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again makes the link work again.
 - The answer is `200 {"ok":true}` for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets `400 invalid_token`.
 - It also works while the project is [paused or archived](07-projects.md#project-status).
 
 From a web page on another site, send the same JSON as `content-type: text/plain`. With `application/json` the browser first asks whether it may, and a paused or archived project refuses that question. `@bydel/client` does this for you.
+
+Send the stored token as `signup_token` with the app's next signup, too. If the same address signs up again from the same app, the token proves that the subscription is already theirs: `/v1/status` stays `subscribed` and no email goes out. Without it, or with one that no longer counts, the signup works like any other, and the app reads `pending` until the person clicks the link in their email. The `install_id` alone is no proof, because it can end up in logs and browser histories. `@bydel/client` sends the token for you after version 0.2.0; the Rust and Kotlin clients do not yet.
 
 The token only ends what its own signup started. If someone types an address that is already subscribed, their token does nothing to that subscription, and the answer does not say so. Only the owner of the address can change that, by confirming the app from the email they get.
 

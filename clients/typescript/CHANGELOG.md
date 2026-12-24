@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 
 - `bydel.unsubscribe()` and `bydel.canUnsubscribe()`: end the sign-up made from this app, confirmed or not, without asking for the email address. Needs a Bydel server that sends `signup_token`; with an older one `canUnsubscribe()` stays `false`. It also works while the project is paused or archived.
+- Signing up again from the same app sends the `signup_token` of the last sign-up, so that an existing subscription of the same address stays `subscribed`. Without it (0.2.0 and older), newer servers answer `pending` until the person clicks the link in their email.
 
 ### Fixed
 

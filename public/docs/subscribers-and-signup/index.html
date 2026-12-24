@@ -99,7 +99,8 @@
 <li>The person is now subscribed, and any sequence that starts when someone confirms begins.</li>
 </ol>
 <p>Re-submitting the form for a pending address sends a new confirmation, but at most 1 per address per project and 3 per instance in 24 hours, to stop anyone using your server to spam an inbox.</p>
-<p>Turning confirmation off is possible per source (website, hosted page, app, API) under <strong>Settings</strong>, and for the whole instance under <strong>Instance</strong>. Think carefully before you do: without confirmation anyone can subscribe anyone else&#39;s address. Bydel responds by switching on <a href="/docs/security/#turnstile">Turnstile</a> bot checks for those sources and starts to send a welcome email. If an address previously unsubscribed or complained, Bydel always asks it to confirm, whatever the setting.</p>
+<p>Turning confirmation off is possible per source (website, hosted page, app, API) under <strong>Settings</strong>, and for the whole instance under <strong>Instance</strong>. Think carefully before you do: without confirmation anyone can subscribe anyone else&#39;s address. Bydel responds by switching on <a href="/docs/security/#turnstile">Turnstile</a> bot checks for those sources and starts to send a welcome email. If an address previously unsubscribed or complained, Bydel always asks it to confirm, whatever the setting. If nobody does, the address goes back to unsubscribed after 7 days, so a signup by somebody else never makes Bydel forget that a person left.</p>
+<p>Public signups cannot prove where they come from: anyone can send <code>&quot;source&quot;: &quot;hosted_page&quot;</code> from a script. So when confirmation is on for the website or for the hosted page, every signup without an API key has to confirm, whatever source it names. To switch it off for your public forms, switch it off for both. Your own server can still use the setting for app or API with a <a href="/docs/api-reference/">key that has the <strong>Subscribers</strong> permission</a>.</p>
 <h2 id="hosted-signup-page"><a class="heading-anchor" href="#hosted-signup-page" aria-hidden="true" tabindex="-1">#</a>Hosted signup page</h2>
 <p>Every project has a ready-made page at <code>{p}/subscribe</code>. It asks for an email address and an optional name, and shows channel and topic choices when the project has them. Link to it from anywhere. You can change its wording under <strong>Pages</strong> and its colours under <strong>Settings → Brand</strong>.</p>
 <p>Related hosted pages:</p>
@@ -166,6 +167,7 @@
 <tr><td><code>channel</code></td><td><code>stable</code> or <code>beta</code>, for projects with release categories.</td></tr>
 <tr><td><code>topics</code></td><td>Topic category ids to switch on.</td></tr>
 <tr><td><code>install_id</code></td><td>A random id (8 to 64 letters, digits or hyphens) for app signups.</td></tr>
+<tr><td><code>signup_token</code></td><td>The token this app got for its last signup, if it has one. See <a href="#let-people-unsubscribe-from-your-app">Let people unsubscribe from your app</a>.</td></tr>
 <tr><td><code>platform</code>, <code>source</code>, <code>version</code>, <code>build_channel</code></td><td>Optional labels for where the signup came from.</td></tr>
 <tr><td><code>turnstile_token</code></td><td>The token from a Turnstile widget, when the project uses one.</td></tr>
 <tr><td><code>hp</code></td><td>A hidden &quot;honeypot&quot; field. Leave it empty. Real users never fill it in. Bots do.</td></tr>
@@ -186,7 +188,8 @@
 <tr><td><code>429 rate_limited</code></td><td>Too many requests. See the <code>Retry-After</code> header.</td></tr>
 </tbody>
 </table></div>
-<p>If an address is already subscribed, Bydel sends it an &quot;already subscribed&quot; email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list. When the signup came from an app, that email asks &quot;was it you?&quot;: the <strong>Yes, it was me</strong> link shows the app its subscription, just as the confirmation link does for a new address.</p>
+<p>If an address is already subscribed, Bydel sends it an &quot;already subscribed&quot; email instead of changing anything. The API gives the same answer either way, so a stranger cannot find out who is on your list. When the signup came from an app, that email asks &quot;was it you?&quot;: the <strong>Yes, it was me</strong> link connects the app to the subscription, just as the confirmation link does for a new address.</p>
+<p>Emails and pages with such a link say what the click allows: &quot;The app this sign-up came from can then see and end your subscription, and is counted as one of your devices.&quot; That ends when the person unsubscribes. If they subscribe again later, the app has to sign up and be confirmed again.</p>
 <p>With confirmation switched off, one difference remains: an address that is waiting for confirmation, unsubscribed or marked mail as spam still has to confirm and gets <code>check_email</code>, while others get <code>done</code>. Keep confirmation on if that matters to you.</p>
 <p>Other public endpoints:</p>
 <ul>
@@ -207,11 +210,12 @@
 </code></pre></div>
 <ul>
 <li>If the person has confirmed, they are unsubscribed.</li>
-<li>If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups. Signing up again makes the link work again.</li>
+<li>If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again makes the link work again.</li>
 <li>The answer is <code>200 {&quot;ok&quot;:true}</code> for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets <code>400 invalid_token</code>.</li>
 <li>It also works while the project is <a href="/docs/projects/#project-status">paused or archived</a>.</li>
 </ul>
 <p>From a web page on another site, send the same JSON as <code>content-type: text/plain</code>. With <code>application/json</code> the browser first asks whether it may, and a paused or archived project refuses that question. <code>@bydel/client</code> does this for you.</p>
+<p>Send the stored token as <code>signup_token</code> with the app&#39;s next signup, too. If the same address signs up again from the same app, the token proves that the subscription is already theirs: <code>/v1/status</code> stays <code>subscribed</code> and no email goes out. Without it, or with one that no longer counts, the signup works like any other, and the app reads <code>pending</code> until the person clicks the link in their email. The <code>install_id</code> alone is no proof, because it can end up in logs and browser histories. <code>@bydel/client</code> sends the token for you after version 0.2.0; the Rust and Kotlin clients do not yet.</p>
 <p>The token only ends what its own signup started. If someone types an address that is already subscribed, their token does nothing to that subscription, and the answer does not say so. Only the owner of the address can change that, by confirming the app from the email they get.</p>
 <p>An app has no token when the person finished signing up in the browser after a bot check, or signed up before you added this. Point them to the link in any email then.</p>
 <h2 id="add-a-checkbox-to-your-own-sign-up-form"><a class="heading-anchor" href="#add-a-checkbox-to-your-own-sign-up-form" aria-hidden="true" tabindex="-1">#</a>Add a checkbox to your own sign-up form</h2>

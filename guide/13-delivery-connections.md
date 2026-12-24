@@ -18,7 +18,7 @@ Open **Instance → Connections** to add, test, edit or delete connections. Ever
 
 - **Adapter**: which provider it talks to.
 - **Label**: a name for your own reference.
-- **Provider settings and secrets**: secrets are encrypted at rest with AES-256-GCM using `SECRETS_KEY` and are never shown again. Leave a secret field blank when editing to keep the saved value.
+- **Provider settings and secrets**: secrets are encrypted at rest with AES-256-GCM using `SECRETS_KEY` and are never shown again. Leave a secret field blank when editing to keep the saved value. If you change the host the connection points to (`base_url`, or the SMTP host), you have to enter its secrets again. A config import or a revert cannot carry them, so it refuses such a change: make it on the connection itself. Webhook secrets are never sent and stay.
 - **Max per minute**: pacing limit for campaign batches (default `60`).
 - **Daily cap**: optional per-connection daily message limit.
 - **Webhook URL**: `/api/webhooks/<connection_id>`, shown on the connection screen for adapters that support webhooks.

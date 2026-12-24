@@ -150,7 +150,7 @@ Returns the project's public configuration. MUST NEVER contain secrets, private 
   - `first_ask_after_days` (`integer >= 0`, default `0`): Minimum days after `first_seen_at` before the first prompt may show.
   - `reask_after_days` (`integer >= 1`, default `30`): Minimum days after `deferred_at` before re-asking.
   - `max_asks` (`integer >= 1`, default `2`): Total maximum prompt asks (`2` = initial ask + 1 re-ask after "Maybe later"; `1` = never re-ask).
-- `confirmation` (`object`): Resolved effective confirmation setting per public source (`app`, `website`, `hosted_page`), each `boolean` (`true` = double opt-in, `false` = single opt-in).
+- `confirmation` (`object`): Resolved effective confirmation setting per public source (`app`, `website`, `hosted_page`), each `boolean` (`true` = double opt-in, `false` = single opt-in). `website` and `hosted_page` are always equal: when either is on, public sign-ups from both have to confirm.
 - `turnstile` (`object`): `mode` (`"off" | "suspicious" | "always"`), `site_key` (`string | null`).
 - `attack_mode` (`boolean`): `true` when automatic or manual attack mode is active for the project. While active, `turnstile.mode` is forced to `"always"`, `confirmation` reflects `attack_fallback` if enabled, and app `POST {p}/v1/subscribe` calls without a Turnstile token receive `403 challenge_required`.
 - `texts` (`Record<string, string>`): Public page/prompt strings from `page_texts`.
@@ -179,8 +179,9 @@ Subscribes an email address to the project.
 | `channel` | `string \| null` | No | Must match a configured channel `id` (if project has channels). If omitted, defaults to the `beta: true` channel when `build_channel === "beta"`, otherwise the `default: true` channel. |
 | `topics` | `string[] \| null` | No | List of `topic` category IDs the subscriber wants. When omitted or `null`, subscriber receives **all** enabled topics. When provided (including `[]`), any enabled `topic` category not in the list is recorded as opted out in `subscriber_topics`. |
 | `install_id` | `string \| null` | No | Random install identifier, matches `^[a-zA-Z0-9-]{8,64}$`. Lets the install follow its sign-up with `/v1/status` (§2.4), adds `signup_token` to the reply, and records the `subscribed` install event. |
+| `signup_token` | `string \| null` | No | The `signup_token` this install got last (§2.6), max 512 chars. When it names the install's current, confirmed sign-up and `email` is the same address and still subscribed, that subscription stays connected to the install: `/v1/status` keeps answering `subscribed` and no email goes out. In every other case, also when it is missing or invalid, the request is handled like any new sign-up. It is never an error, and the reply does not say which case it was. |
 | `platform` | `string \| null` | No | Platform identifier (e.g. `"linux"`, `"windows"`, `"android"`, `"macos"`, `"ios"`, `"website"`), max 20 chars. |
-| `source` | `string \| null` | No | Signup source: `"app"`, `"website"`, `"hosted_page"`, `"api"`, or a platform id (compatible with legacy v0). Default inferred from `platform` / client. When effective `website` confirmation is `"on"`, claiming `"app"` or `"api"` requires a valid project API key (`Authorization: Bearer <key>` or `X-Api-Key: <key>`) to obtain single opt-in (`next: "done"`); unauthenticated callers receive `next: "check_email"`. |
+| `source` | `string \| null` | No | Signup source: `"app"`, `"website"`, `"hosted_page"`, `"api"`, or a platform id (compatible with legacy v0). Default inferred from `platform` / client. When effective `website` or `hosted_page` confirmation is `"on"`, every source needs a valid project API key with the `subscribers` permission (`Authorization: Bearer <key>` or `X-Api-Key: <key>`) to obtain single opt-in (`next: "done"`); unauthenticated callers receive `next: "check_email"`. |
 | `version` | `string \| null` | No | App version string, max 60 chars (e.g. `"3.1.0-beta.2"`). |
 | `build_channel` | `string \| null` | No | Observed build channel: `"stable"`, `"beta"`, or `"unknown"`. If omitted, server may derive from `version` (`/-beta[.\-]/i`). |
 | `turnstile_token` | `string \| null` | No | Cloudflare Turnstile token (website / embed / hosted page). |
@@ -212,7 +213,7 @@ With `install_id` in the request, both also carry a `signup_token`:
 }
 ```
 
-- `signup_token` (`string`, optional): Proof of this sign-up, for `POST {p}/v1/unsubscribe` (§2.6). Opaque and random; it says nothing about the address. Store it next to `install_id`, replace it on every new `200`, and do not log it or send it anywhere else. Older servers do not send it.
+- `signup_token` (`string`, optional): Proof of this sign-up, for `POST {p}/v1/unsubscribe` (§2.6). Opaque and random; it says nothing about the address. Store it next to `install_id`, send it with the next sign-up, replace it on every new `200`, and do not log it or send it anywhere else. Older servers do not send it.
 - `next: "check_email"`: Confirmation email is required (double opt-in on, or previously unsubscribed/complained address per rule 11.4.7, or attack-mode fallback active). Client transitions to `pending` and shows "Check your inbox".
 - `next: "done"`: Confirmation is off for this source and the address is subscribed immediately. Client transitions to `subscribed` and shows "You're subscribed".
 - Suppressed addresses and throttled duplicates still return `200 OK` with `next` matching the project's confirmation mode without sending mail (anti-enumeration).
@@ -337,6 +338,10 @@ Anyone can type anyone's address into a sign-up. So until the address's owner cl
 - `channel` (`string | null`): The subscriber's current channel preference once confirmed, before that the channel the sign-up asked for; `null` when `state === "not_asked"`.
 
 > The state never says whether the address was already on the list. Someone who is already subscribed and signs up from a new install reads `pending` too. Their "already subscribed" email has a link that turns this install to `subscribed`. Bydel sends one such email per address and day, so a second install signing up on the same day may get no link of its own and stays `pending` until it ends.
+>
+> The same goes for an install that signs up an address it already confirmed, unless the request carries the `signup_token` of that confirmed sign-up (§2.2). **Clients that store no token (Rust and Kotlin 0.x, TypeScript 0.2.0) read `pending` after signing up the same address again**, until the person clicks the link in the email. The subscription itself does not change.
+>
+> `subscribed` lasts until the person leaves. If they subscribe again later in another way, installs from before stay `unsubscribed` until they sign up again.
 - `prompt_policy`, `channels`, `topics`: Current project configuration summary (same shapes as `/v1/config`). Clients MAY update their cached `prompt_policy`, `channels`, and `topics` from this response if present.
 
 #### Error Responses
@@ -395,6 +400,7 @@ Ends the sign-up a `signup_token` stands for: a confirmed subscription is unsubs
 
 - Every token this project issued gets this same reply, also when it was used before, replaced by a newer sign-up, or its sign-up has expired. Repeating a request is safe.
 - The token has power only over what its own sign-up started. Signing up an address that is already subscribed yields a token that does not end that subscription until its owner clicks the link in the email that sign-up caused, and nothing in the reply or in `/v1/status` says so. With confirmation off, the address's owner is instead emailed their own unsubscribe link (at most one such email a day).
+- It ends with the subscription: once the person has unsubscribed, by whatever way, the token has no power over a later subscription of the same address.
 - Afterwards `/v1/status` answers `unsubscribed` for this install, until it signs up again.
 - **Works while the project is paused or archived**, when every other endpoint refuses. The request is then handled as described here, except that the address's owner gets no email. Without a valid token it is refused like any other request (`503 project_paused` or `404 unknown_project`, never `400`).
 - **Browsers** SHOULD send the same JSON body as `Content-Type: text/plain;charset=UTF-8`. A JSON content type makes the browser send a preflight first, which carries no token and so is refused while the project is paused or archived. The server accepts both types.
@@ -483,6 +489,7 @@ When `POST {p}/v1/status` succeeds with `{ state: serverState, channel }`:
 A client MAY offer `unsubscribe()` (§2.6). One that does passes the suites in `clients/fixtures/optional/`, and:
 
 - Stores `signup_token` from every successful subscribe, including a queued one, in place of the previous token (`null` if the reply has none).
+- Adds the stored token to every subscribe request (§2.2). For a queued one it is added when the request is sent, not stored in the queue.
 - Clears it when `/v1/status` answers `unsubscribed` or `not_asked`, and when it answers `pending` or `subscribed` while `challenge_pending` is set: the sign-up was finished in the browser and replaced the one the token belongs to.
 - Offers `canUnsubscribe()`: `true` with a stored token or a queued subscribe. When `false`, apps SHOULD point to the link in any email.
 
@@ -630,7 +637,7 @@ When delivery of a queued item fails with a retryable error:
 1. **Random `install_id`**: Generated locally via a cryptographically secure RNG as a UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). Never derived from device IDs, hardware identifiers, emails, or account IDs.
 2. **Events opt-out (`events: false`)**: Disables all `POST {p}/v1/events` calls and prevents any event from being enqueued. Local prompt state transitions still work normally.
 3. **Minimal data at rest**: Email addresses are NOT persisted in storage except temporarily inside a queued offline `subscribe` payload, which is deleted as soon as the subscribe succeeds or is dropped.
-4. **`signup_token` stays on the device**: Sent only to `{p}/v1/unsubscribe`, never logged or shown.
+4. **`signup_token` stays on the device**: Sent only to `{p}/v1/unsubscribe` and `{p}/v1/subscribe`, never logged or shown.
 5. **No third-party requests, no cookies**: Clients only contact `projectUrl` and never send cookies or tracking headers.
 
 ---

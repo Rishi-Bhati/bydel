@@ -823,6 +823,10 @@ components:
           oneOf:
             - $ref: "#/components/schemas/InstallId"
             - type: "null"
+        signup_token:
+          type: ["string", "null"]
+          maxLength: 512
+          description: The token this install got for its last sign-up. Keeps an existing, confirmed subscription of the same address connected to the install. A missing or invalid token is not an error.
         platform:
           type: ["string", "null"]
           maxLength: 20
@@ -859,7 +863,7 @@ components:
           enum: ["check_email", "done"]
         signup_token:
           type: string
-          description: Proof of this sign-up for `/v1/unsubscribe`. Present when the request had an `install_id`.
+          description: Proof of this sign-up for `/v1/unsubscribe` and the install's next `/v1/subscribe`. Present when the request had an `install_id`.
 
     UnsubscribeRequest:
       type: object
