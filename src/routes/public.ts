@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 import { now, siteOrigin, uuid } from "../env";
-import type { ProjectConfig } from "../config";
+import { parseProjectConfig, type ProjectConfig } from "../config";
 import { computeConsentTextVersion, resolveConfirmationForSource } from "../confirmation";
 import {
   onSubscriberChannelChanged,
@@ -26,7 +26,7 @@ import {
   type ProjectScope,
   type SubscriberRow,
 } from "../data";
-import type { ResolvedProject } from "../resolve";
+import { extractPathProject, normalizePath, type ProjectResolutionError, type ResolvedProject } from "../resolve";
 import { buildConfirmEmailUrl, buildSubscriberEmailLinks } from "../email-links";
 import { hasReleaseCategories } from "../email-config";
 import { fail, html, json, methodNotAllowed, ok, redirect, str, type Json } from "../http";
@@ -194,6 +194,47 @@ async function afterReply(
   );
 }
 
+/**
+ * Emails that were already sent keep their links, so ending a subscription has to work while the
+ * project is paused or archived. Nothing else does.
+ *
+ * Returns null unless the request unsubscribes with a genuine token of this very project. The caller
+ * then refuses it as it always did, so an invalid token cannot tell an archived project from one that
+ * never existed. For the same reason the token is checked before any database work or rate limit, and
+ * also when there is no such project.
+ */
+export async function unsubscribeWhileInactive(
+  request: Request,
+  env: Env,
+  url: URL,
+  refusal: ProjectResolutionError,
+  ctx?: ExecutionContext,
+): Promise<Response | null> {
+  const { inactive } = refusal;
+  const projectId = inactive?.project.id ?? refusal.slug;
+  const path = inactive?.subpath ?? extractPathProject(url.pathname)?.subpath ?? normalizePath(url.pathname);
+  const method = request.method.toUpperCase();
+  const viaApi = path === "/v1/unsubscribe" && method === "POST";
+  const viaPage = isUnsubscribePage(path) && (method === "GET" || method === "POST");
+  if (!projectId || (!viaApi && !viaPage)) return null;
+
+  const parsed = method === "POST" ? await parsePublicBody(request.clone()) : null;
+  if (parsed?.tooLarge) return null;
+  const body = parsed?.body ?? null;
+  const tokenFor = viaApi
+    ? await parseSignupToken(env, projectId, str(body?.signup_token, TOKEN_MAX))
+    : await parseLinkToken(env, formValue(body, url, "t"), "unsubscribe", projectId);
+  if (!tokenFor || !inactive) return null;
+  if (viaPage && !(await scope(env, projectId).subscriberById(tokenFor))) return null;
+
+  const resolved: ResolvedProject = { ok: true, ...inactive, config: parseProjectConfig(inactive.project.config) };
+  return handlePublic(request, env, url, resolved, ctx);
+}
+
+function isUnsubscribePage(path: string): boolean {
+  return path === "/unsubscribe" || path === "/subscribe/unsubscribe";
+}
+
 export async function handlePublic(
   request: Request,
   env: Env,
@@ -335,7 +376,7 @@ export async function handlePublic(
     return methodNotAllowed(["GET", "POST"]);
   }
 
-  if (path === "/unsubscribe" || path === "/subscribe/unsubscribe") {
+  if (isUnsubscribePage(path)) {
     const actionPath = `${resolved.basePath}${path}`;
     if (method === "GET") return unsubscribeGet(env, db, url, resolved, actionPath);
     if (method === "POST") return unsubscribePost(request, env, db, url, resolved);
@@ -2043,9 +2084,9 @@ async function unsubscribeV1(
   await db.recordPublicRequest({ endpoint: "unsubscribe", result: "ok" });
   await afterReply(env, execCtx, db, "unsubscribe", async () => {
     if (ended.unsubscribedId) await onSubscriberUnsubscribed(env, db.projectId, ended.unsubscribedId, at);
-    if (ended.notSubscribedByIt) {
+    if (ended.notSubscribedByIt && resolved.project.status === "active") {
       // The install was told "done", but this subscription was there before it. Only the person can end
-      // it, so they get their own link by email.
+      // it, so they get their own link by email. A paused or archived project sends nothing.
       const subscriber = await db.subscriberById(ended.notSubscribedByIt);
       if (subscriber?.status === "subscribed") await mailAlreadySubscribed(env, url, resolved, subscriber, null);
     }

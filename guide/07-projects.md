@@ -61,6 +61,8 @@ A project is `active`, `paused` or `archived`.
 - **Paused**: public pages and APIs answer `503 project_paused`. Nothing new is accepted.
 - **Archived**: public pages and APIs answer `404 unknown_project`. Archiving is how you "delete" a project in the admin. Its data stays in the database.
 
+Emails you already sent keep working for people who want to leave. In both states the unsubscribe link, the mail app's own unsubscribe button and [an app's unsubscribe button](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app) still unsubscribe. Preference links do not open.
+
 Changing a project's status needs an admin-scope credential. See [Security](15-security.md#admin-api-tokens).
 
 ## What a project owns

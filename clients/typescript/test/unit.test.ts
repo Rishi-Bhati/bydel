@@ -274,6 +274,25 @@ describe("bydel-client unit & build tests", () => {
     }
   });
 
+  it("unsubscribes with a request that a browser sends without asking first", async () => {
+    const types: Record<string, string | null> = {};
+    const client = new Bydel({
+      projectUrl: "https://news.example.com",
+      platform: "web",
+      storage: memoryStorage(),
+      fetch: async (input, init) => {
+        types[new URL(String(input)).pathname] = new Headers(init?.headers).get("content-type");
+        return new Response(JSON.stringify({ ok: true, next: "done", signup_token: "token-1" }), { status: 200 });
+      },
+    });
+    await client.prompt.subscribe({ email: "web@example.com" });
+    expect(await client.unsubscribe()).toEqual({ ok: true });
+    expect(types).toEqual({
+      "/v1/subscribe": "application/json; charset=utf-8",
+      "/v1/unsubscribe": "text/plain;charset=UTF-8",
+    });
+  });
+
   it("does not mistake a network's login page for a finished unsubscribe", async () => {
     const storage = memoryStorage();
     let reply = JSON.stringify({ ok: true, next: "done", signup_token: "token-1" });

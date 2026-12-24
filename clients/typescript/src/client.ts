@@ -261,7 +261,9 @@ export class Bydel {
 
     const token = this.data.signup_token;
     if (token) {
-      const res = await this.postJson("/v1/unsubscribe", { signup_token: token });
+      // As plain text, so that a browser asks no permission first: a paused or archived project
+      // refuses that question, because it carries no token (SPEC §2.6).
+      const res = await this.postJson("/v1/unsubscribe", { signup_token: token }, "text/plain;charset=UTF-8");
       if (res.networkError) return { ok: false, error: "network_error" };
       // Only a clear yes counts: a login page of some network must not read as "unsubscribed".
       if (res.status !== 200 || res.body?.ok !== true) {
@@ -696,6 +698,7 @@ export class Bydel {
   private async postJson(
     endpoint: string,
     payload: Record<string, unknown>,
+    contentType = "application/json; charset=utf-8",
   ): Promise<
     | { networkError: true; error: string }
     | {
@@ -711,7 +714,7 @@ export class Bydel {
         url: `${this.projectUrl}${endpoint}`,
         headers: {
           Accept: "application/json",
-          "Content-Type": "application/json; charset=utf-8",
+          "Content-Type": contentType,
         },
         body: JSON.stringify(payload),
       });

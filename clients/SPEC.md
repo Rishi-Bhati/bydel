@@ -32,7 +32,7 @@ Clients MUST strip any trailing `/` characters from `projectUrl` before construc
 ### 1.3 Headers & Content Types
 - **Client requests**:
   - `Accept: application/json`
-  - `Content-Type: application/json; charset=utf-8` on `POST` requests.
+  - `Content-Type: application/json; charset=utf-8` on `POST` requests. Exception for browsers: §2.6.
   - `User-Agent` (where the runtime permits): `bydel-client-<lang>/<lib-version>` (e.g. `bydel-client-rust/0.1.0`).
   - `If-None-Match: <etag>` on `GET {p}/v1/config` when a cached ETag exists.
 - **Server responses**:
@@ -396,15 +396,17 @@ Ends the sign-up a `signup_token` stands for: a confirmed subscription is unsubs
 - Every token this project issued gets this same reply, also when it was used before, replaced by a newer sign-up, or its sign-up has expired. Repeating a request is safe.
 - The token has power only over what its own sign-up started. Signing up an address that is already subscribed yields a token that does not end that subscription until its owner clicks the link in the email that sign-up caused, and nothing in the reply or in `/v1/status` says so. With confirmation off, the address's owner is instead emailed their own unsubscribe link (at most one such email a day).
 - Afterwards `/v1/status` answers `unsubscribed` for this install, until it signs up again.
+- **Works while the project is paused or archived**, when every other endpoint refuses. The request is then handled as described here, except that the address's owner gets no email. Without a valid token it is refused like any other request (`503 project_paused` or `404 unknown_project`, never `400`).
+- **Browsers** SHOULD send the same JSON body as `Content-Type: text/plain;charset=UTF-8`. A JSON content type makes the browser send a preflight first, which carries no token and so is refused while the project is paused or archived. The server accepts both types.
 - Sign-ups finished in the browser (`challenge_url`) give the app no token. Use the unsubscribe link in any email there.
 
 #### Error Responses
 - `400 invalid_body`
 - `400 invalid_token`: malformed, or not issued by this project.
 - `403 origin_not_allowed`
-- `404 unknown_project`
+- `404 unknown_project`: also an archived project, when the token is not valid.
 - `429 rate_limited` (60 requests per 10 minutes for one IP address and project)
-- `503 project_paused`
+- `503 project_paused`: only when the token is not valid.
 
 ---
 

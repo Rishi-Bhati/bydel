@@ -13,12 +13,12 @@ import {
 } from "./http";
 import { HOME_CSS_PATH } from "./home-page";
 import { notFoundPage } from "./pages";
-import { resolveProject } from "./resolve";
+import { resolveProject, type ProjectResolutionError } from "./resolve";
 import { handleAdmin } from "./routes/admin";
 import { handleCliAuthPage } from "./routes/cli-auth";
 import { handleDocs } from "./routes/docs";
 import { handleHome, handleHomeCss } from "./routes/home";
-import { handlePublic } from "./routes/public";
+import { handlePublic, unsubscribeWhileInactive } from "./routes/public";
 import { handleSetupPage } from "./routes/setup";
 import { handleWebhook } from "./routes/webhook";
 import { runCron } from "./cron";
@@ -43,6 +43,18 @@ async function publicRoute(
     if (isPayloadTooLargeError(error)) return payloadTooLarge();
     throw error;
   }
+}
+
+/** The answer for a project that is unknown, paused or archived. Only unsubscribing still gets through. */
+async function refused(
+  request: Request,
+  env: Env,
+  url: URL,
+  refusal: ProjectResolutionError,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const unsubscribed = await unsubscribeWhileInactive(request, env, url, refusal, ctx);
+  return unsubscribed ?? fail(refusal.error, refusal.status);
 }
 
 export default {
@@ -112,15 +124,15 @@ export default {
 
     // Project-prefixed public routes: /p/<slug>/... (resolved once in the router, rule 5.4).
     if (path === "/p" || path.startsWith("/p/")) {
-      const resolved = await resolveProject(env, url);
-      if (!resolved.ok) return fail(resolved.error, resolved.status);
+      const resolved = await resolveProject(env, url, { withInactive: true });
+      if (!resolved.ok) return refused(request, env, url, resolved, ctx);
       return publicRoute(request, env, url, resolved, ctx);
     }
 
     // Host-mapped custom domains serving /v1/* (strict: no default fallback).
     if (path.startsWith("/v1/")) {
-      const resolved = await resolveProject(env, url);
-      if (!resolved.ok) return fail(resolved.error, resolved.status);
+      const resolved = await resolveProject(env, url, { withInactive: true });
+      if (!resolved.ok) return refused(request, env, url, resolved, ctx);
       return publicRoute(request, env, url, resolved, ctx);
     }
 
@@ -138,8 +150,8 @@ export default {
       path === "/manage" ||
       path === "/embed/v1.js"
     ) {
-      const resolved = await resolveProject(env, url, { fallbackToDefault: true });
-      if (!resolved.ok) return fail(resolved.error, resolved.status);
+      const resolved = await resolveProject(env, url, { fallbackToDefault: true, withInactive: true });
+      if (!resolved.ok) return refused(request, env, url, resolved, ctx);
       if (path === "/") {
         const home = await handleHome(request, env, resolved);
         if (home) return home;

@@ -271,10 +271,17 @@ paths:
         Unsubscribes a confirmed sign-up, or withdraws one that is still waiting for confirmation.
         Every token this project issued gets the same reply, also when it was used before or its sign-up is gone.
         A token never ends a subscription that another sign-up started.
+
+        Also works while the project is paused or archived. Without a valid token such a project refuses
+        this request like any other. Browsers should send the JSON body as `text/plain`, because the
+        preflight that `application/json` causes is refused there.
       requestBody:
         required: true
         content:
           application/json:
+            schema:
+              $ref: "#/components/schemas/UnsubscribeRequest"
+          text/plain:
             schema:
               $ref: "#/components/schemas/UnsubscribeRequest"
       responses:
@@ -297,7 +304,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Project not found (`unknown_project`)
+          description: Project not found, or archived and the token is not valid (`unknown_project`)
           content:
             application/json:
               schema:
@@ -313,7 +320,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RateLimitedResponse"
         "503":
-          description: Project paused (`project_paused`) or temporarily unavailable
+          description: Project paused and the token is not valid (`project_paused`), or temporarily unavailable
           content:
             application/json:
               schema:

@@ -163,6 +163,9 @@ curl -X POST https://mail.example.com/p/news/v1/unsubscribe \
 - If the person has confirmed, they are unsubscribed.
 - If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups. Signing up again makes the link work again.
 - The answer is `200 {"ok":true}` for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets `400 invalid_token`.
+- It also works while the project is [paused or archived](07-projects.md#project-status).
+
+From a web page on another site, send the same JSON as `content-type: text/plain`. With `application/json` the browser first asks whether it may, and a paused or archived project refuses that question. `@bydel/client` does this for you.
 
 The token only ends what its own signup started. If someone types an address that is already subscribed, their token does nothing to that subscription, and the answer does not say so. Only the owner of the address can change that, by confirming the app from the email they get.
 
