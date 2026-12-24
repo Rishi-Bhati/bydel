@@ -166,7 +166,7 @@ curl -X POST https://mail.example.com/p/news/v1/unsubscribe \
 ```
 
 - If the person has confirmed, they are unsubscribed.
-- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again within a day makes the link work again. It subscribes the person, but the app keeps reading `pending`, because that email belongs to the signup that was withdrawn.
+- If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again within a day makes the same link work again. Send the last token with it as `signup_token` (see below). Without it the link still subscribes the person, but it no longer belongs to the app: the app keeps reading `pending`, and withdrawing again does not stop the link.
 - The answer is `200 {"ok":true}` for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets `400 invalid_token`.
 - It also works while the project is [paused or archived](07-projects.md#project-status).
 

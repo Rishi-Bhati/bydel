@@ -1834,8 +1834,8 @@ export async function refreshPending(
     // its link has to work again: otherwise signing up and withdrawing every day would keep the
     // address's owner from ever getting a working link.
     await db.relyOnConfirmation(subscriber.id, signupId, at);
-    // Only the install whose sign-up caused that email goes on waiting for its click. For anybody else
-    // the click says nothing about their app.
+    // Only the install whose sign-up caused that email waits for its click. For anybody else the click
+    // says nothing about their app.
     const held = heldConfirmation(signup, subscriber.id);
     if (held) await attachSignup(db, signup, subscriber.id, held);
     return;

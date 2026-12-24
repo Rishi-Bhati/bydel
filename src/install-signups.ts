@@ -19,11 +19,14 @@ export const SIGNUP_TTL_MS = 7 * 86_400_000;
  */
 export const SIGNUP_PENDING_MS = SIGNUP_TTL_MS + 3_600_000;
 
-/** The link this install's previous sign-up caused to be sent, when it still waits on it. */
+/**
+ * The link this install's previous sign-up caused to be sent, when nobody clicked it yet. Also after that
+ * sign-up was withdrawn: signing up again needs the same link, and withdrawing again has to switch it off.
+ */
 export function heldConfirmation(signup: InstallSignup | null | undefined, subscriberId: string): string | null {
   const previous = signup?.previous;
   if (!previous || previous.subscriber_id !== subscriberId) return null;
-  return previous.proven_at || previous.withdrawn_at ? null : previous.confirm_hash;
+  return previous.proven_at ? null : previous.confirm_hash;
 }
 
 export type PublicSubscriptionState = "not_asked" | "pending" | "subscribed" | "unsubscribed";

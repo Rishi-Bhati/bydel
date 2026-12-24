@@ -143,14 +143,34 @@ describe("POST /v1/unsubscribe", () => {
     expect((await confirm(ctx.fetchA, link)).status).toBe(400);
   });
 
-  it("can be undone by signing up again, also within the day in which no second email is sent", async () => {
+  it("can be undone and done again within the day in which no second email is sent", async () => {
+    for (const last of ["click", "withdraw"] as const) {
+      const ctx = await createClashContext();
+      const email = "undo@example.com";
+      let token = await tokenFor(ctx, email, "undo-install-0001");
+      const link = await confirmToken(ctx.scopeA, email);
+      for (let n = 0; n < 2; n += 1) {
+        await unsubscribe(ctx.fetchA, token);
+        token = await tokenFor(ctx, email, "undo-install-0001", token);
+        expect((await status(ctx.fetchA, "undo-install-0001")).state).toBe("pending");
+      }
+      if (last === "withdraw") await unsubscribe(ctx.fetchA, token);
+      expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);
+      expect((await confirm(ctx.fetchA, link)).status).toBe(last === "click" ? 200 : 400);
+      expect(await stateOf(ctx, email)).toBe(last === "click" ? "subscribed" : "pending");
+      expect((await status(ctx.fetchA, "undo-install-0001")).state).toBe(last === "click" ? "subscribed" : "unsubscribed");
+      if (last === "withdraw") continue;
+      await unsubscribe(ctx.fetchA, token);
+      expect(await stateOf(ctx, email)).toBe("unsubscribed");
+    }
+  });
+
+  it("can be undone without the old token, which gives the app no say over the subscription", async () => {
     const ctx = await createClashContext();
     const email = "undo@example.com";
-    const link = await tokenFor(ctx, email, "undo-install-0001").then(async (token) => {
-      const mailed = await confirmToken(ctx.scopeA, email);
-      await unsubscribe(ctx.fetchA, token);
-      return mailed;
-    });
+    const first = await tokenFor(ctx, email, "undo-install-0001");
+    const link = await confirmToken(ctx.scopeA, email);
+    await unsubscribe(ctx.fetchA, first);
     const again = await tokenFor(ctx, email, "undo-install-0001");
     expect((await status(ctx.fetchA, "undo-install-0001")).state).toBe("pending");
     expect(await mailsTo(ctx.scopeA, email)).toHaveLength(1);

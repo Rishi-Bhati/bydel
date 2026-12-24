@@ -252,6 +252,7 @@ async function subscribe(call: Call): Promise<Response> {
 
   const { name } = nameCheck;
   const { topics } = topicCheck;
+  const declined = topics ? enabled.filter((t) => !topics.has(t)) : [];
 
   let existing = await db.subscriberByEmail(email);
   if (!existing) {
@@ -276,6 +277,7 @@ async function subscribe(call: Call): Promise<Response> {
         consentSource: CONSENT_SOURCE,
         consentAt: confirmRequired ? null : at,
         consentTextVersion: consent.version,
+        optedOutTopics: declined,
         at,
       });
     } catch (err) {
@@ -285,9 +287,6 @@ async function subscribe(call: Call): Promise<Response> {
     }
 
     if (!existing) {
-      if (topics) {
-        await db.setSubscriberOptedOutTopics(id, enabled.filter((t) => !topics.has(t)), at);
-      }
       if (confirmation) {
         const ready = await canSendImmediateCategory(env, db.projectId, "confirm");
         if (!ready.ok) {
@@ -327,7 +326,9 @@ async function subscribe(call: Call): Promise<Response> {
   }
 
   // Rule 11.4.7: someone who left comes back only through a confirmation email, whatever the app
-  // says. A pending row may be exactly such a person, so it is never promoted here either.
+  // says. A pending row may be exactly such a person, so it is never promoted here either. Topics
+  // declined now are kept, and none is switched back on before they confirm.
+  if (declined.length) await db.addOptedOutTopics(existing.id, declined, at);
   if (existing.status === "pending") {
     await refreshPending(env, url, db, resolved, existing, at, execCtx);
   } else {

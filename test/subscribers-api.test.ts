@@ -180,6 +180,32 @@ describe("subscribe", () => {
     expect((await mailTo(projectA, email)).filter((c) => c === "confirm")).toHaveLength(1);
   });
 
+  it("keeps topics declined by someone who still has to confirm, and switches none back on", async () => {
+    const at = "2026-12-01T00:00:00.000Z";
+    for (const state of ["new", "pending", "unsubscribed"] as const) {
+      const email = `declined-${state}@example.com`;
+      if (state !== "new") {
+        await call("", { email });
+        const row = (await ctx.scopeA.subscriberByEmail(email))!;
+        if (state === "unsubscribed") await ctx.scopeA.unsubscribeSubscriber(row.id, at);
+      }
+      expect((await call("", { email, topics: ["tips"] })).body.subscriber!.topics).not.toContain("offers");
+      const again = await call("", { email, topics: ["tips", "offers"] });
+      expect(again.body.subscriber!.topics, state).toContain("tips");
+      expect(again.body.subscriber!.topics, state).not.toContain("offers");
+    }
+  });
+
+  it("saves a new subscriber and their declined topics together or not at all", async () => {
+    const id = crypto.randomUUID();
+    const input = {
+      id, email: "whole@example.com", name: null, channel: "stable", signupBuildChannel: "unknown", source: "api",
+      signupVersion: null, confirmHash: null, confirmExpiresAt: null, optedOutTopics: ["not-a-topic"], at: "2026-12-01T00:00:00.000Z",
+    } as const;
+    await expect(ctx.scopeA.createSubscriber({ ...input, optedOutTopics: [...input.optedOutTopics] })).rejects.toThrow();
+    expect(await ctx.scopeA.subscriberById(id)).toBeNull();
+  });
+
   it("leaves an existing subscriber alone unless the address is verified, then only adds topics", async () => {
     await trustVerified(projectA);
     const email = "member@example.com";

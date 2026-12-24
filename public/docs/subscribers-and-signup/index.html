@@ -210,7 +210,7 @@
 </code></pre></div>
 <ul>
 <li>If the person has confirmed, they are unsubscribed.</li>
-<li>If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again within a day makes the link work again. It subscribes the person, but the app keeps reading <code>pending</code>, because that email belongs to the signup that was withdrawn.</li>
+<li>If they have not, the signup is withdrawn: the link in the email stops working and the address is deleted with other expired signups (or goes back to unsubscribed, if the person had left before). Signing up again within a day makes the same link work again. Send the last token with it as <code>signup_token</code> (see below). Without it the link still subscribes the person, but it no longer belongs to the app: the app keeps reading <code>pending</code>, and withdrawing again does not stop the link.</li>
 <li>The answer is <code>200 {&quot;ok&quot;:true}</code> for every token your project issued, also an old or used one, so it is safe to repeat. Only a token your project did not issue gets <code>400 invalid_token</code>.</li>
 <li>It also works while the project is <a href="/docs/projects/#project-status">paused or archived</a>.</li>
 </ul>
