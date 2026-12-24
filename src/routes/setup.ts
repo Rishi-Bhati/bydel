@@ -5,6 +5,7 @@ import {
   DEFAULT_PROJECT_ID,
   createProject,
   deleteAdminSettings,
+  getDefaultConnection,
   getInstance,
   getProject,
   listProjects,
@@ -15,6 +16,8 @@ import {
   updateInstance,
   updateProject,
   writeAdminSettings,
+  type ProjectRow,
+  type SenderRow,
 } from "../data";
 import {
   adminPasswordState,
@@ -24,7 +27,7 @@ import {
 } from "../auth";
 import { enforceAdminRoutePolicy } from "../admin-scopes";
 import { logSetupCodeOnce } from "../setup-code";
-import { DEFAULT_PROJECT_CONFIG, isValidProjectSlug, parseProjectConfig } from "../config";
+import { DEFAULT_PROJECT_CONFIG, isValidProjectSlug, parseProjectConfig, type ProjectConfig } from "../config";
 import { listAdapters } from "../adapters/registry";
 import type { ConnectionSecrets, ConnectionSettings } from "../adapters/types";
 import {
@@ -54,6 +57,55 @@ import {
 import { SETUP_PAGE_HTML, SETUP_PAGE_JS } from "../setup-page.generated";
 
 export const SETUP_TOKEN_TTL_SEC = 3600; // 1 hour (design 17.6)
+
+/** What the migrations put in a new instance's `default` project. Nobody chose these. */
+const SEED = {
+  projectName: "Bydel",
+  fromAddress: "news@example.com",
+  replyTo: "hello@example.com",
+  senderLabel: "Default",
+  siteUrl: "https://example.com",
+};
+/** What the setup page suggested before it showed saved values. An old open copy still submits these. */
+const OLD_PAGE_NAME = "My Project";
+
+/** The sender a project's mail goes out from, which setup shows and edits. */
+async function projectSender(env: Env, projectId: string, config: ProjectConfig): Promise<SenderRow | null> {
+  const db = scope(env, projectId);
+  const chosen = config.defaults.sender_id ? await db.getSender(config.defaults.sender_id) : null;
+  return chosen ?? db.getSender("default");
+}
+
+function chosenReplyTo(sender: SenderRow | null): string | null {
+  return sender?.reply_to && sender.reply_to !== SEED.replyTo ? sender.reply_to : null;
+}
+
+function isUntouchedSeed(project: ProjectRow, sender: SenderRow | null): boolean {
+  return (
+    project.id === DEFAULT_PROJECT_ID &&
+    project.name === SEED.projectName &&
+    (!sender || (sender.from_name === SEED.projectName && sender.from_address === SEED.fromAddress)) &&
+    !chosenReplyTo(sender)
+  );
+}
+
+/** `saved: null` when there is nothing the operator chose, so the page may suggest its own values. */
+async function describeProject(env: Env, project: ProjectRow) {
+  const sender = await projectSender(env, project.id, parseProjectConfig(project.config));
+  return {
+    id: project.id,
+    name: project.name,
+    status: project.status,
+    saved: isUntouchedSeed(project, sender)
+      ? null
+      : {
+          name: project.name,
+          from_name: sender?.from_name ?? null,
+          from_address: sender?.from_address ?? null,
+          reply_to: chosenReplyTo(sender),
+        },
+  };
+}
 
 const enc = new TextEncoder();
 
@@ -214,7 +266,7 @@ export async function handleSetupApi(
     const [inst, connections, projects] = await Promise.all([
       getInstance(env),
       listMaskedConnections(env),
-      listProjects(env),
+      listProjects(env).then((rows) => Promise.all(rows.map((row) => describeProject(env, row)))),
     ]);
     return json({
       ok: true,
@@ -225,7 +277,7 @@ export async function handleSetupApi(
         ? { id: inst.id, name: inst.name, public_url: inst.public_url, schema_version: inst.schema_version }
         : null,
       connections,
-      projects: projects.map((p) => ({ id: p.id, name: p.name, status: p.status })),
+      projects,
       adapters: listAdapters().map((a) => ({
         kind: a.kind,
         label: a.label,
@@ -299,7 +351,6 @@ export async function handleSetupApi(
     if (!adapter) return fail("adapter_required", 400);
 
     const requestedId = str(body.id, 64) || (adapter === "outbox" ? "outbox-default" : `${adapter}-primary`);
-    const label = str(body.label, 120) || `${adapter.toUpperCase()} primary`;
     const settings =
       body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)
         ? (body.settings as ConnectionSettings)
@@ -310,16 +361,29 @@ export async function handleSetupApi(
         : {};
     const maxPerMinute = typeof body.max_per_minute === "number" ? body.max_per_minute : undefined;
     const dailyCap = typeof body.daily_cap === "number" ? body.daily_cap : undefined;
-    const setDefault = body.set_default !== false;
     const runTest = body.test !== false;
 
     const existing = await getMaskedConnection(env, requestedId);
+    const label = str(body.label, 120) || existing?.label || `${adapter.toUpperCase()} primary`;
+
+    // Outbox is what the page starts on, so saving it is no decision to stop sending for real. It takes
+    // the default from another service only when asked to by name.
+    const current = await getDefaultConnection(env);
+    const wouldStopRealMail = adapter === "outbox" && current !== null && current.adapter !== "outbox";
+    const setDefault = body.set_default === true || (body.set_default !== false && !wouldStopRealMail);
+
     let connId = requestedId;
     if (existing && existing.adapter === adapter) {
+      // What is left out stays as saved. An empty setting clears it; an empty secret never does.
+      const nextSettings: ConnectionSettings = { ...existing.settings };
+      for (const [key, value] of Object.entries(settings)) {
+        if (value === "" || value === null) delete nextSettings[key];
+        else nextSettings[key] = value;
+      }
       const updated = await updateValidatedConnection(env, requestedId, {
         label,
-        settings,
-        secrets,
+        settings: nextSettings,
+        secrets: Object.fromEntries(Object.entries(secrets).filter(([, value]) => value !== "")),
         maxPerMinute,
         dailyCap,
       });
@@ -358,7 +422,16 @@ export async function handleSetupApi(
     if (projectId !== DEFAULT_PROJECT_ID && !isValidProjectSlug(projectId)) {
       return fail("invalid_project_slug", 400);
     }
-    const name = str(body.name, 120);
+    const existing = await getProject(env, projectId);
+    const config = existing ? parseProjectConfig(existing.config) : structuredClone(DEFAULT_PROJECT_CONFIG);
+    const sender = existing ? await projectSender(env, projectId, config) : null;
+    // Only what the operator chose counts as saved, not what the migrations put there.
+    const saved = existing && !isUntouchedSeed(existing, sender) ? { project: existing, sender } : null;
+    /** What was submitted, or what is saved when it was left out or is only an old page's suggestion. */
+    const chosen = (submitted: string, suggestion: string, savedValue: string | null | undefined): string =>
+      savedValue && (!submitted || submitted === suggestion) ? savedValue : submitted;
+
+    const name = chosen(str(body.name, 120), OLD_PAGE_NAME, saved?.project.name);
     if (!name) return fail("name_required", 400);
 
     const presetRaw = str(body.preset, 20).toLowerCase() || "newsletter";
@@ -368,76 +441,60 @@ export async function handleSetupApi(
         : null;
     if (!preset) return fail("invalid_preset", 400);
 
-    const fromName = str(body.from_name, 120) || name;
-    const fromAddress = normalizeEmail(str(body.from_address, 254));
+    const fromName = chosen(str(body.from_name, 120), OLD_PAGE_NAME, saved?.sender?.from_name) || name;
+    const fromAddress = normalizeEmail(
+      chosen(str(body.from_address, 254), SEED.fromAddress, saved?.sender?.from_address),
+    );
     if (!fromAddress || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromAddress)) {
       return fail("invalid_from_address", 400);
     }
-    const replyToRaw = str(body.reply_to, 254);
+    const replyToRaw =
+      typeof body.reply_to === "string" ? str(body.reply_to, 254) : (chosenReplyTo(sender) ?? "");
     const replyTo = replyToRaw ? normalizeEmail(replyToRaw) : null;
-    if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
+    if (replyToRaw && (!replyTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo))) {
       return fail("invalid_reply_to", 400);
     }
     const rawSiteUrl = str(body.site_url, 250);
     if (rawSiteUrl && !isHttpUrl(rawSiteUrl)) {
       return fail("invalid_site_url", 400);
     }
-    const siteUrl = rawSiteUrl || effectivePublicOrigin(env, inst?.public_url);
     const connectionId = str(body.connection_id, 64) || null;
 
-    const existing = await getProject(env, projectId);
+    if (rawSiteUrl) config.brand.site_url = rawSiteUrl;
+    else if (!saved || !config.brand.site_url || config.brand.site_url === SEED.siteUrl) {
+      config.brand.site_url = effectivePublicOrigin(env, inst?.public_url);
+    }
+    // A wordmark of its own stays when only the project is renamed.
+    if (!saved || !config.brand.wordmark || config.brand.wordmark === saved.project.name) {
+      config.brand.wordmark = name;
+    }
+    if (connectionId) config.defaults.connection_id = connectionId;
+
+    const db = scope(env, projectId);
+    const senderId = sender?.id ?? "default";
+    config.defaults.sender_id = senderId;
     if (existing) {
-      const parsed = parseProjectConfig(existing.config);
-      parsed.brand.wordmark = name;
-      parsed.brand.site_url = siteUrl;
-      const existingDefaultSender = parsed.defaults.sender_id
-        ? await scope(env, projectId).getSender(parsed.defaults.sender_id)
-        : null;
-      if (!existingDefaultSender) {
-        parsed.defaults.sender_id = "default";
-      }
-      if (connectionId) parsed.defaults.connection_id = connectionId;
-      await updateProject(env, projectId, {
-        name,
-        config: JSON.stringify(parsed),
-      });
+      await updateProject(env, projectId, { name, config: JSON.stringify(config) });
     } else {
-      const cfg = structuredClone(DEFAULT_PROJECT_CONFIG);
-      cfg.brand.wordmark = name;
-      cfg.brand.site_url = siteUrl;
-      cfg.defaults.sender_id = "default";
-      cfg.defaults.layout_id = "default";
-      cfg.defaults.connection_id = connectionId;
-      await createProject(env, {
-        id: projectId,
-        name,
-        status: "active",
-        config: JSON.stringify(cfg),
-      });
+      config.defaults.layout_id = "default";
+      await createProject(env, { id: projectId, name, status: "active", config: JSON.stringify(config) });
     }
     const project = await getProject(env, projectId);
 
-    const db = scope(env, projectId);
-    const existingSender = await db.getSender("default");
-    if (existingSender) {
-      await db.updateSender("default", {
-        label: `${name} default`,
+    const newLabel = `${name} default`;
+    if (sender) {
+      const generatedLabel = sender.label === SEED.senderLabel || sender.label === `${existing?.name} default`;
+      await db.updateSender(senderId, {
+        label: generatedLabel ? newLabel : undefined,
         fromName,
         fromAddress,
         replyTo,
-        connectionId,
+        connectionId: connectionId ?? undefined,
       });
     } else {
-      await db.createSender({
-        id: "default",
-        label: `${name} default`,
-        fromName,
-        fromAddress,
-        replyTo,
-        connectionId,
-      });
+      await db.createSender({ id: senderId, label: newLabel, fromName, fromAddress, replyTo, connectionId });
     }
-    const sender = await db.getSender("default");
+    const savedSender = await db.getSender(senderId);
 
     // The project's "default" layout is the styled built-in plain layout (wordmark, card, manage and
     // unsubscribe links, footer), so mail sent and previewed after setup does not render with bare browser
@@ -465,7 +522,7 @@ export async function handleSetupApi(
       await seedProjectCategories(env, projectId, seedOpts);
     }
 
-    return json({ ok: true, project, sender, preset }, existing ? 200 : 201);
+    return json({ ok: true, project, sender: savedSender, preset }, existing ? 200 : 201);
   }
 
   // Step 5: Send a test email through the configured delivery connection.

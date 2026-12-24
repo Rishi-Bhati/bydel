@@ -2,6 +2,8 @@
 
 A new Bydel instance guides you through a short setup wizard at `/setup`. In about five minutes you set a password, name the instance, connect a delivery provider, create your first project and send a test email. This page walks through each step.
 
+You can also open the wizard on an instance that is already partly set up. Every step then shows what is saved, and pressing through it changes nothing. Saved secrets are never shown: a field that says **Saved. Leave empty to keep it.** keeps its value unless you type a new one.
+
 ## Before you start
 
 You need the address of your instance, for example `https://mail.example.com` or `http://127.0.0.1:8787` on your own computer. If you installed on Cloudflare without a custom domain, use the `workers.dev` address the installer printed.
@@ -32,9 +34,11 @@ Pick where Bydel sends mail:
 - **Outbox** keeps messages inside Bydel so you can read them in the admin. Nothing leaves your server. It is the best choice while you are exploring.
 - A real provider: Resend, Postmark, Amazon SES, SendGrid, Mailgun, SMTP or Unsent.
 
-Fill in the provider's fields and press **Save & test**. Bydel saves the connection, encrypts the secrets and runs a quick check against the provider. The fields for each provider are in [Delivery connections](13-delivery-connections.md).
+Fill in the provider's fields and press **Save & test connection**. Bydel saves it as the default connection, encrypts the secrets and runs a quick check against the provider. The fields for each provider are in [Delivery connections](13-delivery-connections.md).
 
 ![Setup step 3: choose and test a delivery connection](images/setup-connection.png)
+
+If a provider is already connected, the step names it and offers **Keep … & continue**. Saving a different one here, including Outbox, makes that the default instead; the step says so before you save.
 
 You can change this later under **Instance → Connections** and add more connections.
 
@@ -49,6 +53,8 @@ A project is one newsletter or product. Enter:
   - `release` creates categories for software releases (`release`, `beta_release`) with stable and beta audiences.
   - `empty` creates nothing, so you can build everything yourself.
 - **From name**, **From address** and **Reply-To**: the sender the first emails use, for example `news@example.com`.
+
+If you enter the slug of a project that exists, the step fills in its saved name and sender, and saving changes only those.
 
 > **Note:** Presets apply only when the project does not exist yet. A fresh instance already has a project called `default` with its own seeded categories. If you enter `default` as the slug, the wizard keeps what is there.
 

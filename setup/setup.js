@@ -426,34 +426,96 @@ function renderInstanceStep() {
   return [stepHeader(2, "Instance details", "Name your Bydel instance and set its public URL."), form];
 }
 
+/** The saved connection that choosing this service edits: the one in use, or else the first one saved. */
+function savedConnection(kind) {
+  const ofKind = (state.status?.connections || []).filter((c) => c.adapter === kind);
+  return ofKind.find((c) => c.is_default) || ofKind[0] || null;
+}
+
+/** The connection mail really goes out through, or null while that is only the Outbox. */
+function liveConnection() {
+  return (state.status?.connections || []).find((c) => c.is_default && c.adapter !== "outbox") || null;
+}
+
+const connFieldId = (kind, key) => `conn-${kind}-${key}`;
+
+/** One input for a field of the adapter's settings schema, showing what is saved. A secret only shows that it is saved. */
+function schemaField(kind, spec, saved) {
+  const id = connFieldId(kind, spec.key);
+  const hasSecret = Boolean(spec.secret && saved && saved.secrets_set && spec.key in saved.secrets_set);
+  const value = saved?.settings?.[spec.key] ?? spec.default;
+  let input;
+  if (spec.type === "select" || spec.type === "boolean") {
+    const options =
+      spec.type === "boolean" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : spec.options || [];
+    input = el("select", { id, class: "input" }, ...options.map((o) => el("option", { value: o.value }, o.label)));
+    keep(input, value ?? (spec.type === "boolean" ? "false" : options[0]?.value));
+  } else {
+    const secret = Boolean(spec.secret);
+    input = el("input", {
+      id,
+      class: "input",
+      type: secret ? "password" : spec.type === "number" || spec.type === "url" ? spec.type : "text",
+      autocomplete: secret ? "new-password" : "off",
+      placeholder: hasSecret ? "Saved. Leave empty to keep it." : spec.placeholder,
+      required: Boolean(spec.required) && !hasSecret,
+    });
+    keep(input, secret ? "" : value);
+  }
+  return { spec, input, node: field(id, `${spec.label}${spec.required ? "" : " (optional)"}`, input, spec.help) };
+}
+
+/** Settings and secrets to send. An empty secret is left out, which keeps the saved one. */
+function readSchemaFields(fields, saved) {
+  const settings = {};
+  const secrets = {};
+  for (const { spec, input } of fields) {
+    const raw = input.value.trim();
+    if (spec.secret) {
+      if (raw) secrets[spec.key] = raw;
+    } else if (raw) {
+      settings[spec.key] = spec.type === "number" ? Number(raw) : spec.type === "boolean" ? raw === "true" : raw;
+    } else if (saved?.settings && spec.key in saved.settings) {
+      settings[spec.key] = ""; // cleared by the operator
+    }
+  }
+  return { settings, secrets };
+}
+
 function renderConnectionStep() {
-  const adapters = state.status?.adapters || [{ kind: "outbox", label: "Outbox (local)" }];
+  const adapters = state.status?.adapters || [{ kind: "outbox", label: "Outbox (local)", settings_schema: [] }];
+  const live = liveConnection();
   const adapterSel = keep(
     el(
       "select",
-      { id: "conn-adapter", class: "input" },
+      {
+        id: "conn-adapter",
+        class: "input",
+        // Each service has its own fields.
+        onchange: () => {
+          state.drafts["conn-adapter"] = adapterSel.value;
+          render();
+          document.getElementById("conn-adapter")?.focus();
+        },
+      },
       ...adapters.map((a) => el("option", { value: a.kind }, `${a.label} (${a.kind})`)),
     ),
-    adapters[0]?.kind,
+    live?.adapter || adapters[0]?.kind,
   );
-  const labelIn = keep(el("input", { id: "conn-label", class: "input", type: "text" }), "Primary delivery");
-  const apiKeyIn = keep(
-    el("input", {
-      id: "conn-key",
-      class: "input",
-      type: "password",
-      placeholder: "API key (leave blank for Outbox)",
-    }),
+  const kind = adapterSel.value;
+  const saved = savedConnection(kind);
+  const labelIn = keep(
+    el("input", { id: "conn-label", class: "input", type: "text" }),
+    saved && saved.adapter !== "outbox" ? saved.label : "Primary delivery",
   );
-  const baseUrlIn = keep(
-    el("input", {
-      id: "conn-url",
-      class: "input",
-      type: "url",
-      placeholder: "Optional base URL (e.g. for Unsent HTTP)",
-    }),
-  );
+  const schema = adapters.find((a) => a.kind === kind)?.settings_schema || [];
+  const fields = schema.map((spec) => schemaField(kind, spec, saved));
 
+  const leave = (message) => {
+    clearDrafts("conn-adapter", "conn-label", ...fields.map(({ input }) => input.id));
+    state.message = message;
+    state.step = 4;
+  };
   const form = el("form", {
       class: "login-form",
       onsubmit: async (e) => {
@@ -463,22 +525,29 @@ function renderConnectionStep() {
         state.busy = true;
         render();
         try {
-          const adapter = adapterSel.value;
-          const settings = baseUrlIn.value.trim() ? { base_url: baseUrlIn.value.trim() } : {};
-          const secrets = apiKeyIn.value.trim() ? { api_key: apiKeyIn.value.trim() } : {};
           const res = await api("/setup/connection", {
             method: "POST",
-            body: { adapter, label: labelIn.value.trim() || `${adapter} primary`, settings, secrets, test: true },
+            body: {
+              adapter: kind,
+              id: saved?.id,
+              label: labelIn.value.trim() || `${kind} primary`,
+              ...readSchemaFields(fields, saved),
+              // The operator sees which service is chosen here, and what it replaces.
+              set_default: true,
+              test: true,
+            },
           });
           if (!res.data.ok) {
             failWith(res.data, "Could not save the connection.");
+            const problem = Array.isArray(res.data.problems) ? res.data.problems.find((p) => p && p.field) : null;
+            if (problem) state.errorField = connFieldId(kind, problem.field);
             return;
           }
-          clearDrafts("conn-key");
-          state.message = res.data.check?.ok
-            ? `Connection saved and tested (${res.data.connection.adapter}).`
-            : `Connection saved (test note: ${res.data.check?.detail || "unchecked"}).`;
-          state.step = 4;
+          leave(
+            res.data.check?.ok
+              ? `Connection saved and tested (${res.data.connection.adapter}).`
+              : `Connection saved (test note: ${res.data.check?.message || "unchecked"}).`,
+          );
           await refreshStatus();
         } catch {
           state.error = "Could not reach the server. Check that Bydel is running and try again.";
@@ -488,23 +557,79 @@ function renderConnectionStep() {
         }
       },
     },
-    field("conn-adapter", "Delivery adapter", adapterSel, "Use Outbox to test locally without sending real email."),
+    live
+      ? el(
+          "p",
+          { class: "field-hint" },
+          `Bydel already sends through ${live.label} (${live.adapter}). ` +
+            (live.status === "ok"
+              ? "Its last check passed."
+              : live.status === "error"
+                ? `Its last check failed: ${live.status_detail || "no details"}`
+                : "It has not been checked yet."),
+        )
+      : null,
+    field(
+      "conn-adapter",
+      "Delivery adapter",
+      adapterSel,
+      live && kind !== live.adapter
+        ? `Saving this makes it the default in place of ${live.label}.`
+        : "Use Outbox to test locally without sending real email.",
+    ),
     field("conn-label", "Connection label", labelIn),
-    field("conn-key", "API key / secret", apiKeyIn, "Stored encrypted at rest (AES-256-GCM)."),
-    field("conn-url", "Service URL (optional)", baseUrlIn),
+    ...fields.map(({ node }) => node),
+    schema.some((spec) => spec.secret)
+      ? el("p", { class: "field-hint" }, "Secrets are stored encrypted (AES-256-GCM) and never shown again.")
+      : null,
     ...noticeBlock(),
     el(
       "div",
       { class: "btn-row" },
-      el("button", { class: "btn btn-primary", type: "submit", disabled: state.busy }, "Save & test connection"),
+      el("button", { class: live ? "btn" : "btn btn-primary", type: "submit", disabled: state.busy }, "Save & test connection"),
+      live
+        ? el(
+            "button",
+            {
+              class: "btn btn-primary",
+              type: "button",
+              disabled: state.busy,
+              onclick: () => {
+                state.error = "";
+                state.errorField = null;
+                leave(`Kept ${live.label} as it is.`);
+                render();
+              },
+            },
+            `Keep ${live.label} & continue`,
+          )
+        : null,
     ),
   );
   return [stepHeader(3, "First delivery connection", "Choose how Bydel delivers email and run a connection check."), form];
 }
 
+/** What to show for a project slug: what is saved for it, or suggestions when nothing is. */
+function projectValues(slug) {
+  const saved = (state.status?.projects || []).find((p) => p.id === slug)?.saved;
+  return {
+    "proj-name": saved?.name || "My Project",
+    "proj-from-name": saved ? saved.from_name || "" : "My Project",
+    "proj-from-addr": saved ? saved.from_address || "" : "news@example.com",
+    "proj-reply-to": saved?.reply_to || "",
+  };
+}
+
 function renderProjectStep() {
-  const slugIn = keep(el("input", { id: "proj-slug", class: "input", type: "text", required: true }), "default");
-  const nameIn = keep(el("input", { id: "proj-name", class: "input", type: "text", required: true }), "My Project");
+  const projects = state.status?.projects || [];
+  // `default` always exists; start on another project only when that is the one already set up.
+  const start = projects.find((p) => p.id === "default" && p.saved) || projects.find((p) => p.saved);
+  const slugIn = keep(el("input", { id: "proj-slug", class: "input", type: "text", required: true }), start?.id || "default");
+  const slug = () => slugIn.value.trim().toLowerCase() || "default";
+  const values = projectValues(slug());
+  const text = (id, attrs) => keep(el("input", { id, class: "input", type: "text", ...attrs }), values[id]);
+
+  const nameIn = text("proj-name", { required: true });
   const presetSel = keep(
     el(
       "select",
@@ -515,24 +640,16 @@ function renderProjectStep() {
     ),
     "newsletter",
   );
-  const fromNameIn = keep(el("input", { id: "proj-from-name", class: "input", type: "text" }), "My Project");
-  const fromAddrIn = keep(
-    el("input", {
-      id: "proj-from-addr",
-      class: "input",
-      type: "email",
-      required: true,
-    }),
-    "news@example.com",
-  );
-  const replyToIn = keep(
-    el("input", {
-      id: "proj-reply-to",
-      class: "input",
-      type: "email",
-      placeholder: "hello@example.com (optional)",
-    }),
-  );
+  const fromNameIn = text("proj-from-name");
+  const fromAddrIn = text("proj-from-addr", { type: "email", required: true });
+  const replyToIn = text("proj-reply-to", { type: "email", placeholder: "hello@example.com (optional)" });
+  // Another slug means another project: show what is saved for that one, except where something was typed.
+  slugIn.addEventListener("change", () => {
+    const next = projectValues(slug());
+    for (const input of [nameIn, fromNameIn, fromAddrIn, replyToIn]) {
+      if (!Object.prototype.hasOwnProperty.call(state.drafts, input.id)) input.value = next[input.id];
+    }
+  });
 
   const form = el("form", {
       class: "login-form",
@@ -543,7 +660,7 @@ function renderProjectStep() {
         state.busy = true;
         render();
         try {
-          const id = slugIn.value.trim().toLowerCase() || "default";
+          const id = slug();
           const res = await api("/setup/project", {
             method: "POST",
             body: {
@@ -552,7 +669,7 @@ function renderProjectStep() {
               preset: presetSel.value,
               from_name: fromNameIn.value.trim(),
               from_address: fromAddrIn.value.trim(),
-              reply_to: replyToIn.value.trim() || undefined,
+              reply_to: replyToIn.value.trim(),
             },
           });
           if (!res.data.ok) {
@@ -560,7 +677,7 @@ function renderProjectStep() {
             return;
           }
           state.projectId = id;
-          state.message = `Project "${nameIn.value.trim()}" ready.`;
+          state.message = `Project "${res.data.project.name}" ready.`;
           state.step = 5;
           await refreshStatus();
         } catch {
@@ -573,7 +690,7 @@ function renderProjectStep() {
     },
     field("proj-slug", "Project slug", slugIn, "Use 'default' or a lowercase slug like 'acme'."),
     field("proj-name", "Project name", nameIn),
-    field("proj-preset", "Category preset", presetSel),
+    field("proj-preset", "Category preset", presetSel, "Only for a new project. A project that exists keeps its categories."),
     field("proj-from-name", "Sender From name", fromNameIn),
     field("proj-from-addr", "Sender From address", fromAddrIn),
     field("proj-reply-to", "Reply-To address", replyToIn),

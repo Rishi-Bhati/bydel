@@ -30,6 +30,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - An API key skips confirmation on `POST {p}/v1/subscribe` (when it is off for the app or API source) only if it has the `subscribers` permission. Before, any send key could. Keys without it now lead to a confirmation email; add the permission under Integrate → API keys.
 
 ### Fixed
+- **First-run setup could undo a working setup**: pressing through `/setup` on an instance that already sent real mail made Outbox the default connection again and replaced the project name and sender with examples. Every step now shows what is saved and offers to keep it, and the server no longer lets a plain Outbox save take the default from another service or example values replace saved ones. An explicit `set_default: true` still switches.
+- The setup wizard asks for each delivery service's own fields. Before, it only had an API key and a service URL, so services such as Unsent with a service binding or signing secret, Amazon SES, SMTP, Postmark and Mailgun could not be set up there.
 - **People whose computer clock was wrong were told to check their inbox but never signed up**: a clock running ahead made a normal sign-up look too fast to be human. `started_at` can no longer cause that silent rejection. A time in the future is ignored; one that looks too fast now asks for a bot check (`403 challenge_required`) instead.
 - The Integrate screen showed the old package name `bydel-client` for npm; it now shows `@bydel/client`. The Rust and Kotlin snippets say that those packages are not published yet.
 
