@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -105,6 +105,51 @@ describe("bydel-client unit & build tests", () => {
     expect(client2.installId()).toBe("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
     expect(client2.state()).toBe("later");
     expect(client2.prompt.shouldAsk({ goodMoment: true })).toBe(false);
+  });
+
+  it("keeps the file of fileStorage(path) private to its owner", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bydel-test-"));
+    tempDirs.push(dir);
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    const old = join(dir, "old.json");
+    writeFileSync(old, "{}");
+    chmodSync(old, 0o600);
+    const hasPermissions = mode(old) === 0o600;
+    chmodSync(old, 0o644);
+    // NTFS and FAT ignore permissions, so there is nothing to compare there.
+    if (!hasPermissions || mode(old) !== 0o644) return;
+
+    for (const path of [old, join(dir, "new.json")]) {
+      fileStorage(path).set('{"signup_token":"t"}');
+      expect(mode(path)).toBe(0o600);
+    }
+  });
+
+  it("saves the token of a queued sign-up before the next request", async () => {
+    const storage = memoryStorage();
+    let savedAtRefresh: { signup_token: string | null; queue: unknown[] } | undefined;
+    let online = false;
+    const client = new Bydel({
+      projectUrl: "https://news.example.com",
+      platform: "linux",
+      events: false,
+      storage,
+      http: {
+        async request(req) {
+          if (!online) throw new Error("offline");
+          if (req.url.endsWith("/v1/subscribe")) {
+            const body = { ok: true, next: "check_email", signup_token: "tok-1" };
+            return { status: 200, headers: {}, bodyText: JSON.stringify(body) };
+          }
+          savedAtRefresh ??= JSON.parse((await storage.get())!);
+          throw new Error("offline");
+        },
+      },
+    });
+    expect((await client.prompt.subscribe({ email: "user@example.com" })).ok).toBe(true);
+    online = true;
+    await client.sync({ force: true });
+    expect(savedAtRefresh).toMatchObject({ signup_token: "tok-1", queue: [] });
   });
 
   it("handles localStorageStorage safely including restricted environments", () => {

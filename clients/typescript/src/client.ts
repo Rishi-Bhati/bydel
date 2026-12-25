@@ -319,6 +319,9 @@ export class Bydel {
             result.body,
             typeof item.payload.channel === "string" ? item.payload.channel : undefined,
           );
+          // Not only after the refresh below: if the app is closed before that ends, the token is lost
+          // and the sign-up goes out a second time without it.
+          await this.persistAsync();
         }
         continue;
       }

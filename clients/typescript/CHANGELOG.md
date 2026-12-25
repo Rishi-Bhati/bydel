@@ -11,8 +11,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `bydel.unsubscribe()` and `bydel.canUnsubscribe()`: end the sign-up made from this app, confirmed or not, without asking for the email address. Needs a Bydel server that sends `signup_token`; with an older one `canUnsubscribe()` stays `false`. It also works while the project is paused or archived.
 - Signing up again from the same app sends the `signup_token` of the last sign-up, so that an existing subscription of the same address stays `subscribed` and a waiting one goes on waiting for the email already sent. Without it (0.2.0 and older), newer servers answer `pending` until the person clicks the link in their email, and after signing up twice within a day also after that click.
 
+### Changed
+
+- `fileStorage(path)` makes its file readable only by the user running the app, because it holds the `signup_token`.
+
 ### Fixed
 
+- The token of a sign-up that waited offline is saved at once, not after the daily refresh that follows. An app closed in between no longer sends the sign-up a second time without it.
 - Signing up while `sync()` was waiting for the status of an earlier sign-up could put the state back to `not_asked`, after which the app never learned that the person confirmed. Such late replies are now ignored.
 - When an earlier sign-up ran out while a browser check was still open, the client stopped asking for the status and missed the sign-up finished in the browser.
 
