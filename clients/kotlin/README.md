@@ -7,6 +7,8 @@ with exponential backoff, and anonymous funnel events.
 
 It implements [`../SPEC.md`](../SPEC.md) and passes all required conformance
 fixtures in [`../fixtures`](../fixtures) against [`../fake-server/server.mjs`](../fake-server/server.mjs).
+Of the optional suites it passes `09-signup-token.json`; it has no `unsubscribe()`
+(`08-unsubscribe.json`).
 
 ## Modules
 
