@@ -16,7 +16,10 @@ data class BydelHttpRequest(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val body: String? = null,
-)
+) {
+    /** Leaves out [body]: it can hold an email address and the `signup_token`, and apps log requests. */
+    override fun toString(): String = "BydelHttpRequest(method=$method, url=$url)"
+}
 
 /**
  * An HTTP response returned by a [BydelHttpClient].
@@ -37,6 +40,9 @@ data class BydelHttpResponse(
 
     val isSuccess: Boolean
         get() = status in 200..299
+
+    /** Leaves out [bodyText]: it can hold the `signup_token`, and apps log responses. */
+    override fun toString(): String = "BydelHttpResponse(status=$status)"
 }
 
 /** Transport-level failure (DNS, connection failure, timeout, invalid response). */

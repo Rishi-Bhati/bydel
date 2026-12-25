@@ -5,8 +5,10 @@ of the in-app subscribe prompt so your app only draws its own UI: ask once at a
 good moment, "Maybe later" with one re-ask, "Don't ask again", offline queueing
 with exponential backoff, and anonymous funnel events.
 
-It implements [`../SPEC.md`](../SPEC.md) and passes all 50 shared conformance
+It implements [`../SPEC.md`](../SPEC.md) and passes all required conformance
 fixtures in [`../fixtures`](../fixtures) against [`../fake-server/server.mjs`](../fake-server/server.mjs).
+Of the optional suites it passes `09-signup-token.json`; it has no `unsubscribe()`
+(`08-unsubscribe.json`).
 
 ## Modules
 
@@ -57,6 +59,48 @@ Make sure your Android app declares `INTERNET` permission in `AndroidManifest.xm
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
 ```
+
+### Keep the stored state out of backups
+
+Unless your app opts out, Android's Auto Backup and phone-to-phone transfer copy
+its `SharedPreferences`, and with them Bydel's state: the `install_id` and the
+`signup_token` of the last sign-up. Two phones would then count as one install, so
+a sign-up on one changes what the other shows, and the token would leave the
+device. We recommend excluding the file. A new phone then starts as a new install
+and may show the prompt again.
+
+`res/xml/data_extraction_rules.xml` (Android 12 and newer):
+
+```xml
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="bydel.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="bydel.xml" />
+    </device-transfer>
+</data-extraction-rules>
+```
+
+`res/xml/backup_rules.xml` (Android 11 and older):
+
+```xml
+<full-backup-content>
+    <exclude domain="sharedpref" path="bydel.xml" />
+</full-backup-content>
+```
+
+In `AndroidManifest.xml`:
+
+```xml
+<application
+    android:dataExtractionRules="@xml/data_extraction_rules"
+    android:fullBackupContent="@xml/backup_rules">
+```
+
+If your app has such rules already, add the `<exclude>` lines to them. With your
+own `prefsName`, the file is `<prefsName>.xml`. On Android 12 and newer,
+`android:allowBackup="false"` alone may not stop a phone-to-phone transfer.
 
 ## Quick Start (Android)
 
@@ -141,7 +185,7 @@ if (bydel.prompt.shouldAsk(goodMoment = true)) {
 ### Storage & HTTP Adapters
 
 - `SharedPreferencesStorage(context, prefsName = "bydel", key = "bydel_state")` (`:android`)
-- `FileStorage(file)` (`:core`, atomic temp-file + move writes)
+- `FileStorage(file)` (`:core`, atomic temp-file + move writes, readable only by the user running the app)
 - `MemoryStorage(initial = null)` (`:core`, thread-safe in-memory storage)
 - Custom `BydelStorage` (`get(): String?`, `set(value: String)`)
 - `HttpUrlConnectionClient` (default) or custom `BydelHttpClient` (`execute(request): BydelHttpResponse`)
@@ -151,6 +195,7 @@ if (bydel.prompt.shouldAsk(goodMoment = true)) {
 - `events = false` disables all `POST /v1/events` requests and prevents events from being queued.
 - `install_id` is a locally generated random UUID v4 via `SecureRandom` — never derived from device, hardware, or account identifiers.
 - Email addresses are never stored at rest except temporarily inside an undelivered offline `subscribe` queue item, which is removed on success or drop.
+- The `signup_token` of the last sign-up is stored next to `install_id` and sent only with the next sign-up, so that signing up the same address again keeps the subscription. The client never logs it, and `BydelHttpRequest` and `BydelHttpResponse` leave their bodies out of `toString()`. In a custom `BydelHttpClient`, do not log bodies.
 
 ## Development & Tests
 
@@ -159,7 +204,7 @@ fake-server conformance suite:
 
 ```sh
 cd clients/kotlin
-gradle :core:test :android:assembleRelease
+gradle :core:test :android:testDebugUnitTest :android:assembleRelease
 ```
 
 ## License

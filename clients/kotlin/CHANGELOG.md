@@ -7,6 +7,23 @@ this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Signing up again from the same app sends the `signup_token` of the last
+  sign-up, so that an existing subscription of the same address stays
+  `subscribed` and a waiting one goes on waiting for the email already sent.
+  Without it (0.1.0), newer servers answer `pending` until the person clicks the
+  link in their email, and after signing up twice within a day also after that
+  click. State stored by 0.1.0 is kept.
+- README: how to keep the stored state, which now holds that token, out of
+  Android backups.
+
+### Changed
+
+- `BydelHttpRequest` and `BydelHttpResponse` no longer show the body in
+  `toString()`, so that logging them does not reveal the address or the token.
+- `FileStorage` makes its file readable only by the user running the app.
+
 ### Fixed
 
 - When an earlier sign-up ran out while a browser check was still open, the

@@ -14,8 +14,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Conformance test suite running all 50 shared fixtures in `clients/fixtures/`
- * against `clients/fake-server/server.mjs` using [HttpUrlConnectionClient].
+ * Conformance test suite running the shared fixtures in `clients/fixtures/`, and the
+ * optional ones for what this client offers, against `clients/fake-server/server.mjs` using [HttpUrlConnectionClient].
  */
 class ConformanceTest {
 
@@ -24,9 +24,11 @@ class ConformanceTest {
         val fixturesDir = File(clientsRoot, "fixtures")
         val files = fixturesDir.listFiles { file ->
             file.isFile && file.name.endsWith(".json") && file.name != "schema.json"
-        }?.sortedBy { it.name } ?: emptyList()
+        }.orEmpty().sortedBy { it.name } +
+            // Not 08-unsubscribe.json: this client has no unsubscribe().
+            File(fixturesDir, "optional/09-signup-token.json")
 
-        assertEquals(7, files.size, "Expected 7 fixture suite files in ${fixturesDir.path}")
+        assertEquals(8, files.size, "Expected 7 fixture suite files and 1 optional one in ${fixturesDir.path}")
 
         var total = 0
         val failures = ArrayList<String>()

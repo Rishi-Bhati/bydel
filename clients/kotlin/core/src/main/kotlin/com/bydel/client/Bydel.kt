@@ -55,6 +55,10 @@ class Bydel(private val config: BydelConfig) {
 
     private val normalizedProjectUrl: String = config.projectUrl.trim().trimEnd('/')
     private val stateLock = Any()
+
+    /**
+     * Held for a whole [sync] or subscribe, so a status reply can never be older than the latest sign-up.
+     */
     private val networkLock = Any()
     private var data: PersistedState
     private var queueSeq: Long = 0L
@@ -116,7 +120,12 @@ class Bydel(private val config: BydelConfig) {
             } ?: continue
 
             val endpoint = if (itemSnapshot.kind == QueueKind.SUBSCRIBE) "/v1/subscribe" else "/v1/events"
-            val result = postJson(endpoint, itemSnapshot.payload)
+            val payload = if (itemSnapshot.kind == QueueKind.SUBSCRIBE) {
+                withSignupToken(itemSnapshot.payload)
+            } else {
+                itemSnapshot.payload
+            }
+            val result = postJson(endpoint, payload)
             val attemptNow = config.clock()
 
             synchronized(stateLock) {
@@ -136,7 +145,10 @@ class Bydel(private val config: BydelConfig) {
                         data.queue.removeAt(idx)
                         flushed += 1
                         mutated = true
-                        applySubscribeSuccessLocked(nextWire, liveItem.payload.stringOrNull("channel"))
+                        applySubscribeSuccessLocked(result.body, liveItem.payload.stringOrNull("channel"))
+                        // Now, not after the refresh below: if the app is killed before that ends,
+                        // the token is lost and the sign-up goes out a second time without it.
+                        persistLocked()
                     } else {
                         data.queue.removeAt(idx)
                         flushed += 1
@@ -390,7 +402,7 @@ class Bydel(private val config: BydelConfig) {
         }
         val payload = JsonValue.Obj(fields)
 
-        val res = postJson("/v1/subscribe", payload)
+        val res = postJson("/v1/subscribe", withSignupToken(payload))
         val now = config.clock()
 
         if (res.networkError || isRetryableStatus(res.status, res.body)) {
@@ -416,7 +428,7 @@ class Bydel(private val config: BydelConfig) {
                 ?: return SubscribeResult.Error(error = "invalid_response")
             synchronized(stateLock) {
                 removeQueuedSubscribeLocked()
-                applySubscribeSuccessLocked(nextWire, params.channel)
+                applySubscribeSuccessLocked(res.body, params.channel)
                 persistLocked()
             }
             return SubscribeResult.Success(next)
@@ -440,8 +452,19 @@ class Bydel(private val config: BydelConfig) {
         return SubscribeResult.Error(error = errCode, retryAfter = retryAfter)
     }
 
-    private fun applySubscribeSuccessLocked(nextWire: String?, channel: String?) {
-        data.state = if (nextWire == "done") PromptState.SUBSCRIBED else PromptState.PENDING
+    /**
+     * Show the server the sign-up this install made before, so that signing up the same address again
+     * keeps an existing subscription as it is. Added at the last moment: a queued sign-up may wait long.
+     */
+    private fun withSignupToken(payload: JsonValue.Obj): JsonValue.Obj {
+        val token = synchronized(stateLock) { data.signupToken }
+        if (token.isNullOrEmpty()) return payload
+        return JsonValue.Obj(payload.fields + ("signup_token" to JsonValue.Str(token)))
+    }
+
+    private fun applySubscribeSuccessLocked(body: JsonValue.Obj?, channel: String?) {
+        data.state = if (body?.stringOrNull("next") == "done") PromptState.SUBSCRIBED else PromptState.PENDING
+        data.signupToken = body?.stringOrNull("signup_token")
         data.challengePending = false
         data.preSubscribeState = null
         if (channel != null) {
@@ -458,6 +481,14 @@ class Bydel(private val config: BydelConfig) {
         val serverState = body.stringOrNull("state")
         val hasChannel = body.fields.containsKey("channel")
         val serverChannel = body.stringOrNull("channel")
+
+        // The stored token ended with its sign-up, or was replaced by one finished in the browser.
+        if (serverState == "unsubscribed" ||
+            serverState == "not_asked" ||
+            (data.challengePending && (serverState == "pending" || serverState == "subscribed"))
+        ) {
+            data.signupToken = null
+        }
 
         when (serverState) {
             "subscribed" -> {
@@ -592,7 +623,8 @@ class Bydel(private val config: BydelConfig) {
         return (effectiveBase.toDouble() * jitterFactor).roundToLong()
     }
 
-    private data class PostOutcome(
+    /** Not a data class: its `toString()` would show the `signup_token` in [body]. */
+    private class PostOutcome(
         val networkError: Boolean,
         val status: Int = 0,
         val headers: Map<String, String> = emptyMap(),
