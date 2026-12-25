@@ -8,6 +8,7 @@ import f05 from "../clients/fixtures/05-offline-queue-and-retry.json";
 import f06 from "../clients/fixtures/06-storage-migration.json";
 import f07 from "../clients/fixtures/07-privacy-and-clock.json";
 import f08 from "../clients/fixtures/optional/08-unsubscribe.json";
+import f09 from "../clients/fixtures/optional/09-signup-token.json";
 import { DEFAULT_PROJECT_CONFIG, type ProjectConfig } from "../src/config";
 import { setManualAttackMode } from "../src/attack-mode";
 import { addProjectHost, createProject, scope } from "../src/data";
@@ -39,7 +40,7 @@ interface FixtureCase {
   steps: { call: string; args?: Record<string, unknown> }[];
 }
 
-const ALL_SUITES = [f01, f02, f03, f04, f05, f06, f07, f08] as unknown as {
+const ALL_SUITES = [f01, f02, f03, f04, f05, f06, f07, f08, f09] as unknown as {
   suite: string;
   cases: FixtureCase[];
 }[];
@@ -103,13 +104,13 @@ async function seedFixtureProject(
   });
 }
 
-describe("clients/fixtures server contract conformance (all 64 fixtures)", () => {
+describe("clients/fixtures server contract conformance (all 77 fixtures)", () => {
   beforeEach(async () => {
     await setupTestDb();
   });
 
-  it("accounts for all 55 shared and 9 optional fixtures", () => {
-    expect(ALL_CASES).toHaveLength(55 + 9);
+  it("accounts for all 55 shared and 22 optional fixtures", () => {
+    expect(ALL_CASES).toHaveLength(55 + 9 + 13);
     const withServer = ALL_CASES.filter((c) => c.server.length > 0);
     expect(withServer.length).toBeGreaterThan(20);
   });

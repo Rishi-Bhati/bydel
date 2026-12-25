@@ -339,7 +339,7 @@ Anyone can type anyone's address into a sign-up. So until the address's owner cl
 
 > The state never says whether the address was already on the list. Someone who is already subscribed and signs up from a new install reads `pending` too. Their "already subscribed" email has a link that turns this install to `subscribed`. Bydel sends one such email per address and day, so a second install signing up on the same day may get no link of its own and stays `pending` until it ends.
 >
-> The same goes for an install that signs up an address it already confirmed, unless the request carries the `signup_token` of that confirmed sign-up (§2.2). **Clients that store no token (Rust and Kotlin 0.x, TypeScript 0.2.0) read `pending` after signing up the same address again**, until the person clicks the link in the email. The subscription itself does not change. If they sign up twice within 24 hours while the first sign-up still waits, no second email goes out: the click in the first one subscribes the person, but the install stays `pending` until it ends.
+> The same goes for an install that signs up an address it already confirmed, unless the request carries the `signup_token` of that confirmed sign-up (§2.2). **Clients that store no token (Rust and Kotlin 0.1.0, TypeScript 0.2.0, and older) read `pending` after signing up the same address again**, until the person clicks the link in the email. The subscription itself does not change. If they sign up twice within 24 hours while the first sign-up still waits, no second email goes out: the click in the first one subscribes the person, but the install stays `pending` until it ends.
 >
 > `subscribed` lasts until the person leaves. If they subscribe again later in another way, installs from before stay `unsubscribed` until they sign up again.
 - `prompt_policy`, `channels`, `topics`: Current project configuration summary (same shapes as `/v1/config`). Clients MAY update their cached `prompt_policy`, `channels`, and `topics` from this response if present.
@@ -474,7 +474,7 @@ When `POST {p}/v1/status` succeeds with `{ state: serverState, channel }`:
 |---|---|---|---|
 | `subscribed` | Any | `subscribed` | Updates `channel`, clears `challenge_pending` and `pre_subscribe_state`. |
 | `pending` | `not_asked`, `later` | `pending` | E.g. user completed browser challenge; updates `channel`, clears `challenge_pending`. |
-| `pending` | `pending`, `never`, `subscribed` | Unchanged | Preserves local `never` or `subscribed`. |
+| `pending` | `pending`, `never`, `subscribed` | Unchanged | Preserves local `never` or `subscribed`. Clears `challenge_pending`. |
 | `unsubscribed` | `pending`, `subscribed` | `never` | User left the list; do not prompt again. Clears `challenge_pending`. |
 | `unsubscribed` | `not_asked`, `later`, `never` | `never` | Respects opt-out. |
 | `not_asked` | `pending` (no queued subscribe) | `not_asked` | The link in the email ran out without a click. `challenge_pending` stays as it is: a check still open in the browser may yet finish. |
@@ -485,12 +485,15 @@ When `POST {p}/v1/status` succeeds with `{ state: serverState, channel }`:
 
 **Stale replies:** A client that can sign up or unsubscribe while a `/v1/status` request is on its way MUST ignore that reply if it did. It describes the previous sign-up.
 
-### 3.6 Unsubscribing from the App (optional)
-A client MAY offer `unsubscribe()` (§2.6). One that does passes the suites in `clients/fixtures/optional/`, and:
+### 3.6 The Sign-up Token and Unsubscribing from the App (optional)
+A client SHOULD store the `signup_token` and send it with the next sign-up. One that does passes `clients/fixtures/optional/09-signup-token.json`, and:
 
-- Stores `signup_token` from every successful subscribe, including a queued one, in place of the previous token (`null` if the reply has none).
+- Stores `signup_token` from every successful subscribe, including a queued one, in place of the previous token (`null` if the reply has none). Saves it before the next request, so that it is not lost when the app is closed.
 - Adds the stored token to every subscribe request (§2.2). For a queued one it is added when the request is sent, not stored in the queue.
 - Clears it when `/v1/status` answers `unsubscribed` or `not_asked`, and when it answers `pending` or `subscribed` while `challenge_pending` is set: the sign-up was finished in the browser and replaced the one the token belongs to.
+
+A client that stores the token MAY also offer `unsubscribe()` (§2.6). One that does passes `clients/fixtures/optional/08-unsubscribe.json`, and:
+
 - Offers `canUnsubscribe()`: `true` with a stored token or a queued subscribe. When `false`, apps SHOULD point to the link in any email.
 
 | `unsubscribe()` | Next State | Side Effects |
@@ -528,7 +531,7 @@ Clients persist a single JSON object via their `Storage` adapter:
 }
 ```
 
-`signup_token` is only used by clients with `unsubscribe()` (§3.6). Others ignore it.
+`signup_token` is only used by clients that store the token (§3.6). Storage without the key is read as `null`.
 
 #### Queue Item Shape
 Each entry in `queue` has:
@@ -637,7 +640,7 @@ When delivery of a queued item fails with a retryable error:
 1. **Random `install_id`**: Generated locally via a cryptographically secure RNG as a UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). Never derived from device IDs, hardware identifiers, emails, or account IDs.
 2. **Events opt-out (`events: false`)**: Disables all `POST {p}/v1/events` calls and prevents any event from being enqueued. Local prompt state transitions still work normally.
 3. **Minimal data at rest**: Email addresses are NOT persisted in storage except temporarily inside a queued offline `subscribe` payload, which is deleted as soon as the subscribe succeeds or is dropped.
-4. **`signup_token` stays on the device**: Sent only to `{p}/v1/unsubscribe` and `{p}/v1/subscribe`, never logged or shown.
+4. **`signup_token` stays on the device**: Sent only to `{p}/v1/unsubscribe` and `{p}/v1/subscribe`, never logged or shown, also not in debug output or error messages. A file it is stored in SHOULD be readable by its owner only.
 5. **No third-party requests, no cookies**: Clients only contact `projectUrl` and never send cookies or tracking headers.
 
 ---
