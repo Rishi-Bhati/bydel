@@ -196,7 +196,10 @@ describe("Bydel conformance fixtures (55 shared cases)", () => {
     const total = suites.reduce((sum, s) => sum + s.cases.length, 0);
     expect(suites.length).toBe(7);
     expect(total).toBe(55);
-    expect(optionalSuites.map((s) => [s.suite, s.cases.length])).toEqual([["unsubscribe", 9]]);
+    expect(optionalSuites.map((s) => [s.suite, s.cases.length])).toEqual([
+      ["unsubscribe", 9],
+      ["signup_token", 13],
+    ]);
   });
 
   for (const suite of [...suites, ...optionalSuites]) {
