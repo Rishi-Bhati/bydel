@@ -31,7 +31,10 @@ impl fmt::Display for Method {
 }
 
 /// A request handed to the host app's HTTP client.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` output leaves out the body, which can hold an email address and a
+/// sign-up token.
+#[derive(Clone)]
 pub struct HttpRequest {
     /// Method.
     pub method: Method,
@@ -41,6 +44,17 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// Optional UTF-8 request body (JSON for every Bydel endpoint).
     pub body: Option<String>,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpRequest {
@@ -68,7 +82,9 @@ impl HttpRequest {
 }
 
 /// A response returned by the host app's HTTP client.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` output leaves out the body, which can hold a sign-up token.
+#[derive(Clone)]
 pub struct HttpResponse {
     /// HTTP status code.
     pub status: u16,
@@ -76,6 +92,16 @@ pub struct HttpResponse {
     pub headers: Vec<(String, String)>,
     /// Response body, when there is one.
     pub body: Option<String>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpResponse {

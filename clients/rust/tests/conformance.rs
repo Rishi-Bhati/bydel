@@ -1,5 +1,5 @@
-//! Conformance harness: runs every shared fixture in `clients/fixtures/` against
-//! this crate and `clients/fake-server/server.mjs`.
+//! Conformance harness: runs every shared fixture in `clients/fixtures/`, and the
+//! optional sign-up token suite, against this crate and `clients/fake-server/server.mjs`.
 //!
 //! The harness starts the dependency-free Node fake server on the first free port
 //! in 8880–8889, scripts one response queue per case through `/__control/*`, then
@@ -38,6 +38,8 @@ fn all_shared_fixtures_pass() {
                 && path.file_name().and_then(|name| name.to_str()) != Some("schema.json")
         })
         .collect();
+    // `unsubscribe()` is not offered here, so its optional suite is left out (SPEC §3.6).
+    files.push(fixtures.join("optional/09-signup-token.json"));
     files.sort();
 
     let mut total = 0;
@@ -76,8 +78,8 @@ fn all_shared_fixtures_pass() {
     );
 
     assert!(
-        total >= 50,
-        "expected at least 50 shared fixtures, found {total}"
+        total >= 68,
+        "expected at least 68 shared fixtures, found {total}"
     );
     assert!(
         failed.is_empty(),

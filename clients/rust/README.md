@@ -6,7 +6,8 @@ with one re-ask, "Don't ask again", offline queueing with exponential backoff, a
 anonymous funnel events.
 
 It implements the shared client contract in [`../SPEC.md`](../SPEC.md) and passes
-all 50 cases in [`../fixtures`](../fixtures) against the dependency-free
+all 55 shared cases in [`../fixtures`](../fixtures), and the optional ones for the
+sign-up token, against the dependency-free
 [`../fake-server/server.mjs`](../fake-server/server.mjs). Storage schema v1 and the
 migration from pre-v1 blobs are included, so state written by another Bydel client
 version keeps working.
@@ -123,7 +124,8 @@ That split is what lets the client decide between a permanent error, a retry, an
 
 [`Storage`](src/storage.rs) is `get() -> Option<String>` / `set(&str)`. The client
 loads the blob once and keeps it in memory, writing after every change, so reads
-never block. `FileStorage` writes atomically through a temporary file and rename;
+never block. `FileStorage` writes atomically through a temporary file and rename,
+and on Unix only the file's owner may read it;
 `MemoryStorage` is for tests and previews. Persist the same string on disk that
 `get()` returned; do not reformat it.
 
@@ -146,6 +148,10 @@ account, or device identifier.
 - An email address is sent only for the subscription the user submitted. It is
   kept in the offline queue only while that request is undelivered, and is removed
   once the server accepts it.
+- The `signup_token` of the last sign-up is kept in the storage, because it lets the
+  same app sign up again without losing its subscription. It is only sent with the
+  next sign-up and is left out of `Debug` output. Do not log request or response
+  bodies in your own `HttpClient`.
 - `requests` never include anything the caller did not supply.
 
 ## Behaviour summary
@@ -159,6 +165,9 @@ account, or device identifier.
   multiplied by a random `0.8–1.2` jitter. After 10 attempts the item is dropped.
 - A queued subscription keeps the pre-subscription state and restores it if it is
   dropped. A newer subscription replaces an older queued one.
+- Signing up the same address again sends the last `signup_token`, so the state stays
+  `subscribed`, or goes on waiting for the email already sent. There is no
+  `unsubscribe()` yet.
 - The state machine is `not_asked → later → pending/subscribed` and
   `never`; `should_ask` also honours `first_ask_after_days`, `reask_after_days`,
   `max_asks`, and the project's public signup switch.
@@ -168,7 +177,7 @@ account, or device identifier.
 ## Development
 
 ```sh
-cargo test                       # unit tests + all 50 shared fixtures
+cargo test                       # unit tests + shared fixtures
 cargo test --features ureq       # same, through UreqClient
 cargo clippy --all-targets --features ureq -- -D warnings
 cargo fmt --check

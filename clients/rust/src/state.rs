@@ -68,7 +68,9 @@ pub(crate) struct QueueItem {
 }
 
 /// The single JSON object persisted through [`crate::Storage`].
-#[derive(Debug, Clone, Serialize)]
+///
+/// No `Debug`: it holds the sign-up token, which must not end up in logs.
+#[derive(Clone, Serialize)]
 pub(crate) struct PersistedState {
     pub schema_version: u32,
     pub install_id: String,
@@ -83,6 +85,7 @@ pub(crate) struct PersistedState {
     pub last_sync_at: Option<String>,
     pub config_etag: Option<String>,
     pub config: Option<ProjectConfig>,
+    pub signup_token: Option<String>,
     pub queue: Vec<QueueItem>,
 }
 
@@ -102,6 +105,7 @@ impl PersistedState {
             last_sync_at: None,
             config_etag: None,
             config: None,
+            signup_token: None,
             queue: Vec::new(),
         }
     }
@@ -169,6 +173,10 @@ impl PersistedState {
                 .get("config")
                 .filter(|value| value.is_object())
                 .and_then(|value| serde_json::from_value::<ProjectConfig>(value.clone()).ok()),
+            signup_token: object
+                .get("signup_token")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             queue: object
                 .get("queue")
                 .and_then(Value::as_array)
@@ -285,6 +293,7 @@ mod tests {
             Some("2026-05-15T00:00:00.000Z")
         );
         assert!(!state.challenge_pending);
+        assert_eq!(state.signup_token, None);
         assert!(state.queue.is_empty());
     }
 

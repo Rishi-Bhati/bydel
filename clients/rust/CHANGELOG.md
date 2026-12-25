@@ -6,6 +6,27 @@ All notable changes to `bydel-client` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Signing up again from the same app sends the `signup_token` of the last sign-up,
+  so that an existing subscription of the same address stays `subscribed` and a
+  waiting one goes on waiting for the email already sent. Without it (0.1.0), newer
+  servers answer `pending` until the person clicks the link in their email, and
+  after signing up twice within a day also after that click. State stored by 0.1.0
+  keeps working; the first sign-up with this version stores the token.
+
+### Changed
+
+- The `Debug` output of `HttpRequest`, `HttpResponse` and `MemoryStorage` no longer
+  shows bodies and stored state: they can hold the token and an email address.
+- On Unix, `FileStorage` makes its file readable and writable by its owner only, also
+  a file written by 0.1.0.
+
+### Fixed
+
+- A browser check the person finished no longer counts as open when the sign-up was
+  `pending` before it.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

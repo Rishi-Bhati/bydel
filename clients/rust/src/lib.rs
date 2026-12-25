@@ -33,7 +33,8 @@
 //!
 //! Privacy: the install id is a random UUID v4 generated on the device, events can
 //! be disabled with [`BydelConfig::events`], and an email address is only kept
-//! while a subscription is queued offline.
+//! while a subscription is queued offline. The `signup_token` of the last sign-up
+//! stays in the storage and is only sent back to the same Bydel project.
 
 mod config;
 mod http;
@@ -527,7 +528,7 @@ impl Bydel {
         let previous_state = self.data.state;
         let channel = params.channel;
 
-        match self.request_json(Method::Post, "/v1/subscribe", Some(&payload), None) {
+        match self.post_subscribe(&payload) {
             Err(_) => self.queue_subscribe(payload, previous_state, channel, None),
             Ok(response) if response.status == 200 => {
                 if response
@@ -546,13 +547,23 @@ impl Bydel {
                     .and_then(Value::as_str)
                 {
                     Some("check_email") => {
-                        self.complete_subscribe(SubscribeNext::CheckEmail, channel, true);
+                        self.complete_subscribe(
+                            SubscribeNext::CheckEmail,
+                            channel,
+                            signup_token(&response),
+                            true,
+                        );
                         SubscribeResult::Success {
                             next: SubscribeNext::CheckEmail,
                         }
                     }
                     Some("done") => {
-                        self.complete_subscribe(SubscribeNext::Done, channel, true);
+                        self.complete_subscribe(
+                            SubscribeNext::Done,
+                            channel,
+                            signup_token(&response),
+                            true,
+                        );
                         SubscribeResult::Success {
                             next: SubscribeNext::Done,
                         }
@@ -614,6 +625,7 @@ impl Bydel {
         &mut self,
         next: SubscribeNext,
         channel: Option<String>,
+        signup_token: Option<String>,
         clear_queue: bool,
     ) {
         self.data.state = match next {
@@ -623,6 +635,7 @@ impl Bydel {
         if channel.is_some() {
             self.data.channel = channel;
         }
+        self.data.signup_token = signup_token;
         self.data.challenge_pending = false;
         self.data.pre_subscribe_state = None;
         if clear_queue {
@@ -730,11 +743,17 @@ impl Bydel {
             }
 
             match self.deliver(&item) {
-                Delivery::Delivered { next, channel } => {
-                    if let Some(next) = next {
-                        self.complete_subscribe(next, channel, false);
-                    }
+                Delivery::Delivered {
+                    next,
+                    channel,
+                    signup_token,
+                } => {
                     self.data.queue.remove(index);
+                    if let Some(next) = next {
+                        // Saves at once: the token would be lost if the app were
+                        // closed during the requests that follow.
+                        self.complete_subscribe(next, channel, signup_token, false);
+                    }
                     flushed += 1;
                 }
                 Delivery::Drop { challenge } => {
@@ -771,6 +790,7 @@ impl Bydel {
                     Ok(response) if response.is_success() => Delivery::Delivered {
                         next: None,
                         channel: None,
+                        signup_token: None,
                     },
                     Ok(response)
                         if response.status == 429 || (500..600).contains(&response.status) =>
@@ -788,7 +808,7 @@ impl Bydel {
                     .get("channel")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                match self.request_json(Method::Post, "/v1/subscribe", Some(&item.payload), None) {
+                match self.post_subscribe(&item.payload) {
                     Err(_) => Delivery::Retry { retry_after: None },
                     Ok(response) if response.status == 200 => {
                         match response
@@ -800,10 +820,12 @@ impl Bydel {
                             Some("check_email") => Delivery::Delivered {
                                 next: Some(SubscribeNext::CheckEmail),
                                 channel,
+                                signup_token: signup_token(&response),
                             },
                             Some("done") => Delivery::Delivered {
                                 next: Some(SubscribeNext::Done),
                                 channel,
+                                signup_token: signup_token(&response),
                             },
                             _ => Delivery::Drop { challenge: false },
                         }
@@ -899,6 +921,8 @@ impl Bydel {
         }
     }
 
+    /// Never sees a reply older than the latest sign-up: `sync` and `subscribe` both
+    /// need `&mut self`, so no sign-up can start while a status request is on its way.
     fn apply_status(&mut self, body: &Value) {
         let Some(object) = body.as_object() else {
             return;
@@ -909,6 +933,15 @@ impl Bydel {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let has_channel = object.contains_key("channel");
+
+        // The stored token ended with its sign-up, or was replaced by one finished in
+        // the browser.
+        let ended = matches!(server_state, Some("unsubscribed" | "not_asked"));
+        let replaced =
+            self.data.challenge_pending && matches!(server_state, Some("pending" | "subscribed"));
+        if ended || replaced {
+            self.data.signup_token = None;
+        }
 
         match server_state {
             Some("subscribed") => {
@@ -925,8 +958,8 @@ impl Bydel {
                     if has_channel {
                         self.data.channel = channel;
                     }
-                    self.data.challenge_pending = false;
                 }
+                self.data.challenge_pending = false;
             }
             Some("unsubscribed") => {
                 self.data.state = PromptState::Never;
@@ -957,6 +990,17 @@ impl Bydel {
                 }
             }
         }
+    }
+
+    /// Show the server the sign-up this install made before, so that signing up the
+    /// same address again keeps it as it is. Added at the last moment: a queued
+    /// sign-up may wait long.
+    fn post_subscribe(&self, payload: &Value) -> Result<HttpResponse, HttpError> {
+        let mut payload = payload.clone();
+        if let (Some(token), Some(body)) = (&self.data.signup_token, payload.as_object_mut()) {
+            body.insert("signup_token".to_owned(), Value::String(token.clone()));
+        }
+        self.request_json(Method::Post, "/v1/subscribe", Some(&payload), None)
     }
 
     fn request_json(
@@ -1030,6 +1074,7 @@ enum Delivery {
     Delivered {
         next: Option<SubscribeNext>,
         channel: Option<String>,
+        signup_token: Option<String>,
     },
     Drop {
         challenge: bool,
@@ -1055,6 +1100,14 @@ fn error_code(response: &HttpResponse) -> String {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http_{}", response.status))
+}
+
+fn signup_token(response: &HttpResponse) -> Option<String> {
+    response
+        .json()?
+        .get("signup_token")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 fn retry_after_seconds(response: &HttpResponse) -> Option<i64> {
@@ -1511,20 +1564,130 @@ mod tests {
         }
     }
 
+    const TOKEN: &str = "v1.example.secret";
+
+    fn json_response(status: u16, body: Value) -> HttpResponse {
+        HttpResponse {
+            status,
+            headers: Vec::new(),
+            body: Some(body.to_string()),
+        }
+    }
+
+    #[test]
+    fn signup_token_is_added_when_sent_and_never_queued() {
+        let now = time::parse("2026-06-01T12:00:00.000Z").unwrap();
+        let storage = MemoryStorage::new();
+        let http = Arc::new(RecordingHttp::new(vec![json_response(
+            200,
+            serde_json::json!({"ok": true, "next": "check_email", "signup_token": TOKEN}),
+        )]));
+        let mut bydel = client(now, storage.clone());
+        bydel.http = Some(http.clone());
+
+        let params = SubscribeParams::new("user@example.com");
+        assert!(bydel.prompt().subscribe(params.clone()).is_success());
+        assert!(bydel.prompt().subscribe(params).is_queued());
+        bydel.settings_opened();
+        bydel.sync_force();
+
+        let stored: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
+        assert_eq!(stored["signup_token"], TOKEN);
+        let queue = stored["queue"].as_array().unwrap();
+        assert_eq!(queue.len(), 2);
+        assert!(!stored["queue"].to_string().contains(TOKEN));
+
+        let requests = http.requests.lock().unwrap();
+        let with_token: Vec<bool> = requests
+            .iter()
+            .filter(|request| request.url.ends_with("/v1/subscribe"))
+            .map(|request| request.body.as_deref().unwrap().contains(TOKEN))
+            .collect();
+        assert_eq!(with_token, [false, true, true]);
+        assert!(requests
+            .iter()
+            .filter(|request| !request.url.ends_with("/v1/subscribe"))
+            .all(|request| !request.body.as_deref().unwrap_or("").contains(TOKEN)));
+    }
+
+    #[test]
+    fn token_of_a_queued_signup_is_saved_before_the_next_request() {
+        struct SavedAtRefresh {
+            storage: MemoryStorage,
+            saved: Mutex<Option<String>>,
+        }
+        impl HttpClient for SavedAtRefresh {
+            fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+                if request.url.ends_with("/v1/subscribe") {
+                    return Ok(json_response(
+                        200,
+                        serde_json::json!({"ok": true, "next": "check_email", "signup_token": TOKEN}),
+                    ));
+                }
+                let mut saved = self.saved.lock().unwrap();
+                if saved.is_none() {
+                    *saved = self.storage.snapshot();
+                }
+                Err(HttpError::new("offline"))
+            }
+        }
+
+        let now = time::parse("2026-06-01T12:00:00.000Z").unwrap();
+        let storage = MemoryStorage::new();
+        let mut bydel = client(now, storage.clone());
+        assert!(bydel
+            .prompt()
+            .subscribe(SubscribeParams::new("user@example.com"))
+            .is_queued());
+        let http = Arc::new(SavedAtRefresh {
+            storage,
+            saved: Mutex::new(None),
+        });
+        bydel.http = Some(http.clone());
+        bydel.sync_force();
+
+        let saved = http.saved.lock().unwrap().clone().unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["signup_token"], TOKEN);
+        assert_eq!(saved["queue"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn debug_output_hides_the_signup_token() {
+        let body = serde_json::json!({"ok": true, "signup_token": TOKEN}).to_string();
+        let request = HttpRequest::new(Method::Post, "https://news.example.com").body(body.clone());
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Some(body.clone()),
+        };
+        let storage = MemoryStorage::with_value(body);
+        for output in [
+            format!("{request:?}"),
+            format!("{response:?}"),
+            format!("{storage:?}"),
+        ] {
+            assert!(!output.contains(TOKEN), "{output}");
+        }
+    }
+
     struct RecordingHttp {
         responses: Mutex<Vec<HttpResponse>>,
+        requests: Mutex<Vec<HttpRequest>>,
     }
 
     impl RecordingHttp {
         fn new(responses: Vec<HttpResponse>) -> Self {
             Self {
                 responses: Mutex::new(responses),
+                requests: Mutex::new(Vec::new()),
             }
         }
     }
 
     impl HttpClient for RecordingHttp {
-        fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+            self.requests.lock().unwrap().push(request);
             let mut responses = self.responses.lock().unwrap();
             if responses.is_empty() {
                 return Err(HttpError::new("offline"));
