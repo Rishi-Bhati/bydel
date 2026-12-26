@@ -1,0 +1,254 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { env } from "cloudflare:test";
+import { clearTestAdapters, registerTestAdapter } from "../src/adapters/registry";
+import { resendAdapter } from "../src/adapters/resend";
+import { mapUnsentError } from "../src/adapters/unsent/map";
+import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
+import { isSuppressed, scope } from "../src/data";
+import { createValidatedConnection, recoverStaleSending, sendCampaignBatch } from "../src/delivery";
+import { setupTestDb } from "./helpers";
+
+/** What happens to a newsletter when the mail provider fails, loses replies or refuses the key. */
+
+const HOUR = 3_600_000;
+const CAMPAIGN = "retry-camp";
+const down: SendResult = { ok: false, code: "unreachable", message: "no reply", retryable: true };
+const badKey: SendResult = { ok: false, code: "bad_credentials", message: "key refused", retryable: false };
+
+/** A provider that remembers idempotency keys, as Resend and Unsent do. */
+class Provider {
+  /** Mails that reached somebody, in order. */
+  mailbox: string[] = [];
+  requests: { key: string | undefined; to: string[] }[] = [];
+  private seen = new Map<string, string>();
+
+  take(key: string | undefined, msgs: OutgoingMessage[]): SendResult[] {
+    const to = msgs.map((m) => m.to);
+    this.requests.push({ key, to });
+    const before = key ? this.seen.get(key) : undefined;
+    if (before === undefined) {
+      if (key) this.seen.set(key, to.join());
+      this.mailbox.push(...to);
+    } else if (before !== to.join()) {
+      return msgs.map(() => ({ ok: false, code: "key_used", message: "other content", retryable: false, already_accepted: true }));
+    }
+    return msgs.map((m) => ({ ok: true, remote_id: `r-${m.idempotency_key}` }));
+  }
+}
+
+async function connect(
+  caps: Partial<Capabilities>,
+  send: (msgs: OutgoingMessage[], key: string | undefined) => SendResult[],
+): Promise<void> {
+  const capabilities: Capabilities = {
+    replyTo: true, customHeaders: true, idempotency: true, statusLookup: false, webhooks: false, bounces: false,
+    priority: true, queueDepth: false, batchSize: 1, maxMessageBytes: 1_000_000, ...caps,
+  };
+  const adapter: Adapter = {
+    kind: "fake-retry", label: "Fake", capabilities, settingsSchema: [],
+    validate: () => [],
+    testConnection: async () => ({ ok: true, code: "ok", message: "ok" }),
+    checkSender: async () => ({ ok: true, code: "ok", message: "ok" }),
+    send: async (_conn, msg) => send([msg], msg.idempotency_key)[0]!,
+    ...(capabilities.batchSize > 1
+      ? { sendBatch: async (_conn, msgs, opts) => send(msgs, opts?.idempotencyKey) } satisfies Partial<Adapter>
+      : {}),
+  };
+  registerTestAdapter(adapter);
+  const made = await createValidatedConnection(env, { id: "conn-retry", adapter: "fake-retry", label: "Fake", isDefault: true });
+  expect(made.ok).toBe(true);
+}
+
+const mail = (i: number) => `person-${i}@example.com`;
+
+async function seedCampaign(people: number): Promise<void> {
+  const at = "2026-12-14T04:00:00.000Z";
+  const stmts = [
+    env.DB.prepare(
+      `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+       VALUES ('default', ?, 'updates', 'News', '', 'Hello', 'all', 'queued', ?, ?, ?, ?)`,
+    ).bind(CAMPAIGN, people, at, at, at),
+  ];
+  for (let i = 0; i < people; i++) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method,
+           consent_source, confirmed_at, consent_at, created_at, updated_at)
+         VALUES ('default', ?, ?, 'subscribed', 'stable', 'website', 'website', 'double_opt_in', 'website', ?, ?, ?, ?)`,
+      ).bind(`s-${i}`, mail(i), at, at, at, at),
+      env.DB.prepare(
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status) VALUES ('default', ?, ?, 'queued')`,
+      ).bind(CAMPAIGN, `s-${i}`),
+    );
+  }
+  await env.DB.batch(stmts);
+}
+
+const round = (requested?: number, nowMs?: number) =>
+  sendCampaignBatch(env, "default", CAMPAIGN, { requested, ...(nowMs ? { nowMs } : {}) });
+
+async function people(): Promise<Record<string, number>> {
+  const rows = await scope(env, "default").getCampaignBreakdown(CAMPAIGN);
+  return Object.fromEntries(rows.map((r) => [r.status, r.n]));
+}
+
+async function messageRows(): Promise<{ to_address: string; status: string; attempts: number }[]> {
+  const { results } = await env.DB.prepare("SELECT to_address, status, attempts FROM messages ORDER BY rowid").all();
+  return results as { to_address: string; status: string; attempts: number }[];
+}
+
+async function expectStatsToMatch(): Promise<void> {
+  const real = await env.DB.prepare("SELECT status, COUNT(*) AS n FROM messages GROUP BY status ORDER BY status").all();
+  const kept = await env.DB.prepare(
+    "SELECT status, SUM(count) AS n FROM message_stats GROUP BY status HAVING SUM(count) <> 0 ORDER BY status",
+  ).all();
+  expect(kept.results).toEqual(real.results);
+}
+
+describe("campaign retries", () => {
+  beforeEach(async () => {
+    await setupTestDb();
+    clearTestAdapters();
+    await env.DB.batch([
+      ...["messages", "message_stats", "suppressions", "send_counts", "campaign_recipients", "campaigns", "subscribers"].map(
+        (table) => env.DB.prepare(`DELETE FROM ${table}`),
+      ),
+      env.DB.prepare("DELETE FROM connections WHERE id != 'outbox-default'"),
+    ]);
+  });
+  afterEach(() => clearTestAdapters());
+
+  it("repeats a mail whose reply got lost under the same key, so nobody gets it twice", async () => {
+    const provider = new Provider();
+    let losing = true;
+    await connect({}, (msgs, key) => {
+      const res = provider.take(key, msgs);
+      return losing ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(2);
+    for (let i = 0; i < 6; i++) await round();
+    losing = false;
+    expect(await round()).toMatchObject({ sent: 2, status: "sent" });
+    expect(provider.requests.length).toBe(14);
+    expect(provider.mailbox.sort()).toEqual([mail(0), mail(1)]);
+    expect(await messageRows()).toEqual([0, 1].map((i) => ({ to_address: mail(i), status: "handed", attempts: 7 })));
+    await expectStatsToMatch();
+  });
+
+  it("repeats a whole batch under the same key, and never mails anybody twice when somebody has left it", async () => {
+    const provider = new Provider();
+    const lose = new Set([0, 1]);
+    let request = 0;
+    await connect({ batchSize: 100 }, (msgs, key) => {
+      const res = provider.take(key, msgs);
+      return lose.has(request++) ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(9);
+    // Rounds of 6: batches of 3. The first is taken but its reply is lost, which also ends the round.
+    expect(await round(6)).toMatchObject({ attempted: 3, failed: 3, sent: 0, remaining: 9 });
+    expect(await round(6)).toMatchObject({ attempted: 3, failed: 3 });
+    expect(await round(6)).toMatchObject({ sent: 6 });
+    const [first, second] = provider.requests;
+    expect(provider.requests.filter((r) => r.key === first!.key || r.key === second!.key).length).toBe(3);
+
+    // The second batch is still open. One of its people leaves, so the same key now carries other content.
+    await env.DB.prepare("UPDATE subscribers SET status = 'unsubscribed' WHERE email = ?").bind(second!.to[0]!).run();
+    expect(await round(6)).toMatchObject({ attempted: 2, sent: 0, skipped: 1, status: "sent" });
+    expect(provider.mailbox.length).toBe(9);
+    expect(new Set(provider.mailbox).size).toBe(9);
+    expect(await people()).toEqual({ handed: 6, skipped: 1, unknown: 2 });
+    await expectStatsToMatch();
+  });
+
+  it("gives up after 23 hours without blocking the address", async () => {
+    await connect({}, (msgs) => msgs.map(() => down));
+    await seedCampaign(1);
+    const start = Date.now();
+    for (let hour = 0; hour <= 22; hour++) expect((await round(undefined, start + hour * HOUR)).status).toBe("sending");
+    expect(await round(undefined, start + 23 * HOUR + 60_000)).toMatchObject({ attempted: 0, status: "sent" });
+    expect(await people()).toEqual({ failed: 1 });
+    expect(await messageRows()).toEqual([{ to_address: mail(0), status: "failed", attempts: 23 }]);
+    expect(await isSuppressed(env, mail(0))).toBe(false);
+  });
+
+  it("does not let addresses that keep failing hold up the others", async () => {
+    const provider = new Provider();
+    const bad = new Set(Array.from({ length: 8 }, (_, i) => mail(i)));
+    await connect({}, (msgs, key) => (bad.has(msgs[0]!.to) ? [down] : provider.take(key, msgs)));
+    await seedCampaign(20);
+    for (let i = 0; i < 9; i++) await round(4);
+    expect(provider.mailbox.length).toBe(12);
+    expect(await people()).toEqual({ handed: 12, queued: 8 });
+
+    // Among themselves they take turns: the one that recovers gets its mail.
+    bad.delete(mail(7));
+    for (let i = 0; i < 4; i++) await round(4);
+    expect(provider.mailbox).toContain(mail(7));
+    await expectStatsToMatch();
+  });
+
+  it("stops the round when the provider is down and leaves the others untouched", async () => {
+    const provider = new Provider();
+    let up = false;
+    await connect({ idempotency: false }, (msgs, key) => (up ? provider.take(key, msgs) : msgs.map(() => down)));
+    await seedCampaign(20);
+    expect(await round()).toMatchObject({ attempted: 5, failed: 5, remaining: 15, status: "sending" });
+    expect((await messageRows()).length).toBe(5);
+    await expectStatsToMatch();
+    up = true;
+    expect(await round()).toMatchObject({ sent: 15, status: "sent" });
+    await expectStatsToMatch();
+  });
+
+  it.each([1, 20])("waits while the provider refuses the key, for days, and then reaches everybody (batches of %i)", async (batchSize) => {
+    const provider = new Provider();
+    let keyWorks = false;
+    await connect({ idempotency: false, batchSize }, (msgs) =>
+      keyWorks ? provider.take(undefined, msgs) : msgs.map(() => badKey),
+    );
+    await seedCampaign(30);
+    const start = Date.now();
+    for (let day = 0; day < 4; day++) {
+      expect(await round(undefined, start + day * 24 * HOUR)).toMatchObject({ sent: 0, remaining: 30, status: "sending" });
+    }
+    keyWorks = true;
+    expect(await round(undefined, start + 96 * HOUR)).toMatchObject({ sent: 30, status: "sent" });
+    expect(new Set(provider.mailbox).size).toBe(30);
+    expect(provider.mailbox.length).toBe(30);
+    expect(await people()).toEqual({ handed: 30 });
+    await expectStatsToMatch();
+  });
+
+  it("leaves people alone whose mail was under way when the server stopped", async () => {
+    const provider = new Provider();
+    await connect({}, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(2);
+    await expect(sendCampaignBatch(env, "default", CAMPAIGN, { simulateCrashAfterSend: true })).rejects.toThrow();
+    expect(await round()).toMatchObject({ attempted: 0, remaining: 2, status: "sending" });
+    await recoverStaleSending(env, { staleMs: 0, nowMs: Date.now() + 10_000 });
+    expect(await round()).toMatchObject({ attempted: 0, remaining: 0, status: "sent" });
+    expect(provider.requests.length).toBe(2);
+    expect(await people()).toEqual({ unknown: 2 });
+  });
+
+  it("Resend and Unsent: the key of the batch is sent, and a used key counts as taken", async () => {
+    const keys: (string | null)[] = [];
+    let reply = { status: 409, body: { name: "invalid_idempotent_request", message: "used" } as object };
+    const conn = {
+      id: "c", adapter: "resend", settings: {}, secrets: { api_key: "re_test" },
+      fetch: async (_url: RequestInfo | URL, init?: RequestInit) => {
+        keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+        return Response.json(reply.body, { status: reply.status });
+      },
+    } as unknown as Parameters<NonNullable<Adapter["sendBatch"]>>[0];
+    const msgs = [1, 2].map((i) => ({ to: mail(i), from: "a@example.com", subject: "s", html: "h", text: "t", idempotency_key: `k${i}` }));
+    expect(await resendAdapter.sendBatch!(conn, msgs, { idempotencyKey: "k1:batch" })).toMatchObject([
+      { retryable: false, already_accepted: true },
+      { retryable: false, already_accepted: true },
+    ]);
+    reply = { status: 409, body: { name: "concurrent_idempotent_requests" } };
+    expect((await resendAdapter.sendBatch!(conn, msgs.slice(1), { idempotencyKey: "k1:batch" }))[0]).toMatchObject({ retryable: true });
+    expect(keys).toEqual(["k1:batch", "k1:batch"]);
+    expect(mapUnsentError(409, { code: "idempotency_key_conflict" })).toMatchObject({ retryable: false, already_accepted: true });
+  });
+});

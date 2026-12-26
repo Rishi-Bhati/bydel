@@ -289,39 +289,103 @@ export interface CampaignBatchCandidate {
   sub_status: string | null;
   is_suppressed: number;
   is_topic_opted_out: number;
+  /** The earlier, failed try. Null for a first try. A retry reuses this message and its idempotency key. */
+  retry: CampaignRetryState | null;
 }
 
-/** Single-query fetch of pending campaign recipients with subscriber, suppression, and topic opt-out state. */
+export interface CampaignRetryState {
+  idempotencyKey: string;
+  createdAt: string;
+  updatedAt: string;
+  error: string | null;
+  /** First message of the batch request this one was sent in (all of them share `createdAt`). */
+  groupId: string;
+}
+
+interface CandidateSqlRow extends Omit<CampaignBatchCandidate, "retry"> {
+  m_key: string | null;
+  m_created_at: string | null;
+  m_updated_at: string | null;
+  m_error: string | null;
+  m_group: string | null;
+}
+
+/**
+ * The next recipients of a campaign, with subscriber, suppression and topic opt-out state.
+ * `fresh`: not tried yet on this connection. `retries`: the last try failed and may be repeated, longest ago first.
+ * Somebody whose message is still `sending` is in neither list: another round, or stale recovery (7.6), decides.
+ */
 export async function fetchCampaignBatchCandidates(
   env: Env,
-  projectId: string,
-  campaignId: string,
-  categoryId: string,
-  limit: number,
-): Promise<CampaignBatchCandidate[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT
-       r.subscriber_id,
+  input: {
+    projectId: string;
+    campaignId: string;
+    categoryId: string;
+    connectionId: string;
+    freshLimit: number;
+    retryLimit: number;
+  },
+): Promise<{ fresh: CampaignBatchCandidate[]; retries: CampaignBatchCandidate[] }> {
+  const { projectId, campaignId, categoryId, connectionId } = input;
+  const columns = `r.subscriber_id,
        r.message_id,
        s.email,
        s.name,
        s.status AS sub_status,
        CASE WHEN sup.email IS NOT NULL THEN 1 ELSE 0 END AS is_suppressed,
-       CASE WHEN st.subscriber_id IS NOT NULL THEN 1 ELSE 0 END AS is_topic_opted_out
-     FROM campaign_recipients r
-     LEFT JOIN subscribers s ON s.project_id = r.project_id AND s.id = r.subscriber_id
+       CASE WHEN st.subscriber_id IS NOT NULL THEN 1 ELSE 0 END AS is_topic_opted_out`;
+  const joins = `LEFT JOIN subscribers s ON s.project_id = r.project_id AND s.id = r.subscriber_id
      LEFT JOIN suppressions sup ON sup.email = s.email
      LEFT JOIN subscriber_topics st
        ON st.project_id = r.project_id
       AND st.subscriber_id = r.subscriber_id
-      AND st.category_id = ?
-     WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued'
-     ORDER BY r.rowid
-     LIMIT ?`,
-  )
-    .bind(categoryId, projectId, campaignId, limit)
-    .all<CampaignBatchCandidate>();
-  const rows = ((results ?? []) as CampaignBatchCandidate[]).map((r) => ({ ...r }));
+      AND st.category_id = ?`;
+  const [freshRes, retryRes] = await env.DB.batch<CandidateSqlRow>([
+    // A failed try on another connection counts as none: its idempotency key means nothing to this one.
+    env.DB.prepare(
+      `SELECT ${columns}
+       FROM campaign_recipients r
+       LEFT JOIN messages m ON m.id = r.message_id
+       ${joins}
+       WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued'
+         AND (m.id IS NULL OR (m.status = 'failed' AND m.connection_id <> ?))
+       ORDER BY r.rowid
+       LIMIT ?`,
+    ).bind(categoryId, projectId, campaignId, connectionId, input.freshLimit),
+    // Starts from the failed messages (few) instead of every queued recipient.
+    env.DB.prepare(
+      `SELECT ${columns},
+         m.idempotency_key AS m_key, m.created_at AS m_created_at, m.updated_at AS m_updated_at, m.error AS m_error,
+         (SELECT g.id FROM messages g WHERE g.campaign_id = m.campaign_id AND g.created_at = m.created_at
+          ORDER BY g.rowid LIMIT 1) AS m_group
+       FROM messages m
+       CROSS JOIN campaign_recipients r
+         ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id AND r.subscriber_id = m.subscriber_id
+        AND r.message_id = m.id AND r.status = 'queued'
+       ${joins}
+       WHERE m.status = 'failed' AND +m.campaign_id = ? AND +m.project_id = ? AND +m.connection_id = ?
+       ORDER BY m.updated_at, m.created_at, m.rowid
+       LIMIT ?`,
+    ).bind(categoryId, campaignId, projectId, connectionId, input.retryLimit),
+  ]);
+  const toCandidate = (row: CandidateSqlRow): CampaignBatchCandidate => {
+    const { m_key, m_created_at, m_updated_at, m_error, m_group, ...rest } = row;
+    return {
+      ...rest,
+      retry: m_key && m_created_at && row.message_id
+        ? {
+            idempotencyKey: m_key,
+            createdAt: m_created_at,
+            updatedAt: m_updated_at ?? m_created_at,
+            error: m_error,
+            groupId: m_group ?? row.message_id,
+          }
+        : null,
+    };
+  };
+  const fresh = (freshRes?.results ?? []).map(toCandidate);
+  const retries = (retryRes?.results ?? []).map(toCandidate);
+  const rows = [...fresh, ...retries];
 
   // Also check hash-only suppressions (`suppression_hashes`, migration 0019) for any row
   // not already flagged by `suppressions`, so erased addresses can never receive campaign mail.
@@ -362,7 +426,36 @@ export async function fetchCampaignBatchCandidates(
     }
   }
 
-  return rows;
+  return { fresh, retries };
+}
+
+/** Give up on recipients whose tries went on for too long: they become `failed`, nobody is suppressed. */
+export async function giveUpCampaignRecipients(
+  env: Env,
+  projectId: string,
+  campaignId: string,
+  subscriberIds: string[],
+): Promise<void> {
+  const stmt = env.DB.prepare(
+    `UPDATE campaign_recipients SET status = 'failed'
+     WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status = 'queued'`,
+  );
+  await runBatched(env.DB, subscriberIds.map((id) => stmt.bind(projectId, campaignId, id)));
+}
+
+/** Recipients left `queued` although their message has an outcome (a crash between two writes) take that outcome. */
+export async function settleCampaignRecipients(env: Env, projectId: string, campaignId: string): Promise<void> {
+  const outcome = `(SELECT CASE m.status
+       WHEN 'unknown' THEN 'unknown' WHEN 'bounced' THEN 'failed' WHEN 'complained' THEN 'failed'
+       WHEN 'outbox' THEN 'sent' WHEN 'delivered' THEN 'sent' WHEN 'sent' THEN 'sent'
+       WHEN 'handed' THEN 'handed' WHEN 'queued' THEN 'handed' END
+     FROM messages m WHERE m.id = campaign_recipients.message_id)`;
+  await env.DB.prepare(
+    `UPDATE campaign_recipients SET status = ${outcome}
+     WHERE project_id = ? AND campaign_id = ? AND status = 'queued' AND ${outcome} IS NOT NULL`,
+  )
+    .bind(projectId, campaignId)
+    .run();
 }
 
 /** Pre-send 7.6 batch write: mark skipped, set campaign sending, insert all 'sending' messages + rollup delta. */
@@ -374,7 +467,7 @@ export async function prepareCampaignBatchSending(
     categoryId: string;
     connectionId: string;
     skippedSubscriberIds: string[];
-    messages: NewSendingMessage[];
+    messages: (NewSendingMessage & { retry?: boolean })[];
     at: string;
   },
 ): Promise<void> {
@@ -411,8 +504,22 @@ export async function prepareCampaignBatchSending(
        WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
     );
 
+    // A retry keeps its row, id and idempotency key (and its `created_at`, which times the retries).
+    const retryMsg = env.DB.prepare(
+      `UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL,
+         sender_id = ?, to_address = ?, to_domain = ?, subject = ?, updated_at = ?
+       WHERE id = ?`,
+    );
+
+    const deltas = new StatsDeltas();
     for (const m of input.messages) {
       const to = m.toAddress.trim().toLowerCase();
+      deltas.add(m.createdAt, "sending", 1);
+      if (m.retry) {
+        deltas.add(m.createdAt, "failed", -1);
+        stmts.push(retryMsg.bind(m.senderId, to, emailDomain(to), m.subject, input.at, m.id));
+        continue;
+      }
       stmts.push(
         insMsg.bind(
           m.id,
@@ -435,30 +542,45 @@ export async function prepareCampaignBatchSending(
       }
     }
 
-    const bucket = bucketHour(input.at);
-    stmts.push(
-      statsDeltaStmt(
-        env.DB,
-        bucket,
-        input.projectId,
-        input.categoryId,
-        input.connectionId,
-        "sending",
-        input.messages.length,
-      ),
-    );
+    stmts.push(...deltas.statements(env.DB, input));
   }
 
   await runBatched(env.DB, stmts);
+}
+
+/** Adds up `message_stats` changes per hour and status, so a batch writes one row for each. */
+class StatsDeltas {
+  private readonly sums = new Map<string, { bucket: string; status: MessageStatus; n: number }>();
+
+  add(createdAt: string, status: MessageStatus, n: number): void {
+    const bucket = bucketHour(createdAt);
+    const key = `${bucket}|${status}`;
+    const sum = this.sums.get(key);
+    if (sum) sum.n += n;
+    else this.sums.set(key, { bucket, status, n });
+  }
+
+  statements(
+    db: D1Database,
+    scope: { projectId: string; categoryId: string; connectionId: string },
+  ): D1PreparedStatement[] {
+    return [...this.sums.values()]
+      .filter((sum) => sum.n !== 0)
+      .map((sum) =>
+        statsDeltaStmt(db, sum.bucket, scope.projectId, scope.categoryId, scope.connectionId, sum.status, sum.n),
+      );
+  }
 }
 
 export interface CampaignSendOutcomeItem {
   messageId: string;
   subscriberId: string;
   toAddress: string;
+  /** `created_at` of the message: the hour its statistics count in. */
+  createdAt: string;
   ok: boolean;
-  newStatus: "handed" | "outbox" | "failed";
-  recipientStatus: "handed" | "sent" | "failed" | "queued";
+  newStatus: "handed" | "outbox" | "failed" | "unknown";
+  recipientStatus: "handed" | "sent" | "failed" | "queued" | "unknown";
   remoteId?: string | null;
   error?: string | null;
   permanentFailure?: boolean;
@@ -472,13 +594,15 @@ export async function finishCampaignBatchSend(
     campaignId: string;
     categoryId: string;
     connectionId: string;
-    createdAt: string;
     finishedAt: string;
     outcomes: CampaignSendOutcomeItem[];
+    /** Prepared, but the round stopped before their turn: put back as if they had not been picked. */
+    untried?: { messageId: string; subscriberId: string; createdAt: string; retry: CampaignRetryState | null }[];
     latencyMs?: number;
   },
 ): Promise<void> {
-  if (!input.outcomes.length) return;
+  const untried = input.untried ?? [];
+  if (!input.outcomes.length && !untried.length) return;
   const stmts: D1PreparedStatement[] = [];
   const updMsg = env.DB.prepare(
     `UPDATE messages
@@ -492,50 +616,37 @@ export async function finishCampaignBatchSend(
   );
 
   let okCount = 0;
-  let handedCount = 0;
-  let outboxCount = 0;
-  let failedCount = 0;
+  const deltas = new StatsDeltas();
 
   for (const o of input.outcomes) {
     const handedAt = o.ok ? input.finishedAt : null;
     stmts.push(updMsg.bind(o.newStatus, o.remoteId ?? null, o.error ?? null, handedAt, input.finishedAt, o.messageId));
     stmts.push(updRec.bind(o.recipientStatus, input.projectId, input.campaignId, o.subscriberId));
-    if (o.ok) {
-      okCount += 1;
-      if (o.newStatus === "outbox") outboxCount += 1;
-      else handedCount += 1;
-    } else {
-      failedCount += 1;
-    }
+    deltas.add(o.createdAt, "sending", -1);
+    deltas.add(o.createdAt, o.newStatus, 1);
+    if (o.ok) okCount += 1;
   }
 
-  const bucket = bucketHour(input.createdAt);
-  stmts.push(
-    statsDeltaStmt(
-      env.DB,
-      bucket,
-      input.projectId,
-      input.categoryId,
-      input.connectionId,
-      "sending",
-      -input.outcomes.length,
-    ),
-  );
-  if (handedCount > 0) {
-    stmts.push(
-      statsDeltaStmt(env.DB, bucket, input.projectId, input.categoryId, input.connectionId, "handed", handedCount),
+  if (untried.length) {
+    const unlink = env.DB.prepare(
+      `UPDATE campaign_recipients SET message_id = NULL
+       WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND message_id = ?`,
     );
-  }
-  if (outboxCount > 0) {
-    stmts.push(
-      statsDeltaStmt(env.DB, bucket, input.projectId, input.categoryId, input.connectionId, "outbox", outboxCount),
+    const drop = env.DB.prepare(`DELETE FROM messages WHERE id = ? AND status = 'sending'`);
+    const putBack = env.DB.prepare(
+      `UPDATE messages SET status = 'failed', attempts = attempts - 1, error = ?, updated_at = ? WHERE id = ?`,
     );
+    for (const u of untried) {
+      deltas.add(u.createdAt, "sending", -1);
+      if (u.retry) {
+        deltas.add(u.createdAt, "failed", 1);
+        stmts.push(putBack.bind(u.retry.error, u.retry.updatedAt, u.messageId));
+      } else {
+        stmts.push(unlink.bind(input.projectId, input.campaignId, u.subscriberId, u.messageId), drop.bind(u.messageId));
+      }
+    }
   }
-  if (failedCount > 0) {
-    stmts.push(
-      statsDeltaStmt(env.DB, bucket, input.projectId, input.categoryId, input.connectionId, "failed", failedCount),
-    );
-  }
+  stmts.push(...deltas.statements(env.DB, input));
 
   if (okCount > 0) {
     const day = input.finishedAt.slice(0, 10);

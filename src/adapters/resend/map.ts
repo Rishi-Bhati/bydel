@@ -92,6 +92,14 @@ export function mapResendError(status: number, body: ResendErrorBody | null): Se
     };
   }
 
+  // The first request with this key is still running, or it went through with other content.
+  if (status === 409 && body?.name === "concurrent_idempotent_requests") {
+    return { ok: false, code: body.name, message, retryable: true };
+  }
+  if (status === 409 && body?.name === "invalid_idempotent_request") {
+    return { ok: false, code: body.name, message, retryable: false, already_accepted: true };
+  }
+
   const isRecipientFailure =
     (status === 400 || status === 422) &&
     PERMANENT_RECIPIENT_RE.test(rawMessage) &&

@@ -13,6 +13,7 @@ import {
   finishMessageSend,
   getInstance,
   getMessageByIdempotencyKey,
+  giveUpCampaignRecipients,
   isSuppressed,
   listStaleSendingMessages,
   markMessageRetrySending,
@@ -20,6 +21,9 @@ import {
   normalizeEmail,
   prepareCampaignBatchSending,
   scope,
+  settleCampaignRecipients,
+  type CampaignBatchCandidate,
+  type CampaignRetryState,
   type CampaignRow,
   type CampaignSendOutcomeItem,
   type MessageRow,
@@ -44,7 +48,15 @@ import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
 
 const ALLOWLISTED_HEADERS = new Set(["list-unsubscribe", "list-unsubscribe-post", "list-id"]);
 const DEFAULT_STALE_SENDING_MS = 5 * 60_000;
-const MAX_RETRY_ATTEMPTS = 5;
+/**
+ * How long a campaign message is tried again. Resend and Unsent remember an idempotency key for 24 hours; after that
+ * a retry could reach somebody twice.
+ */
+const CAMPAIGN_RETRY_WINDOW_MS = 23 * 60 * 60_000;
+/** A round stops after this many retryable failures in a row: the provider is down, not the addresses. */
+const MAX_FAILURES_IN_A_ROW = 5;
+/** Codes that say the provider took nothing, so repeating is safe on any adapter. */
+const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited"]);
 
 export type OutboxPersistHook = (env: Env, projectId: string, entries: OutboxInsert[]) => Promise<void>;
 
@@ -554,6 +566,34 @@ export interface CampaignBatchOutcome {
 }
 
 /**
+ * Pick this round's recipients. Repeats get at most half the round while others still wait for their first try, so
+ * addresses that keep failing cannot hold up the rest. For a batch provider with idempotency keys the repeat of a batch
+ * is all or nothing: the key stands for the whole batch, so sending part of it would lose the other part.
+ */
+export function pickCampaignRound(
+  fresh: CampaignBatchCandidate[],
+  retries: CampaignBatchCandidate[],
+  limit: number,
+  opts: { wholeBatches: boolean },
+): { fresh: CampaignBatchCandidate[]; retryBatches: CampaignBatchCandidate[][] } {
+  const batches: CampaignBatchCandidate[][] = [];
+  for (const row of retries) {
+    const last = batches[batches.length - 1];
+    if (opts.wholeBatches && last && last[0]!.retry!.groupId === row.retry!.groupId) last.push(row);
+    else batches.push([row]);
+  }
+  let room = Math.max(Math.floor(limit / 2), limit - fresh.length);
+  const retryBatches: CampaignBatchCandidate[][] = [];
+  for (const batch of batches) {
+    if (batch.length > room) continue;
+    retryBatches.push(batch);
+    room -= batch.length;
+  }
+  const used = retryBatches.reduce((n, batch) => n + batch.length, 0);
+  return { fresh: fresh.slice(0, limit - used), retryBatches };
+}
+
+/**
  * Send one batched slice of a queued/sending campaign.
  * Uses single-query recipient JOIN + chunked D1 batches so thousands of messages
  * complete well within Workers CPU limits with zero N+1 queries.
@@ -713,12 +753,40 @@ export async function sendCampaignBatch(
     };
   }
 
-  // Single JOIN query for recipients + subscriber + suppressions + topic opt-outs (zero N+1!).
-  const candidates = await fetchCampaignBatchCandidates(env, projectId, campaignId, campaign.category_id, limit);
+  const connectionId = target.connectionRow.id;
+  const batchSize = Math.max(1, target.adapter.capabilities.batchSize);
+  const useBatches = batchSize > 1 && Boolean(target.adapter.sendBatch);
+  const wholeBatches = useBatches && target.adapter.capabilities.idempotency;
 
-  if (!candidates.length) {
+  // JOIN queries for recipients + subscriber + suppressions + topic opt-outs (zero N+1!).
+  const retryLimit = limit + batchSize + 1;
+  const found = await fetchCampaignBatchCandidates(env, {
+    projectId,
+    campaignId,
+    categoryId: campaign.category_id,
+    connectionId,
+    freshLimit: limit,
+    retryLimit,
+  });
+  if (wholeBatches && found.retries.length === retryLimit) {
+    // The query may have cut the last batch in two.
+    const cut = found.retries[retryLimit - 1]!.retry!.groupId;
+    found.retries = found.retries.filter((row) => row.retry!.groupId !== cut);
+  }
+  // A refused key does not run out: the provider took nothing, and the operator has to fix it first.
+  const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
+  const isOver = (row: CampaignBatchCandidate) =>
+    row.retry!.createdAt < cutoff && !row.retry!.error?.startsWith("bad_credentials");
+  await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
+  found.retries = found.retries.filter((row) => !isOver(row));
+  const round = pickCampaignRound(found.fresh, found.retries, limit, { wholeBatches });
+
+  if (!round.fresh.length && !round.retryBatches.length) {
+    // Nobody to send to now. Somebody may still wait: for stale recovery, or for a round with more room.
+    await settleCampaignRecipients(env, projectId, campaignId);
     const counts = await db.getCampaignRecipientCounts(campaignId);
-    await db.setCampaignStatus(campaignId, "sent", now(), {
+    const status: CampaignRow["status"] = counts.left > 0 ? "sending" : "sent";
+    await db.setCampaignStatus(campaignId, status, now(), {
       sent: counts.sent,
       failed: counts.failed,
     });
@@ -730,8 +798,8 @@ export async function sendCampaignBatch(
       sent: 0,
       failed: 0,
       skipped: 0,
-      remaining: 0,
-      status: "sent",
+      remaining: counts.left,
+      status,
       cappedByDailyLimit: false,
     };
   }
@@ -742,16 +810,19 @@ export async function sendCampaignBatch(
   const batchCreatedAt = now();
   const startedMs = Date.now();
 
-  const skippedIds: string[] = [];
-  const toSend: {
+  interface CampaignSendItem {
     subscriberId: string;
     messageId: string;
     to: string;
     outgoing: OutgoingMessage;
-    newMsg: NewSendingMessage;
-  }[] = [];
+    newMsg: NewSendingMessage & { retry?: boolean };
+    retry: CampaignRetryState | null;
+  }
+  const skippedIds: string[] = [];
+  const freshItems: CampaignSendItem[] = [];
+  const retryItems: CampaignSendItem[] = [];
 
-  for (const row of candidates) {
+  for (const row of [...round.fresh, ...round.retryBatches.flat()]) {
     const email = normalizeEmail(row.email);
     const singleErr = email ? checkTransactionalSingleRecipient(email) : null;
     const isOptedOut = target.categoryType === "topic" && row.is_topic_opted_out === 1;
@@ -792,8 +863,10 @@ export async function sendCampaignBatch(
     });
     const rendered = { subject: subjectLine, html: renderedLayout.html, text: renderedLayout.text };
 
-    const msgId = uuid();
-    const idempotencyKey = buildIdempotencyKey(instanceId, projectId, campaign.category_id, msgId);
+    // A retry is the same mail: same id, same key. The provider may have taken it although its reply got lost.
+    const msgId = row.retry && row.message_id ? row.message_id : uuid();
+    const idempotencyKey =
+      row.retry?.idempotencyKey ?? buildIdempotencyKey(instanceId, projectId, campaign.category_id, msgId);
     const headers = listUnsubscribeHeaders(unsubUrl, target.unsubscribeMailto);
 
     const outgoing: OutgoingMessage = {
@@ -814,12 +887,14 @@ export async function sendCampaignBatch(
       },
     };
 
-    toSend.push({
+    (row.retry ? retryItems : freshItems).push({
       subscriberId: row.subscriber_id,
       messageId: msgId,
       to: email,
       outgoing,
+      retry: row.retry,
       newMsg: {
+        ...(row.retry ? { retry: true } : {}),
         id: msgId,
         projectId,
         categoryId: campaign.category_id,
@@ -830,10 +905,39 @@ export async function sendCampaignBatch(
         idempotencyKey,
         toAddress: email,
         subject: rendered.subject,
-        createdAt: batchCreatedAt,
+        createdAt: row.retry?.createdAt ?? batchCreatedAt,
       },
     });
   }
+
+  // One request each. First tries go first, so repeats that keep failing cannot stop the round before them.
+  const requests: { key?: string; items: CampaignSendItem[] }[] = [];
+  if (!useBatches) {
+    for (const item of [...freshItems, ...retryItems]) requests.push({ items: [item] });
+  } else if (!wholeBatches) {
+    const items = [...freshItems, ...retryItems];
+    for (let i = 0; i < items.length; i += batchSize) requests.push({ items: items.slice(i, i + batchSize) });
+  } else {
+    // At most half a round per batch, so that a repeat fits next to first tries. `created_at` tells batches apart.
+    const size = Math.max(1, Math.min(batchSize, Math.floor(limit / 2)));
+    for (let i = 0; i < freshItems.length; i += size) {
+      const items = freshItems.slice(i, i + size);
+      const createdAt = new Date(Date.parse(batchCreatedAt) + requests.length).toISOString();
+      for (const item of items) item.newMsg.createdAt = createdAt;
+      requests.push({ key: `${items[0]!.outgoing.idempotency_key}:batch`, items });
+    }
+    const repeats = new Map<string, CampaignSendItem[]>();
+    for (const item of retryItems) {
+      const items = repeats.get(item.retry!.groupId);
+      if (items) items.push(item);
+      else repeats.set(item.retry!.groupId, [item]);
+    }
+    for (const [groupId, items] of repeats) {
+      const key = buildIdempotencyKey(instanceId, projectId, campaign.category_id, groupId);
+      requests.push({ key: `${key}:batch`, items });
+    }
+  }
+  const toSend = requests.flatMap((request) => request.items);
 
   // Pre-send 7.6 guard write (skipped + 'sending' messages + message_stats delta) in chunked D1 batches.
   await prepareCampaignBatchSending(env, {
@@ -848,46 +952,37 @@ export async function sendCampaignBatch(
 
   let sent = 0;
   let failed = 0;
+  let attempted = 0;
 
   if (toSend.length) {
-    // Send via sendBatch when batchSize > 1, otherwise send() per item.
     const results: AdapterSendResult[] = [];
-    const batchSize = Math.max(1, target.adapter.capabilities.batchSize);
+    let failuresInARow = 0;
 
-    if (batchSize > 1 && target.adapter.sendBatch) {
-      for (let i = 0; i < toSend.length; i += batchSize) {
-        const chunk = toSend.slice(i, i + batchSize);
-        try {
-          const chunkResults = await target.adapter.sendBatch(
-            runtimeConn,
-            chunk.map((c) => c.outgoing),
-          );
-          for (let j = 0; j < chunk.length; j++) {
-            results.push(
-              chunkResults[j] ?? { ok: false, code: "missing_batch_result", message: "No result returned", retryable: true },
-            );
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "batch send threw";
-          for (let j = 0; j < chunk.length; j++) {
-            results.push({ ok: false, code: "adapter_error", message: msg, retryable: true });
-          }
-        }
+    for (const { key, items } of requests) {
+      let part: AdapterSendResult[];
+      try {
+        part = useBatches
+          ? await target.adapter.sendBatch!(
+              runtimeConn,
+              items.map((item) => item.outgoing),
+              key ? { idempotencyKey: key } : {},
+            )
+          : [await target.adapter.send(runtimeConn, items[0]!.outgoing)];
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "send threw";
+        part = items.map(() => ({ ok: false, code: "adapter_error", message, retryable: true }));
       }
-    } else {
-      for (const item of toSend) {
-        try {
-          results.push(await target.adapter.send(runtimeConn, item.outgoing));
-        } catch (err) {
-          results.push({
-            ok: false,
-            code: "adapter_error",
-            message: err instanceof Error ? err.message : "send threw",
-            retryable: true,
-          });
-        }
+      for (let j = 0; j < items.length; j++) {
+        const res = part[j] ?? { ok: false, code: "missing_batch_result", message: "No result returned", retryable: true };
+        results.push(res);
+        failuresInARow = !res.ok && res.retryable ? failuresInARow + 1 : 0;
       }
+      // Provider down, or it refuses the key: the others keep their place instead of failing too.
+      const wholeBatchDown = items.length > 1 && failuresInARow >= items.length;
+      const refused = results.slice(-items.length).every((res) => !res.ok && res.code === "bad_credentials");
+      if (refused || wholeBatchDown || failuresInARow >= MAX_FAILURES_IN_A_ROW) break;
     }
+    attempted = results.length;
 
     if (opts.simulateCrashAfterSend) {
       throw new Error("simulated_crash_after_send");
@@ -900,7 +995,7 @@ export async function sendCampaignBatch(
     const outcomes: CampaignSendOutcomeItem[] = [];
     const permanentFailEmails: string[] = [];
 
-    for (let i = 0; i < toSend.length; i++) {
+    for (let i = 0; i < results.length; i++) {
       const item = toSend[i]!;
       const res = results[i]!;
       if (res.ok) {
@@ -909,6 +1004,7 @@ export async function sendCampaignBatch(
           messageId: item.messageId,
           subscriberId: item.subscriberId,
           toAddress: item.to,
+          createdAt: item.newMsg.createdAt,
           ok: true,
           newStatus: isOutbox ? "outbox" : "handed",
           recipientStatus: isOutbox ? "sent" : "handed",
@@ -932,14 +1028,18 @@ export async function sendCampaignBatch(
       } else {
         failed += 1;
         const errStr = [res.code, res.message].filter(Boolean).join(": ") || "send_failed";
-        const canRetry = Boolean(res.retryable) && target.adapter.capabilities.idempotency && MAX_RETRY_ATTEMPTS > 1;
+        // The first try went through after all, its reply got lost. Do not send again (7.6).
+        const takenBefore = Boolean(res.already_accepted && item.retry);
+        const canRetry =
+          NOT_TAKEN_CODES.has(res.code ?? "") || (Boolean(res.retryable) && target.adapter.capabilities.idempotency);
         outcomes.push({
           messageId: item.messageId,
           subscriberId: item.subscriberId,
           toAddress: item.to,
+          createdAt: item.newMsg.createdAt,
           ok: false,
-          newStatus: "failed",
-          recipientStatus: canRetry ? "queued" : "failed",
+          newStatus: takenBefore ? "unknown" : "failed",
+          recipientStatus: takenBefore ? "unknown" : canRetry ? "queued" : "failed",
           remoteId: null,
           error: errStr,
           permanentFailure: res.permanent_recipient_failure,
@@ -958,9 +1058,14 @@ export async function sendCampaignBatch(
       campaignId,
       categoryId: campaign.category_id,
       connectionId: target.connectionRow.id,
-      createdAt: batchCreatedAt,
       finishedAt,
       outcomes,
+      untried: toSend.slice(results.length).map((item) => ({
+        messageId: item.messageId,
+        subscriberId: item.subscriberId,
+        createdAt: item.newMsg.createdAt,
+        retry: item.retry,
+      })),
       latencyMs,
     });
 
@@ -980,7 +1085,7 @@ export async function sendCampaignBatch(
     campaignId,
     projectId,
     connectionId: target.connectionRow.id,
-    attempted: toSend.length,
+    attempted,
     sent,
     failed,
     skipped: skippedIds.length,

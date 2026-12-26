@@ -100,6 +100,8 @@ export interface SendResult {
   retryable?: boolean;
   /** True when the address itself was refused (hard bounce at send time): suppress it. */
   permanent_recipient_failure?: boolean;
+  /** True when the service already took other content under this idempotency key: this mail must not go out again. */
+  already_accepted?: boolean;
 }
 
 export type MessageState = "handed" | "sent" | "delivered" | "bounced" | "complained" | "failed" | "deferred";
@@ -147,8 +149,12 @@ export interface Adapter {
   /** Is this from address allowed to send? */
   checkSender(conn: Connection, sender: string): Promise<CheckResult>;
   send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>;
-  /** When the service has a batch API (capabilities.batchSize > 1). Results are in input order. */
-  sendBatch?(conn: Connection, msgs: OutgoingMessage[]): Promise<SendResult[]>;
+  /**
+   * When the service has a batch API (capabilities.batchSize > 1). Results are in input order.
+   * `idempotencyKey` stands for this whole batch. It stays the same when the batch is repeated, even if somebody has
+   * left it since. With `capabilities.idempotency`, a retryable error must apply to all messages of the batch.
+   */
+  sendBatch?(conn: Connection, msgs: OutgoingMessage[], opts?: { idempotencyKey?: string }): Promise<SendResult[]>;
   /** Polling (capabilities.statusLookup). */
   status?(conn: Connection, remoteIds: string[]): Promise<StatusUpdate[]>;
   /** For pacing (capabilities.queueDepth). */

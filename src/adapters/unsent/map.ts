@@ -270,6 +270,7 @@ export function mapUnsentError(status: number, body: UnsentErrorBody | null): Se
       code: code || "idempotency_key_conflict",
       message,
       retryable: false,
+      ...(!code || code === "idempotency_key_conflict" ? { already_accepted: true } : {}),
     };
   }
 

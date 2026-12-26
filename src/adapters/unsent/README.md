@@ -20,7 +20,7 @@ Against an Unsent server implementing contract v1.1 (U1–U6):
 
 - `replyTo`: `true` (`reply_to`, U1)
 - `customHeaders`: `true` (allowlisted `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`, U1)
-- `idempotency`: `true` (`idempotency_key` in the signed JSON body)
+- `idempotency`: `true` (`idempotency_key` in the signed JSON body). Bydel repeats a newsletter mail for up to 23 hours, so keep Unsent's `IDEMPOTENCY_TTL_HOURS` at 24 (the default) or more
 - `statusLookup`: `true` (`GET /api/emails/{id}`, including provider events from U4)
 - `webhooks`: `true` (U4 HMAC-SHA256 verification via `Unsent-Webhook-Id`, `Unsent-Webhook-Timestamp`, `Unsent-Signature` with 5-minute tolerance and secret-rotation support)
 - `bounces`: `true` (`email.bounced` with `hard`/`soft` kind, `email.complained`, `email.delivered`, `email.sent`, `email.failed`, U4)

@@ -299,7 +299,11 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
   return { ok: true, remote_id: okBody.id };
 }
 
-async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<SendResult[]> {
+async function sendBatch(
+  conn: Connection,
+  msgs: OutgoingMessage[],
+  opts: { idempotencyKey?: string } = {},
+): Promise<SendResult[]> {
   if (msgs.length === 0) return [];
 
   const apiKey = conn.secrets.api_key?.trim();
@@ -317,7 +321,10 @@ async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<Sen
 
   for (let i = 0; i < msgs.length; i += RESEND_BATCH_SIZE) {
     const chunk = msgs.slice(i, i + RESEND_BATCH_SIZE);
-    const idempotencyKey = await batchIdempotencyKey(chunk);
+    const given = opts.idempotencyKey;
+    const idempotencyKey = given
+      ? (msgs.length <= RESEND_BATCH_SIZE ? given : `${given}:${i}`).slice(-256)
+      : await batchIdempotencyKey(chunk);
     const headers = resendHeaders(apiKey, {
       "Content-Type": "application/json",
       ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
