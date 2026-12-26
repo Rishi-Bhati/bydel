@@ -17,6 +17,7 @@ export function memoryStorage(initial: string | null = null): BydelStorage {
 /** Browser `localStorage` adapter, safe in restricted/SSR environments. */
 export function localStorageStorage(key = "bydel_state"): BydelStorage {
   return {
+    lock: `bydel:${key}`,
     get(): string | null {
       try {
         return globalThis.localStorage?.getItem(key) ?? null;
@@ -101,6 +102,7 @@ export function createFreshStorage(nowMs: number, uuidFn: () => string): Storage
     config_etag: null,
     config: null,
     signup_token: null,
+    signup_unanswered: false,
     queue: [],
   };
 }
@@ -160,6 +162,7 @@ export function parseAndMigrateStorage(
     config_etag: typeof parsed.config_etag === "string" ? parsed.config_etag : null,
     config: isPlainObject(parsed.config) ? (parsed.config as unknown as ProjectConfig) : null,
     signup_token: typeof parsed.signup_token === "string" ? parsed.signup_token : null,
+    signup_unanswered: parsed.signup_unanswered === true,
     queue,
   };
 

@@ -27,7 +27,8 @@ this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - A queued sign-up is no longer dropped when a network answers with its own login
-  page or a redirect. It waits for a reply from Bydel.
+  page or a redirect. It is tried ten times, over about ten hours, or sooner if the
+  app forces `sync`.
 - `HttpUrlConnectionClient` no longer follows a redirect when signing up; it returns
   the status.
 - A storage that throws, for example because the disk is full, no longer turns an

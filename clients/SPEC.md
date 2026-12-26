@@ -495,13 +495,14 @@ A client SHOULD store the `signup_token` and send it with the next sign-up. One 
 
 A client that stores the token MAY also offer `unsubscribe()` (§2.6). One that does passes `clients/fixtures/optional/08-unsubscribe.json`, and:
 
+- Stores `signup_unanswered: true` when a subscribe request ends without an answer (network error, timeout or `5xx`): it may have arrived, and its token did not. Not needed when the device was offline before the request. A later reply is about a later sign-up, so only `unsubscribe()` clears it.
 - Offers `canUnsubscribe()`: `true` with a stored token or a queued subscribe. When `false`, apps SHOULD point to the link in any email.
 
 | `unsubscribe()` | Next State | Side Effects |
 |---|---|---|
 | No token, no queued subscribe | Unchanged | No request. Returns `{ ok: false, error: "no_signup_token" }`. |
-| `200` with `"ok": true`, no queued subscribe | `never` | Clears `signup_token`, `challenge_pending` and `pre_subscribe_state`. Returns `{ ok: true }`. |
-| Any queued subscribe | `never` | As above; without a stored token, no request. Returns `{ ok: false, error: "signup_uncertain" }`: a sign-up is queued because no answer came, so it may have reached the server all the same, and its token did not arrive here. Nothing is sent again and `canUnsubscribe()` turns `false`; apps SHOULD point to the link in any email the person gets. |
+| `200` with `"ok": true`, no queued subscribe, `signup_unanswered` not set | `never` | Clears `signup_token`, `challenge_pending` and `pre_subscribe_state`. Returns `{ ok: true }`. |
+| Any queued subscribe, or `200` with `"ok": true` while `signup_unanswered` is set | `never` | As above, and clears `signup_unanswered`; without a stored token, no request. Returns `{ ok: false, error: "signup_uncertain" }`: a sign-up got no answer, so it may have reached the server all the same, and its token did not arrive here. Nothing is sent again and `canUnsubscribe()` turns `false`; apps SHOULD point to the link in any email the person gets. |
 | `400 invalid_token` | Unchanged | Clears `signup_token`. Returns the error. |
 | Anything else | Unchanged | Nothing changes and nothing is queued. Returns `{ ok: false, error, retryAfter? }`, with `network_error` for a failed request, so the app can say so and offer to try again. |
 
@@ -532,7 +533,7 @@ Clients persist a single JSON object via their `Storage` adapter:
 }
 ```
 
-`signup_token` is only used by clients that store the token (§3.6). Storage without the key is read as `null`.
+`signup_token` is only used by clients that store the token (§3.6). Storage without the key is read as `null`. Clients with `unsubscribe()` also store `signup_unanswered` (`boolean`, `false` when missing).
 
 #### Queue Item Shape
 Each entry in `queue` has:
@@ -559,7 +560,7 @@ Each entry in `queue` has:
 - `next_retry_at`: ISO-8601 UTC timestamp; item is eligible when `now >= next_retry_at`.
 - `created_at`: ISO-8601 UTC timestamp.
 
-One stored state belongs to one client object. A second one (another window, or another process of the same app) that keeps its own copy in memory writes an old token back, and signing up again then reads `pending`. In Electron, keep the client in the main process. A client MAY read the storage again before it uses it, as the TypeScript one does so that browser tabs can share `localStorage`.
+One stored state belongs to one client object. A second one (another window, or another process of the same app) that keeps its own copy in memory writes an old token back, and signing up again then reads `pending`. In Electron, keep the client in the main process. A client MAY read the storage again before it uses it, as the TypeScript one does so that browser tabs can share `localStorage`. It then also needs a lock around each call (Web Locks there), or two tabs send the same queued sign-up.
 
 When writing fails (a full disk, for example), the last good state MUST stay in the storage, and a sign-up the server accepted MUST NOT turn into an error: go on with the state in memory.
 

@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
-- `bydel.unsubscribe()` and `bydel.canUnsubscribe()`: end the sign-up made from this app, confirmed or not, without asking for the email address. Needs a Bydel server that sends `signup_token`; with an older one `canUnsubscribe()` stays `false`. It also works while the project is paused or archived. When the last sign-up got no answer it returns `signup_uncertain`: it may have arrived, so point the person to the link in the email.
+- `bydel.unsubscribe()` and `bydel.canUnsubscribe()`: end the sign-up made from this app, confirmed or not, without asking for the email address. Needs a Bydel server that sends `signup_token`; with an older one `canUnsubscribe()` stays `false`. It also works while the project is paused or archived. When a sign-up got no answer it returns `signup_uncertain`, also after a later one did: it may have arrived, so point the person to the link in the email.
 - Signing up again from the same app sends the `signup_token` of the last sign-up, so that an existing subscription of the same address stays `subscribed` and a waiting one goes on waiting for the email already sent. Without it (0.2.0 and older), newer servers answer `pending` until the person clicks the link in their email, and after signing up twice within a day also after that click.
 
 ### Changed
@@ -20,10 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - The token of a sign-up that waited offline is saved at once, not after the daily refresh that follows. An app closed in between no longer sends the sign-up a second time without it.
 - Signing up while `sync()` was waiting for the status of an earlier sign-up could put the state back to `not_asked`, after which the app never learned that the person confirmed. Such late replies are now ignored.
 - `sync()`, `subscribe()` and `unsubscribe()` run one after another. Overlapping calls could lose a queued sign-up, keep an older token, or end as `subscribed` after a successful `unsubscribe()`.
-- Browser tabs that share one `localStorage` no longer write an old token over a newer one.
-- A network's login page that answers with status 200 no longer counts as a sign-up. `subscribe()` returns `invalid_response`, a queued sign-up stays queued, and the token is kept.
+- Browser tabs that share one `localStorage` no longer write an old token over a newer one, and take turns, so that a queued sign-up goes out once. A custom storage that tabs share needs a `lock` name for that.
+- A network's login page that answers with status 200 no longer counts as a sign-up. `subscribe()` returns `invalid_response`, a queued sign-up stays queued, and the token is kept. It is dropped after ten tries: about ten hours, sooner if the app forces `sync()`.
 - A redirect is no longer followed when signing up, so the email address and the token never go to another host.
-- `fileStorage(path)` writes to a temporary file first, so a crash or a full disk no longer leaves an empty state. When storage fails, calls no longer throw: the client goes on with the state in memory.
+- `fileStorage(path)` writes to a temporary file first, so a crash or a full disk no longer leaves an empty state. When storage fails, to read or to write, or does not answer for 30 seconds, calls no longer throw or wait: the client goes on with the state in memory.
 - A request without an answer ends after 30 seconds.
 - The next `sync()` after a sign-up asks for the status. Before, an address that was already subscribed showed `pending` for up to a day.
 - `console.log(client)` and `JSON.stringify(client)` no longer show the token or a queued address.

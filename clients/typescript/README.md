@@ -89,7 +89,7 @@ if (bydel.canUnsubscribe()) {
 
 `unsubscribe()` ends the sign-up this install made: it unsubscribes a confirmed address and withdraws one that is still waiting for confirmation. It never needs the email address.
 
-`signup_uncertain` means that the last sign-up never got an answer, for example because the connection dropped. The client no longer sends it, but it may have arrived, and then only the link in the email ends it.
+`signup_uncertain` means that a sign-up from this app never got an answer, for example because the connection dropped. The client no longer sends it, but it may have arrived, and then only the link in the email ends it.
 
 `canUnsubscribe()` is `false` when the app has no proof of its sign-up: the person finished signing up in the browser, or signed up before the app used a version with `unsubscribe()`. Point them to the unsubscribe link in any email then.
 
@@ -156,7 +156,7 @@ Or use headless mode via a `children` render prop:
 
 ### One client per stored state
 
-Create one `Bydel` object per app and share it. In Electron, keep it in the main process and call it from windows over IPC. Browser tabs may share `localStorage`: the client reads it again before it acts. Calls to `sync()`, `subscribe()` and `unsubscribe()` wait for each other, and a request without an answer ends after 30 seconds.
+Create one `Bydel` object per app and share it. In Electron, keep it in the main process and call it from windows over IPC. Browser tabs may share `localStorage`: the client reads it again before it acts, and tabs wait for each other (Web Locks, in all browsers since 2022). Clearing the stored state while the app runs does not reset the client, which writes it back: reload afterwards. Calls to `sync()`, `subscribe()` and `unsubscribe()` wait for each other, and a request without an answer ends after 30 seconds.
 
 After a sign-up `state()` is `pending`, also for an address that is already subscribed. The next `sync()` asks the server, so call it when the person comes back to the app; `sync({ force: true })` asks every time.
 
@@ -165,7 +165,9 @@ After a sign-up `state()` is `pending`, also for an address that is already subs
 - `memoryStorage(initial?)` (`@bydel/client`)
 - `localStorageStorage(key?)` / `localStorageAdapter(key?)` (`@bydel/client`)
 - `fileStorage(filePath)` (`@bydel/client/node`)
-- Custom sync or async `BydelStorage`: `{ get(): string | null | Promise<string | null>; set(val: string): void | Promise<void> }`
+- Custom sync or async `BydelStorage`: `{ get(): string | null | Promise<string | null>; set(val: string): void | Promise<void>; lock?: string }`. Set `lock` to a fixed name if several tabs share the storage.
+
+`fileStorage` writes a new file next to the old one and swaps them, so it needs a folder it may write to; otherwise the state lives only in memory. A symbolic link is replaced by a normal file. A crash at the wrong moment can leave a `.tmp` file, private like the state file.
 
 ## License
 

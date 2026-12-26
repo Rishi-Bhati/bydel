@@ -129,6 +129,24 @@ async function withTimeout<T>(work: Promise<T>): Promise<T> {
   }
 }
 
+/** Let one browser tab at a time run its calls, so that two never send the same queued sign-up. */
+async function withTabLock<T>(name: string | undefined, run: () => Promise<T>): Promise<T> {
+  let started = false;
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (name && locks) {
+      return await locks.request(name, () => {
+        started = true;
+        return run();
+      });
+    }
+  } catch (err) {
+    // Refused, for example in a sandboxed frame: go on without it.
+    if (started) throw err;
+  }
+  return run();
+}
+
 function isPromiseLike<T>(v: T | Promise<T>): v is Promise<T> {
   return v !== null && typeof v === "object" && typeof (v as PromiseLike<T>).then === "function";
 }
@@ -227,22 +245,32 @@ export class Bydel {
       };
     }
 
-    const raw = this.storage.get();
+    let raw: string | null | Promise<string | null> = null;
+    let readable = true;
+    try {
+      raw = this.storage.get();
+    } catch {
+      readable = false;
+    }
     if (isPromiseLike(raw)) {
       this.asyncStorage = true;
       this.data = createFreshStorage(this.nowFn(), this.uuidFn);
-      this.initPromise = raw.then(async (resolved) => {
-        this.lastRaw = resolved;
-        const { data, shouldPersist } = parseAndMigrateStorage(resolved, this.nowFn(), this.uuidFn);
-        this.data = data;
-        if (shouldPersist) await this.persistAsync();
-        return this;
-      });
+      this.initPromise = withTimeout(raw).then(
+        async (resolved) => {
+          this.lastRaw = resolved;
+          const { data, shouldPersist } = parseAndMigrateStorage(resolved, this.nowFn(), this.uuidFn);
+          this.data = data;
+          if (shouldPersist) await this.persistAsync();
+          return this;
+        },
+        // Unreadable right now: start empty, and write nothing over what may still be there.
+        () => this,
+      );
     } else {
       const { data, shouldPersist } = parseAndMigrateStorage(raw, this.nowFn(), this.uuidFn);
       this.data = data;
       this.lastRaw = raw;
-      if (shouldPersist) this.persist();
+      if (shouldPersist && readable) this.persist();
       this.initPromise = Promise.resolve(this);
     }
 
@@ -296,8 +324,8 @@ export class Bydel {
    * End the sign-up this install made: unsubscribe, or withdraw it while it waits to be confirmed.
    * Needs a connection; on failure nothing has changed and it can be called again.
    *
-   * The one exception is `signup_uncertain`: the last sign-up got no answer. It is not sent again, but
-   * it may have arrived, so point the person to the unsubscribe link in any email they get.
+   * The one exception is `signup_uncertain`: a sign-up from this app got no answer. It is not sent again,
+   * but it may have arrived, so point the person to the unsubscribe link in any email they get.
    */
   unsubscribe(): Promise<UnsubscribeResult> {
     return this.inLine(() => this.unsubscribeImpl());
@@ -325,12 +353,13 @@ export class Bydel {
       // Another tab signed up again meanwhile: end that one too.
       if (this.data.signup_token && this.data.signup_token !== token) return this.unsubscribeImpl();
     }
-    // A sign-up waits in the queue because no answer came. The server may still have taken it, and its
-    // token never arrived here, so this client cannot end it: stop sending it, and say so.
-    const uncertain = this.data.queue.some((q) => q.kind === "subscribe");
+    // A sign-up got no answer. The server may still have taken it, and its token never arrived here, so
+    // this client cannot end it: stop sending it, and say so.
+    const uncertain = this.data.signup_unanswered || this.data.queue.some((q) => q.kind === "subscribe");
     this.removeQueuedSubscribe();
     this.data.state = "never";
     this.data.signup_token = null;
+    this.data.signup_unanswered = false;
     this.data.challenge_pending = false;
     this.data.pre_subscribe_state = null;
     await this.persistAsync();
@@ -362,10 +391,7 @@ export class Bydel {
 
       const { payload } = waiting;
       const isSubscribe = kind === "subscribe";
-      const result = await this.postJson(
-        isSubscribe ? "/v1/subscribe" : "/v1/events",
-        isSubscribe ? this.withSignupToken(payload) : payload,
-      );
+      const result = await (isSubscribe ? this.postSignup(payload) : this.postJson("/v1/events", payload));
       const answered = !result.networkError && result.status >= 200 && result.status < 300;
 
       if (answered && (!isSubscribe || isSignupAccepted(result.status, result.body))) {
@@ -573,7 +599,7 @@ export class Bydel {
     if (params.topics !== undefined) payload.topics = params.topics;
     if (params.turnstileToken !== undefined) payload.turnstile_token = params.turnstileToken;
 
-    const res = await this.postJson("/v1/subscribe", this.withSignupToken(payload));
+    const res = await this.postSignup(payload);
     const now = this.nowFn();
 
     if (res.networkError || isRetryableStatus(res.status, res.body)) {
@@ -615,11 +641,16 @@ export class Bydel {
   }
 
   /**
-   * Show the server the sign-up this install made before, so that signing up the same address again
+   * Shows the server the sign-up this install made before, so that signing up the same address again
    * keeps an existing subscription as it is. Added at the last moment: a queued sign-up may wait long.
    */
-  private withSignupToken(payload: Record<string, unknown>): Record<string, unknown> {
-    return this.data.signup_token ? { ...payload, signup_token: this.data.signup_token } : payload;
+  private async postSignup(payload: Record<string, unknown>) {
+    const offline = globalThis.navigator?.onLine === false;
+    const token = this.data.signup_token;
+    const res = await this.postJson("/v1/subscribe", token ? { ...payload, signup_token: token } : payload);
+    // It may have arrived. A later answer is about a later sign-up, so only unsubscribe() clears this.
+    if (res.networkError ? !offline : res.status >= 500) this.data.signup_unanswered = true;
+    return res;
   }
 
   private applySubscribeSuccess(body: Record<string, unknown> | null, channel?: string): void {
@@ -824,8 +855,10 @@ export class Bydel {
   private inLine<T>(run: () => Promise<T>): Promise<T> {
     const result = this.line.then(async () => {
       await this.initPromise;
-      await this.pull();
-      return run();
+      return withTabLock(this.storage.lock, async () => {
+        await this.pull();
+        return run();
+      });
     });
     this.line = result.catch(() => undefined);
     return result;
@@ -837,7 +870,7 @@ export class Bydel {
     await this.writes;
     const count = this.writeCount;
     try {
-      const raw = await this.storage.get();
+      const raw = await withTimeout(Promise.resolve(this.storage.get()));
       // Read before a change made here meanwhile: that change is newer.
       if (count === this.writeCount) this.adopt(raw);
     } catch {
@@ -875,14 +908,15 @@ export class Bydel {
     if (this.asyncStorage) {
       this.writes = this.writes
         .then(async () => {
-          await this.storage.set(value);
-          this.wrote(value, await this.storage.get());
+          await withTimeout(Promise.resolve(this.storage.set(value)));
+          this.wrote(value, await withTimeout(Promise.resolve(this.storage.get())));
         })
         .catch(() => undefined);
       return this.writes;
     }
     try {
-      void this.storage.set(value);
+      // A synchronous `get` may come with a `set` that fails later.
+      Promise.resolve(this.storage.set(value)).catch(() => undefined);
       this.wrote(value, this.storage.get() as string | null);
     } catch {
       // As above.

@@ -89,7 +89,7 @@ if (bydel.canUnsubscribe()) {
 
 This ends the signup the app made, confirmed or not, without asking for the address. It comes after `@bydel/client` 0.2.0, so build it from a checkout for now. The Rust and Kotlin clients do not have it yet. To unsubscribe there, call [`POST {p}/v1/unsubscribe`](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app) yourself.
 
-`signup_uncertain` means that the last signup never got an answer, for example because the connection dropped. The client no longer sends it, but it may have arrived, and then only the link in the email ends it.
+`signup_uncertain` means that a signup from this app never got an answer, for example because the connection dropped. The client no longer sends it, but it may have arrived, and then only the link in the email ends it.
 
 ### Signing up again
 

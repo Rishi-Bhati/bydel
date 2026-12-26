@@ -81,6 +81,11 @@ export interface StatusResponse {
 export interface BydelStorage {
   get(): string | null | Promise<string | null>;
   set(value: string): void | Promise<void>;
+  /**
+   * For a storage that several browser tabs share: a name for it, the same in every tab. Their calls
+   * then wait for each other (Web Locks). `localStorageStorage()` sets it.
+   */
+  readonly lock?: string;
 }
 
 export interface BydelHttpRequest {
@@ -164,6 +169,8 @@ export interface StorageData {
   config: ProjectConfig | null;
   /** Proof of this install's latest sign-up, needed to unsubscribe from the app. */
   signup_token: string | null;
+  /** A sign-up got no answer, so it may have reached the server without this install having its token. */
+  signup_unanswered: boolean;
   queue: QueueItem[];
   [extra: string]: unknown;
 }

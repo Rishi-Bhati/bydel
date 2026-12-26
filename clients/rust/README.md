@@ -125,7 +125,9 @@ That split is what lets the client decide between a permanent error, a retry, an
 [`Storage`](src/storage.rs) is `get() -> Option<String>` / `set(&str)`. The client
 loads the blob once and keeps it in memory, writing after every change, so reads
 never block. `FileStorage` writes atomically through a temporary file and rename,
-and on Unix only the file's owner may read it;
+and on Unix only the file's owner may read it. It needs a folder it may write to, a
+symbolic link is replaced by a normal file, and a crash at the wrong moment can leave a
+private temporary file;
 `MemoryStorage` is for tests and previews. Persist the same string on disk that
 `get()` returned; do not reformat it.
 

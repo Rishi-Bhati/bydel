@@ -46,6 +46,8 @@ function scriptedServer() {
   const server = {
     online: true,
     status: "pending",
+    /** What sign-ups get instead of a yes. */
+    refuse: null as { status: number; error: string } | null,
     before: async (_path: string): Promise<void> => {},
     sent: [] as { path: string; body: Record<string, unknown> }[],
     fetch: (async (input, init) => {
@@ -54,6 +56,9 @@ function scriptedServer() {
         server.sent.push({ path, body: JSON.parse(String(init?.body)) });
       }
       if (!server.online) throw new TypeError("offline");
+      if (server.refuse && path === "/v1/subscribe") {
+        return new Response(JSON.stringify({ ok: false, error: server.refuse.error }), { status: server.refuse.status });
+      }
       const token = path === "/v1/subscribe" ? `token-${(count += 1)}` : undefined;
       await server.before(path);
       return new Response(
@@ -454,6 +459,128 @@ describe("bydel-client unit & build tests", () => {
     expect(server.sent.at(-1)).toMatchObject({ path: "/v1/unsubscribe", body: { signup_token: "token-1" } });
     expect([client.state(), client.canUnsubscribe()]).toEqual(["never", false]);
     expect(await client.sync({ force: true })).toMatchObject({ flushed: 0 });
+  });
+
+  it("remembers an unanswered sign-up until unsubscribe(), however its retries end", async () => {
+    const uncertain = { ok: false, error: "signup_uncertain" };
+    for (const ending of ["accepted", "refused", "challenge", "given up", "other address"] as const) {
+      const server = scriptedServer();
+      const storage = memoryStorage();
+      const client = server.client(storage);
+      await client.prompt.subscribe({ email: "user@example.com" });
+      server.online = false;
+      await client.prompt.subscribe({ email: "user@example.com" });
+      if (ending === "given up") for (let i = 0; i < 10; i++) await client.sync({ force: true });
+      server.online = true;
+      if (ending === "refused") server.refuse = { status: 400, error: "invalid_email" };
+      if (ending === "challenge") server.refuse = { status: 403, error: "challenge_required" };
+      if (ending === "other address") await client.prompt.subscribe({ email: "b@example.com" });
+      await client.sync({ force: true });
+      server.refuse = null;
+      expect(JSON.parse(storage.get() as string).queue, ending).toEqual([]);
+      // Also after a restart.
+      const restarted = server.client(storage);
+      expect(await restarted.unsubscribe(), ending).toEqual(uncertain);
+      await restarted.prompt.subscribe({ email: "user@example.com" });
+      expect(await restarted.unsubscribe(), ending).toEqual({ ok: true });
+    }
+  });
+
+  it("knows that a sign-up made without any network has not arrived", async () => {
+    const server = scriptedServer();
+    const client = server.client(memoryStorage());
+    vi.stubGlobal("navigator", { onLine: false });
+    try {
+      server.online = false;
+      expect(await client.prompt.subscribe({ email: "user@example.com" })).toMatchObject({ queued: true });
+      vi.stubGlobal("navigator", { onLine: true });
+      server.online = true;
+      expect(await client.sync({ force: true })).toMatchObject({ flushed: 1 });
+      expect(await client.unsubscribe()).toEqual({ ok: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("lets one tab at a time send, so a queued sign-up goes out once", async () => {
+    const waiting = new Map<string, Promise<unknown>>();
+    const locks = {
+      request(name: string, run: () => Promise<unknown>) {
+        const result = (waiting.get(name) ?? Promise.resolve()).then(run);
+        waiting.set(name, result.catch(() => undefined));
+        return result;
+      },
+    };
+    for (const how of ["locks", "refused"] as const) {
+      const server = scriptedServer();
+      const storage = { ...memoryStorage(), lock: "bydel:test" };
+      vi.stubGlobal("navigator", {
+        locks: how === "locks" ? locks : { request: () => Promise.reject(new Error("SecurityError")) },
+      });
+      try {
+        server.online = false;
+        await server.client(storage).prompt.subscribe({ email: "user@example.com" });
+        server.online = true;
+        server.sent.length = 0;
+        const tabs = how === "locks" ? [server.client(storage), server.client(storage)] : [server.client(storage)];
+        await Promise.all(tabs.map((tab) => tab.sync({ force: true })));
+        expect(server.sent.filter((r) => r.path === "/v1/subscribe"), how).toHaveLength(1);
+        expect(JSON.parse(storage.get() as string), how).toMatchObject({ signup_token: "token-1", queue: [] });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+
+  it("starts empty when storage cannot be read, and finds the state again later", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const how of ["throws", "rejects", "hangs"] as const) {
+        const server = scriptedServer();
+        const memory = memoryStorage();
+        await server.client(memory).prompt.subscribe({ email: "user@example.com" });
+        let broken = true;
+        const client = server.client({
+          get: () => {
+            if (how === "throws") {
+              if (broken) throw new Error("locked");
+              return memory.get();
+            }
+            if (!broken) return Promise.resolve(memory.get() as string);
+            return how === "rejects" ? Promise.reject(new Error("locked")) : new Promise(() => {});
+          },
+          set: (value) => memory.set(value),
+        });
+        await vi.advanceTimersByTimeAsync(30_000);
+        await client.init();
+        expect(client.state(), how).toBe("not_asked");
+        broken = false;
+        expect(await client.unsubscribe(), how).toEqual({ ok: true });
+        expect(server.sent.at(-1)!.body.signup_token, how).toBe("token-1");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes on when a write never ends or fails without anyone waiting", async () => {
+    vi.useFakeTimers();
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const server = scriptedServer();
+      const failing = server.client({ get: () => null, set: () => Promise.reject(new Error("disk full")) });
+      expect((await failing.prompt.subscribe({ email: "user@example.com" })).ok).toBe(true);
+      const hanging = server.client({ get: async () => null, set: () => new Promise(() => {}) });
+      const signingUp = hanging.prompt.subscribe({ email: "user@example.com" });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect((await signingUp).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    await new Promise((done) => setTimeout(done, 5));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it("keeps working in memory when storage fails, with a word or without", async () => {

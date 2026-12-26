@@ -26,7 +26,8 @@ All notable changes to `bydel-client` are documented here. The format follows
 ### Fixed
 
 - A queued sign-up is no longer dropped when a network answers with its own login page
-  or a redirect. It waits for a reply from Bydel.
+  or a redirect. It is tried ten times, over about ten hours, or sooner if the app
+  forces `sync`.
 - `UreqClient` no longer follows a redirect when signing up; it returns the status.
 - When the disk is full, `FileStorage` keeps the last good state instead of emptying
   the file, and several threads can write at the same time.
