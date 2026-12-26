@@ -29,7 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `console.log(client)` and `JSON.stringify(client)` no longer show the token or a queued address.
 - When an earlier sign-up ran out while a browser check was still open, the client stopped asking for the status and missed the sign-up finished in the browser.
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-24
 
 ### Added
 
