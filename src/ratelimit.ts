@@ -152,7 +152,8 @@ async function checkBucket(
 
   // Opportunistic cleanup keeps the table tiny without a separate job.
   if (Math.random() < 0.02) {
-    await cleanupRateLimits(env, windowStart - 86_400);
+    // The next one does it again: a failure here must not fail the request.
+    await cleanupRateLimits(env, windowStart - 86_400).catch(() => undefined);
   }
 
   return { allowed: count <= limit, retryAfter, count };
@@ -487,7 +488,8 @@ export async function checkConfirmationThrottle(
   });
 
   if (Math.random() < 0.02) {
-    await cleanupRateLimits(env, nowSec - CONFIRM_WINDOW_SECONDS);
+    // The next one does it again: a failure here must not fail the request.
+    await cleanupRateLimits(env, nowSec - CONFIRM_WINDOW_SECONDS).catch(() => undefined);
   }
 
   return res;

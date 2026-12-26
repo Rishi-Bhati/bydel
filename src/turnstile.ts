@@ -239,7 +239,8 @@ export async function verifyTurnstileToken(
   }
 
   if (Math.random() < 0.02) {
-    await db.cleanupUsedTurnstileTokens(nowSec - TOKEN_REUSE_TTL_SEC);
+    // The next one does it again: a failure here must not fail the request.
+    await db.cleanupUsedTurnstileTokens(nowSec - TOKEN_REUSE_TTL_SEC).catch(() => undefined);
   }
 
   return { ok: true, hostname: verifiedHost };

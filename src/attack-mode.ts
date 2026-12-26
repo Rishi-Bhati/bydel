@@ -236,7 +236,8 @@ export async function recordSignupAndEvaluateAttackMode(
 
   // Opportunistic cleanup of old windows (> 24h)
   if (Math.random() < 0.02) {
-    await db.cleanupSignupRateWindows(currentWindow - 86_400);
+    // The next one does it again: a failure here must not fail the request.
+    await db.cleanupSignupRateWindows(currentWindow - 86_400).catch(() => undefined);
   }
 
   return evaluateProjectAttackMode(env, projectId, config, nowMs);

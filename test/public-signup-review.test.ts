@@ -393,9 +393,17 @@ describe("F9: a failure while the sign-up is worked on", () => {
   };
   afterEach(() => vi.restoreAllMocks());
 
-  for (const state of ["new", "pending", "subscribed", "unsubscribed"] as const satisfies readonly AddressState[]) {
-    it(`never costs the person their email, nor sends two (${state})`, async () => {
+  // One request in 50 also clears old rows away. `cleaning` makes every request do it.
+  for (const [state, cleaning] of [
+    ["new", false],
+    ["pending", false],
+    ["subscribed", false],
+    ["unsubscribed", false],
+    ["new", true],
+  ] as const satisfies readonly (readonly [AddressState, boolean])[]) {
+    it(`never costs the person their email, nor sends two (${state}${cleaning ? ", cleaning up" : ""})`, async () => {
       noWait();
+      vi.spyOn(Math, "random").mockReturnValue(cleaning ? 0.01 : 0.5);
       let ownFailures = 0;
       for (let position = 1; ; position += 1) {
         const ctx = await createClashContext();

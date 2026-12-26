@@ -104,13 +104,13 @@ async function seedFixtureProject(
   });
 }
 
-describe("clients/fixtures server contract conformance (all 77 fixtures)", () => {
+describe("clients/fixtures server contract conformance (all 79 fixtures)", () => {
   beforeEach(async () => {
     await setupTestDb();
   });
 
-  it("accounts for all 55 shared and 22 optional fixtures", () => {
-    expect(ALL_CASES).toHaveLength(55 + 9 + 13);
+  it("accounts for all 55 shared and 24 optional fixtures", () => {
+    expect(ALL_CASES).toHaveLength(55 + 9 + 15);
     const withServer = ALL_CASES.filter((c) => c.server.length > 0);
     expect(withServer.length).toBeGreaterThan(20);
   });
@@ -136,6 +136,8 @@ describe("clients/fixtures server contract conformance (all 77 fixtures)", () =>
         "99999999-9999-4999-8999-999999999999";
 
       for (const spec of testable) {
+        // A network's login page, not a reply of Bydel's.
+        if (typeof spec.body === "string") continue;
         const expectedStatus = spec.status ?? 200;
         const expectedError = typeof spec.body?.error === "string" ? spec.body.error : null;
         const ip = nextIp();
