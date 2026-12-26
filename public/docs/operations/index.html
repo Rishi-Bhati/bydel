@@ -95,10 +95,12 @@
 <h2 id="upgrades-and-migrations"><a class="heading-anchor" href="#upgrades-and-migrations" aria-hidden="true" tabindex="-1">#</a>Upgrades and migrations</h2>
 <p>Bydel tracks schema changes as numbered SQL files in <code>migrations/</code>. Migrations are forward-only and idempotent, so always take a backup before upgrading.</p>
 <h3 id="cloudflare-workers"><a class="heading-anchor" href="#cloudflare-workers" aria-hidden="true" tabindex="-1">#</a>Cloudflare Workers</h3>
-<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">git pull
+<div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run export:remote   # a backup of the database first
+git pull
 npm install
 npm run deploy
 </code></pre></div>
+<p>Did you install with the <strong>Deploy to Cloudflare</strong> button? Then get new versions from Bydel&#39;s own repository as described under <a href="/docs/install-cloudflare/#deploying-updates">Deploying updates</a>.</p>
 <p><code>npm run deploy</code> runs <code>wrangler d1 migrations apply DB --remote</code> first and then deploys the updated Worker. To apply migrations separately without deploying yet:</p>
 <div class="code-block"><span class="code-lang">bash</span><pre tabindex="0"><code class="language-bash">npm run migrate:remote
 </code></pre></div>

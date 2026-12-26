@@ -44,10 +44,13 @@ Bydel tracks schema changes as numbered SQL files in `migrations/`. Migrations a
 ### Cloudflare Workers
 
 ```bash
+npm run export:remote   # a backup of the database first
 git pull
 npm install
 npm run deploy
 ```
+
+Did you install with the **Deploy to Cloudflare** button? Then get new versions from Bydel's own repository as described under [Deploying updates](03-install-cloudflare.md#deploying-updates).
 
 `npm run deploy` runs `wrangler d1 migrations apply DB --remote` first and then deploys the updated Worker. To apply migrations separately without deploying yet:
 

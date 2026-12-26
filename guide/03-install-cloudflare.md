@@ -108,6 +108,8 @@ These live in `wrangler.jsonc` under `vars`:
 
 `wrangler.jsonc` contains a cron trigger, `*/5 * * * *`: Cloudflare runs Bydel's background job every five minutes. Each run sends queued campaign mail and advances sequences. Each connection sends at most its **max per minute** setting in a run (default 60). In practice a large campaign on Workers goes out at roughly 60 messages per connection every five minutes, so plan time for big lists.
 
+> **Note:** On the **Workers Free** plan a run may make at most 50 calls to outside services. Resend and Postmark take many messages in one call and are not affected. Services that take one message per call (SES, Mailgun, SendGrid, or an Unsent service reached over the internet) are: set **max per minute** to 40 or less on those connections. With SES, Mailgun and SendGrid, messages over the limit are marked as failed and are not tried again.
+
 ### Static assets
 
 The `assets` block serves the admin UI and `/docs` site, and sets `run_worker_first` for `/admin`, `/admin/*`, `/setup`, `/setup/*`, `/docs` and `/docs/*`, so those paths go through Bydel's own code with its security headers and sign-in checks. `public/_headers` also applies strict security headers to `/admin/*`, `/docs` and `/docs/*` at the static assets layer.
@@ -127,10 +129,24 @@ To use a different address for a project's signup pages, see [Projects](07-proje
 ## Deploying updates
 
 ```bash
+npm run export:remote   # a backup of the database first
 git pull
 npm install
 npm run deploy
 ```
+
+If you used the **Deploy to Cloudflare** button, your copy of the repository is separate from Bydel's, so `git pull` brings nothing new. Clone your copy, add Bydel once as a second source, and merge from it instead:
+
+```bash
+git remote add upstream https://github.com/Rishi-Bhati/bydel.git   # only once
+npm run export:remote
+git fetch upstream
+git merge upstream/main --allow-unrelated-histories
+npm install
+npm run deploy
+```
+
+Keep your own values if git reports a conflict in `wrangler.toml` or `wrangler.jsonc` (the Worker name and the database id).
 
 `npm run deploy` applies new database migrations to the remote database first, then deploys the Worker. See [Backups, upgrades and operations](20-operations.md).
 
