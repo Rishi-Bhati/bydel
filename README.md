@@ -157,7 +157,7 @@ npm run dev
 | Drop-in form | [`embed/`](embed/) | Shadow-DOM `<script>` signup widget (`embed/v1.js`) served from your instance | AGPL-3.0-only |
 | TypeScript / React | [`clients/typescript/`](clients/typescript/) | Public API v1 client, offline queue, prompt state machine, and React component | MIT |
 | Kotlin / Android | [`clients/kotlin/`](clients/kotlin/) | Public API v1 client for JVM & Android (API 21+) | MIT |
-| Rust | [`clients/rust/`](clients/rust/) | Public API v1 client with optional `ureq` HTTP transport | AGPL-3.0-only |
+| Rust | [`clients/rust/`](clients/rust/) | Public API v1 client with optional `ureq` HTTP transport | MIT |
 | CLI | [`clients/cli/`](clients/cli/) | `@bydel/cli` (`bydel`) for admin automation and device-code login | AGPL-3.0-only |
 | Contracts & specs | [`clients/`](clients/) | [`SPEC.md`](clients/SPEC.md), [`openapi.yaml`](clients/openapi.yaml), [`admin-openapi.yaml`](clients/admin-openapi.yaml), and conformance fixtures | AGPL-3.0-only |
 
@@ -206,6 +206,6 @@ npm run test:install
 
 Bydel is free software licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [LICENSE](LICENSE).
 
-- The TypeScript (`clients/typescript/LICENSE`) and Kotlin (`clients/kotlin/LICENSE`) client libraries are **MIT** licensed so apps and websites can embed them regardless of their own license.
-- The Rust client (`clients/rust/`) and CLI (`clients/cli/`) are **AGPL-3.0-only**.
+- The TypeScript (`clients/typescript/LICENSE`), Kotlin (`clients/kotlin/LICENSE`) and Rust (`clients/rust/LICENSE`) client libraries are **MIT** licensed so apps and websites can embed them regardless of their own license.
+- The CLI (`clients/cli/`) is **AGPL-3.0-only**.
 - Admin fonts are licensed under the SIL Open Font License 1.1 ([details](public/fonts/README.md)).

@@ -17,6 +17,7 @@ All notable changes to `bydel-client` are documented here. The format follows
 
 ### Changed
 
+- The licence is now MIT (was AGPL-3.0-only), like the TypeScript and Kotlin clients.
 - The `Debug` output of `HttpRequest`, `HttpResponse` and `MemoryStorage` no longer
   shows bodies and stored state: they can hold the token and an email address.
 - On Unix, `FileStorage` makes its file readable and writable by its owner only, also

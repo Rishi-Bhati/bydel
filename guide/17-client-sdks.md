@@ -110,7 +110,7 @@ export function UpdatePrompt({ bydel }: { bydel: Bydel }) {
 
 ## Rust (`bydel-client`)
 
-Requires Rust 1.75 or newer, AGPL-3.0-only licensed. Has no required HTTP dependency; enable the optional `ureq` feature for a built-in blocking transport, or implement the single-method `HttpClient` trait for your own stack (such as `reqwest`).
+Requires Rust 1.75 or newer, MIT licensed. Has no required HTTP dependency; enable the optional `ureq` feature for a built-in blocking transport, or implement the single-method `HttpClient` trait for your own stack (such as `reqwest`).
 
 ### Install
 

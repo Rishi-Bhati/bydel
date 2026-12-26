@@ -194,4 +194,4 @@ Rust 1.75.
 
 ## License
 
-AGPL-3.0-only. See the repository's `LICENSE`.
+MIT License. See [`LICENSE`](LICENSE). The Bydel server itself is licensed under AGPL-3.0-only.

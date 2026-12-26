@@ -85,4 +85,4 @@ Bydel does not inject tracking pixels or rewrite links in your emails. If your d
 
 ### What license is Bydel under?
 
-The Bydel server and Rust client are licensed under **AGPL-3.0-only**. The TypeScript (`bydel-client`) and Kotlin/Android (`bydel-client`, `bydel-client-android`) client libraries are licensed under **MIT** so apps can embed them freely.
+The Bydel server is licensed under **AGPL-3.0-only**. The TypeScript (`bydel-client`), Rust (`bydel-client`) and Kotlin/Android (`bydel-client`, `bydel-client-android`) client libraries are licensed under **MIT** so apps can embed them freely.
