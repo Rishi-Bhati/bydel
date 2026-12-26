@@ -20,7 +20,6 @@ import {
   normalizeEmail,
   prepareCampaignBatchSending,
   scope,
-  suppressIfThreeConsecutiveFailures,
   type CampaignRow,
   type CampaignSendOutcomeItem,
   type MessageRow,
@@ -520,12 +519,8 @@ export async function sendImmediateMessage(
     latencyMs,
   });
 
-  if (!sendRes.ok) {
-    if (sendRes.permanent_recipient_failure) {
-      await applyBounceOrComplaintForProject(env, to, "bounced", input.projectId, finishedAt);
-    } else {
-      await suppressIfThreeConsecutiveFailures(env, [to], input.projectId);
-    }
+  if (!sendRes.ok && sendRes.permanent_recipient_failure) {
+    await applyBounceOrComplaintForProject(env, to, "bounced", input.projectId, finishedAt);
   }
 
   return {
@@ -904,7 +899,6 @@ export async function sendCampaignBatch(
     const outboxEntries: OutboxInsert[] = [];
     const outcomes: CampaignSendOutcomeItem[] = [];
     const permanentFailEmails: string[] = [];
-    const regularFailEmails: string[] = [];
 
     for (let i = 0; i < toSend.length; i++) {
       const item = toSend[i]!;
@@ -951,7 +945,6 @@ export async function sendCampaignBatch(
           permanentFailure: res.permanent_recipient_failure,
         });
         if (res.permanent_recipient_failure) permanentFailEmails.push(item.to);
-        else regularFailEmails.push(item.to);
       }
     }
 
@@ -973,9 +966,6 @@ export async function sendCampaignBatch(
 
     for (const email of permanentFailEmails) {
       await applyBounceOrComplaintForProject(env, email, "bounced", projectId, finishedAt);
-    }
-    if (regularFailEmails.length) {
-      await suppressIfThreeConsecutiveFailures(env, regularFailEmails, projectId);
     }
   }
 

@@ -730,7 +730,10 @@ export async function recordEventAndApplyMessageUpdate(
   return { duplicate: false };
 }
 
-/** Three failures in a row for one address, across any project, suppress it (section 9.8). */
+/**
+ * Three failures in a row for one address, across any project, suppress it (section 9.8). Only messages the provider
+ * took (`remote_id`) count: a provider that is down or refuses the key fails every address, and says nothing about them.
+ */
 export async function suppressIfThreeConsecutiveFailures(
   env: Env,
   emails: string[],
@@ -743,7 +746,7 @@ export async function suppressIfThreeConsecutiveFailures(
   for (const email of unique) {
     const { results } = await env.DB.prepare(
       `SELECT status FROM messages
-       WHERE to_address = ?
+       WHERE to_address = ? AND remote_id IS NOT NULL
        ORDER BY created_at DESC, rowid DESC
        LIMIT 3`,
     )

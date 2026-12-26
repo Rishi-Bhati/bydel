@@ -72,7 +72,7 @@ The suppression list blocks addresses that must never be mailed again. An addres
 
 - a provider reports a **hard bounce**,
 - a recipient reports a message as **spam** (complaint), or
-- three consecutive delivery attempts fail.
+- your provider accepted three messages in a row for the address and then reported each of them as failed. Messages your provider never accepted (it was down, or refused the key) do not count.
 
 Hard-bounce and complaint suppressions are **instance-wide**: they protect every project in the installation.
 

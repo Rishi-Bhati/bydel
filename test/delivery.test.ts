@@ -395,6 +395,58 @@ describe("H3 delivery core", () => {
     await assertRollupMatchesMessages();
   });
 
+  it("sends a campaign to everyone after the provider was down for several rounds", async () => {
+    const fixture = await seedClashProjects();
+    const dbA = scope(env, fixture.projectA);
+    const at = "2026-12-10T10:00:00.000Z";
+    for (let i = 0; i < 3; i++) {
+      await dbA.createSubscriber({
+        id: `sub-outage-${i}`,
+        email: `outage-${i}@example.com`,
+        name: null,
+        status: "subscribed",
+        channel: "stable",
+        signupBuildChannel: "website",
+        source: "website",
+        signupVersion: null,
+        confirmHash: null,
+        confirmExpiresAt: null,
+        confirmedAt: at,
+        consentAt: at,
+        at,
+      });
+    }
+
+    let down = true;
+    const delivered: string[] = [];
+    registerTestAdapter(
+      makeFakeAdapter({
+        kind: "fake-outage",
+        onSend: (_conn, msg) => {
+          if (down) return { ok: false, code: "service_down", message: "503", retryable: true };
+          delivered.push(msg.to);
+          return { ok: true, remote_id: `up-${delivered.length}` };
+        },
+      }),
+    );
+    await createValidatedConnection(env, { id: "conn-outage", adapter: "fake-outage", label: "Outage", isDefault: true });
+
+    const { total } = await queueCampaign(env, fixture.sharedCampaignId, fixture.projectA);
+    expect(total).toBeGreaterThanOrEqual(3);
+    for (let round = 0; round < 4; round++) {
+      const out = await sendCampaignBatch(env, fixture.projectA, fixture.sharedCampaignId);
+      expect(out).toMatchObject({ sent: 0, skipped: 0, failed: total, status: "sending" });
+    }
+    expect(await isSuppressed(env, "outage-0@example.com")).toBe(false);
+
+    down = false;
+    const out = await sendCampaignBatch(env, fixture.projectA, fixture.sharedCampaignId);
+    expect(out).toMatchObject({ sent: total, skipped: 0, status: "sent" });
+    expect(new Set(delivered).size).toBe(total);
+    expect((await dbA.getCampaign(fixture.sharedCampaignId))!).toMatchObject({ sent_count: total, failed_count: 0 });
+    await assertRollupMatchesMessages();
+  });
+
   it("enforces the 7.6 crash guard (sending -> unknown; system resent once, campaign left alone)", async () => {
     const fixture = await seedClashProjects();
     const dbA = scope(env, fixture.projectA);
@@ -793,7 +845,7 @@ describe("H3 delivery core", () => {
     expect(snsRes.snsConfirmed).toBe(true);
     expect(confirmedSnsUrl).toContain("ConfirmSubscription");
 
-    // 8. Three consecutive failures across ANY project suppress the address
+    // 8. A provider that takes no mail (outage, wrong key) says nothing about the address
     registerTestAdapter(
       makeFakeAdapter({
         kind: "fake-fail",
@@ -830,6 +882,33 @@ describe("H3 delivery core", () => {
         connectionId: "conn-fail",
       });
       expect(r.ok).toBe(false);
+    }
+    expect(await isSuppressed(env, flaky)).toBe(false);
+
+    // Three messages in a row, across ANY project, that the provider took and then failed suppress the address
+    for (const [i, pid] of [fixture.projectA, fixture.projectB, fixture.projectA].entries()) {
+      expect(await isSuppressed(env, flaky)).toBe(false);
+      const r = await sendImmediateMessage(env, {
+        projectId: pid,
+        categoryId: fixture.sharedCategoryId,
+        to: flaky,
+        subject: "Accepted",
+        html: "<p>x</p>",
+        text: "x",
+        connectionId: "conn-hook",
+      });
+      expect(r.ok).toBe(true);
+      await handleConnectionWebhook(
+        env,
+        "conn-hook",
+        new Request("https://example.com/api/webhooks/conn-hook", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-sig": "valid" },
+          body: JSON.stringify([
+            { type: "failed", remote_id: r.remoteId, email: flaky, at: `2026-12-14T05:0${i}:00.000Z`, event_id: `ev-fail-${i}` },
+          ]),
+        }),
+      );
     }
     expect(await isSuppressed(env, flaky)).toBe(true);
 

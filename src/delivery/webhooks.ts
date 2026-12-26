@@ -5,7 +5,7 @@
  * - SendGrid / Mailgun provider-side unsubscribes (`complained` + `detail: "unsubscribed"`) are stored as
  *   `unsubscribed` and unsubscribe that project's subscriber without global suppression or complaint rollup.
  * - Hard bounces and complaints add global suppressions and mark the project's subscriber.
- * - Three consecutive failures across any project suppress the address.
+ * - Three failures in a row, reported by the provider after it took the message, suppress the address (any project).
  */
 import type { Env } from "../env";
 import { now } from "../env";

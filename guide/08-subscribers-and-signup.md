@@ -307,7 +307,7 @@ A suppressed address is never mailed. An address becomes suppressed when:
 
 - its mailbox bounces permanently (a hard bounce), or
 - the person marks a message as spam (a complaint), or
-- three delivery attempts in a row fail.
+- your provider takes three messages in a row for it and then reports each as failed.
 
 Those three are instance-wide. An **unsubscribe** only blocks the address in the project it came from. You can also add an address to the suppression list by hand. See the [email dashboard](14-email-dashboard.md#suppressions).
 

@@ -132,7 +132,7 @@
 <ul>
 <li>a provider reports a <strong>hard bounce</strong>,</li>
 <li>a recipient reports a message as <strong>spam</strong> (complaint), or</li>
-<li>three consecutive delivery attempts fail.</li>
+<li>your provider accepted three messages in a row for the address and then reported each of them as failed. Messages your provider never accepted (it was down, or refused the key) do not count.</li>
 </ul>
 <p>Hard-bounce and complaint suppressions are <strong>instance-wide</strong>: they protect every project in the installation.</p>
 <p>You can also manage suppressions by hand in the admin UI or through the Admin API (<code>admin</code> scope for changes):</p>
