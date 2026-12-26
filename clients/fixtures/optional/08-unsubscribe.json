@@ -302,7 +302,7 @@
     },
     {
       "id": "un-07-queued-sign-up-is-dropped",
-      "description": "A sign-up still waiting for a connection is forgotten without a request.",
+      "description": "A sign-up waiting in the queue is no longer sent. Its first attempt may have arrived, so the reply is not a plain yes.",
       "client": {
         "projectUrl": "https://news.example.com",
         "platform": "linux",
@@ -321,8 +321,9 @@
           "expect": { "ok": true, "next": "queued", "queued": true }
         },
         { "call": "canUnsubscribe", "expect": true },
-        { "call": "unsubscribe", "expect": {"ok": true} },
-        { "call": "state", "expect": "never" }
+        { "call": "unsubscribe", "expect": {"ok": false, "error": "signup_uncertain"} },
+        { "call": "state", "expect": "never" },
+        { "call": "canUnsubscribe", "expect": false }
       ],
       "expectRequests": [{"method": "POST", "path": "/v1/subscribe"}],
       "expectFinalStorage": { "state": "never", "signup_token": null, "queue_length": 0 }

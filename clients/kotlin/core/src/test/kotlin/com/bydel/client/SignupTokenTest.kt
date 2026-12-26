@@ -206,6 +206,59 @@ class SignupTokenTest {
     }
 
     @Test
+    fun `queued sign-up survives a reply that is not from Bydel`() {
+        client().prompt.subscribe("user@example.com")
+        for (reply in listOf(200 to "<title>Sign in to this network</title>", 302 to "", 201 to "{}")) {
+            server.replies["/v1/subscribe"] = reply
+            assertEquals(1, client().syncForce().remaining, reply.toString())
+        }
+        server.accept("tok-1")
+        assertEquals(1, client().syncForce().flushed)
+        assertEquals("tok-1", saved().stringOrNull("signup_token"))
+
+        // A clear no from Bydel still ends it.
+        server.replies.remove("/v1/subscribe")
+        client().prompt.subscribe("user@example.com")
+        server.replies["/v1/subscribe"] = 200 to """{"ok":false,"error":"invalid_email"}"""
+        assertEquals(0, client().syncForce().remaining)
+    }
+
+    @Test
+    fun `a full disk does not turn an accepted sign-up into an error`() {
+        var full = false
+        val client = client(object : BydelStorage {
+            override fun get(): String? = storage.get()
+            override fun set(value: String) = if (full) throw java.io.IOException("No space left") else storage.set(value)
+        })
+        full = true
+        server.accept("tok-1")
+        assertEquals(SubscribeResult.Success(SubscribeNext.CHECK_EMAIL), client.prompt.subscribe("user@example.com"))
+        full = false
+        server.accept("tok-2")
+        client.prompt.subscribe("user@example.com")
+        assertEquals("tok-1", server.bodies("/v1/subscribe").last().stringOrNull("signup_token"))
+        assertEquals("tok-2", saved().stringOrNull("signup_token"))
+    }
+
+    @Test
+    fun `a sign-up is not redirected to another host`() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.requestBody.readBytes()
+            exchange.responseHeaders.add("Location", "http://127.0.0.1:1/login")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/v1/subscribe"
+            assertEquals(302, HttpUrlConnectionClient().execute(BydelHttpRequest(HttpMethod.POST, url, body = "{}")).status)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `state file is readable by its owner only`() {
         val dir = Files.createTempDirectory("bydel-kotlin-test").toFile()
         try {

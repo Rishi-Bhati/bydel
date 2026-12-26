@@ -26,6 +26,14 @@ this library adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- A queued sign-up is no longer dropped when a network answers with its own login
+  page or a redirect. It waits for a reply from Bydel.
+- `HttpUrlConnectionClient` no longer follows a redirect when signing up; it returns
+  the status.
+- A storage that throws, for example because the disk is full, no longer turns an
+  accepted sign-up into an exception. The client goes on with the state in memory.
+- The next `sync` after a sign-up asks for the status. Before, an address that was
+  already subscribed showed `pending` for up to a day.
 - When an earlier sign-up ran out while a browser check was still open, the
   client stopped asking for the status and missed the sign-up finished in the
   browser.

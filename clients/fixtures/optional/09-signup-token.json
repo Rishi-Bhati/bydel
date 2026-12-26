@@ -308,7 +308,7 @@
         "first_seen_at": "2026-05-01T00:00:00.000Z",
         "ask_count": 2,
         "last_asked_at": "2026-05-01T00:00:00.000Z",
-        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "last_sync_at": null,
         "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl",
         "queue_length": 1,
         "queue_kinds": ["event"],
@@ -1026,6 +1026,193 @@
         { "method": "POST", "path": "/v1/status", "bodyAbsentKeys": ["signup_token"] }
       ],
       "expectFinalStorage": { "state": "subscribed", "challenge_pending": false, "signup_token": null }
+    },
+    {
+      "id": "st-14-status-is-checked-soon-after-a-sign-up",
+      "description": "The next sync asks for the status even when today's is done: the address may still be subscribed.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "99999999-9999-4999-8999-999999999914"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "99999999-9999-4999-8999-999999999914",
+        "state": "subscribed",
+        "pre_subscribe_state": null,
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": []
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "next": "check_email",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl"
+          }
+        },
+        { "method": "GET", "path": "/v1/config", "status": 304 },
+        {
+          "method": "POST",
+          "path": "/v1/status",
+          "status": 200,
+          "body": { "ok": true, "state": "subscribed", "channel": "stable" }
+        }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": true, "next": "check_email", "queued": false }
+        },
+        { "call": "state", "expect": "pending" },
+        { "call": "sync", "expect": { "ok": true, "synced": true } },
+        { "call": "state", "expect": "subscribed" },
+        { "call": "sync", "expect": { "ok": true, "synced": false } }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "bodySubset": {
+            "email": "user@example.com",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl"
+          }
+        },
+        { "method": "GET", "path": "/v1/config" },
+        { "method": "POST", "path": "/v1/status" }
+      ],
+      "expectFinalStorage": {
+        "state": "subscribed",
+        "last_sync_at": "2026-06-01T12:00:00.000Z",
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl"
+      }
+    },
+    {
+      "id": "st-15-login-page-is-not-a-sign-up",
+      "description": "Some networks answer every request with their own login page and status 200. A sign-up only counts with a reply from Bydel: a new one fails, a queued one waits, and the token stays.",
+      "client": {
+        "projectUrl": "https://news.example.com",
+        "platform": "linux",
+        "version": "3.1.0",
+        "events": false,
+        "rng": 0.5,
+        "generatedInstallId": "99999999-9999-4999-8999-999999999915"
+      },
+      "initialStorage": {
+        "schema_version": 1,
+        "install_id": "99999999-9999-4999-8999-999999999915",
+        "state": "pending",
+        "pre_subscribe_state": "subscribed",
+        "challenge_pending": false,
+        "channel": "stable",
+        "first_seen_at": "2026-05-01T00:00:00.000Z",
+        "ask_count": 1,
+        "last_asked_at": "2026-05-01T00:00:00.000Z",
+        "deferred_at": null,
+        "last_sync_at": "2026-06-01T11:00:00.000Z",
+        "config_etag": null,
+        "config": null,
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl",
+        "queue": [
+          {
+            "id": "q-1",
+            "kind": "subscribe",
+            "payload": {
+              "install_id": "99999999-9999-4999-8999-999999999915",
+              "email": "user@example.com",
+              "platform": "linux",
+              "version": "3.1.0"
+            },
+            "attempts": 1,
+            "next_retry_at": "2026-06-01T11:31:00.000Z",
+            "created_at": "2026-06-01T11:30:00.000Z"
+          }
+        ]
+      },
+      "clock": "2026-06-01T12:00:00.000Z",
+      "server": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 200,
+          "body": "<!doctype html><title>Sign in to this network</title>"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 200,
+          "body": "<!doctype html><title>Sign in to this network</title>"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "status": 200,
+          "body": {
+            "ok": true,
+            "next": "check_email",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "call": "subscribe",
+          "args": { "email": "user@example.com" },
+          "expect": { "ok": false, "error": "invalid_response" }
+        },
+        { "call": "sync", "expect": { "ok": true, "flushed": 0, "remaining": 1 } },
+        { "call": "state", "expect": "pending" },
+        { "call": "advanceClockMs", "args": { "ms": 120000 } },
+        { "call": "sync", "expect": { "ok": true, "flushed": 1, "remaining": 0 } }
+      ],
+      "expectRequests": [
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "bodySubset": {
+            "email": "user@example.com",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "bodySubset": {
+            "email": "user@example.com",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/subscribe",
+          "bodySubset": {
+            "email": "user@example.com",
+            "signup_token": "v1.example.55555555-5555-4555-8555-555555555501.signup.c2lnbmF0dXJl"
+          }
+        }
+      ],
+      "expectFinalStorage": {
+        "state": "pending",
+        "signup_token": "v1.example.55555555-5555-4555-8555-555555555502.signup.c2lnbmF0dXJl",
+        "queue_length": 0
+      }
     }
   ]
 }

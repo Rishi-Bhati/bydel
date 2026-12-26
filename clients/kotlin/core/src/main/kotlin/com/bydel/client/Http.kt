@@ -80,7 +80,8 @@ class HttpUrlConnectionClient(
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
             connection.useCaches = false
-            connection.instanceFollowRedirects = true
+            // A sign-up goes to no other host than the one the app was built with.
+            connection.instanceFollowRedirects = request.method == HttpMethod.GET
 
             for ((name, value) in request.headers) {
                 connection.setRequestProperty(name, value)

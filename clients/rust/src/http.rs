@@ -193,6 +193,8 @@ mod ureq_client {
     #[derive(Debug, Clone)]
     pub struct UreqClient {
         agent: ureq::Agent,
+        /// Follows no redirects: an address and its token go to no other host.
+        post_agent: ureq::Agent,
     }
 
     impl Default for UreqClient {
@@ -209,8 +211,11 @@ mod ureq_client {
 
         /// A client with a custom overall timeout per request.
         pub fn with_timeout(timeout: Duration) -> Self {
-            let agent = ureq::AgentBuilder::new().timeout(timeout).build();
-            Self { agent }
+            let builder = || ureq::AgentBuilder::new().timeout(timeout);
+            Self {
+                agent: builder().build(),
+                post_agent: builder().redirects(0).build(),
+            }
         }
     }
 
@@ -218,7 +223,7 @@ mod ureq_client {
         fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
             let mut pending = match request.method {
                 Method::Get => self.agent.get(&request.url),
-                Method::Post => self.agent.post(&request.url),
+                Method::Post => self.post_agent.post(&request.url),
             };
             for (name, value) in &request.headers {
                 pending = pending.set(name, value);
@@ -273,5 +278,38 @@ mod tests {
         assert_eq!(response.header("etag"), Some("\"abc\""));
         assert_eq!(response.json().unwrap()["ok"], true);
         assert!(response.is_success());
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn a_post_is_not_redirected() {
+        use std::io::{Read, Write};
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/subscribe", server.local_addr().unwrap());
+        let answer = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            while !request.ends_with(b"{}") {
+                let read = stream.read(&mut chunk).unwrap();
+                assert_ne!(read, 0);
+                request.extend_from_slice(&chunk[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+
+        let response = UreqClient::new()
+            .execute(HttpRequest {
+                method: Method::Post,
+                url,
+                headers: Vec::new(),
+                body: Some("{}".to_owned()),
+            })
+            .unwrap();
+        answer.join().unwrap();
+        assert_eq!(response.status, 302);
     }
 }

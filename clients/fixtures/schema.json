@@ -79,7 +79,7 @@
           "additionalProperties": { "type": "string" }
         },
         "body": {
-          "description": "JSON response body (omitted for 204/304 or networkError)."
+          "description": "JSON response body (omitted for 204/304 or networkError). A string stands for a reply that is not a JSON object, such as a web page."
         }
       }
     },

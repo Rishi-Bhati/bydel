@@ -130,13 +130,18 @@ await bydel.sync();
 <h3 id="unsubscribe-from-the-app"><a class="heading-anchor" href="#unsubscribe-from-the-app" aria-hidden="true" tabindex="-1">#</a>Unsubscribe from the app</h3>
 <div class="code-block"><span class="code-lang">ts</span><pre tabindex="0"><code class="language-ts">if (bydel.canUnsubscribe()) {
   const result = await bydel.unsubscribe();
-  if (!result.ok) showError(&quot;Could not unsubscribe. Check your connection and try again.&quot;);
+  if (result.ok) showMessage(&quot;You are unsubscribed.&quot;);
+  else if (result.error === &quot;signup_uncertain&quot;)
+    showMessage(&quot;We stopped your sign-up. If you still get an email, use the unsubscribe link in it.&quot;);
+  else showError(&quot;Could not unsubscribe. Check your connection and try again.&quot;);
 } else {
   // Signed up in the browser or before this was added: point to the link in any email.
 }
 </code></pre></div>
 <p>This ends the signup the app made, confirmed or not, without asking for the address. It comes after <code>@bydel/client</code> 0.2.0, so build it from a checkout for now. The Rust and Kotlin clients do not have it yet. To unsubscribe there, call <a href="/docs/subscribers-and-signup/#let-people-unsubscribe-from-your-app"><code>POST {p}/v1/unsubscribe</code></a> yourself.</p>
+<p><code>signup_uncertain</code> means that the last signup never got an answer, for example because the connection dropped. The client no longer sends it, but it may have arrived, and then only the link in the email ends it.</p>
 <h3 id="signing-up-again"><a class="heading-anchor" href="#signing-up-again" aria-hidden="true" tabindex="-1">#</a>Signing up again</h3>
+<p>Create one client object per app and share it: two that keep their own copy of the same stored state overwrite each other&#39;s token. In Electron, keep it in the main process. Browser tabs may share <code>localStorage</code>.</p>
 <p>All three clients store the token of the last signup and send it when the same app signs up again, so an existing subscription stays <code>subscribed</code>, and a signup that waits for its click goes on waiting for the email already sent. This comes after <code>@bydel/client</code> 0.2.0 and after 0.1.0 of the Rust and Kotlin clients, so build from a checkout for now. Older versions read <code>pending</code> after signing up the same address again until the person clicks the link in their email, and after signing up twice within a day they keep reading <code>pending</code>, although the click does subscribe the person.</p>
 <h3 id="react-bydelclientreact"><a class="heading-anchor" href="#react-bydelclientreact" aria-hidden="true" tabindex="-1">#</a>React (<code>@bydel/client/react</code>)</h3>
 <p><code>&lt;BydelPrompt&gt;</code> renders an accessible, keyboard-usable prompt (or accepts a <code>children</code> render prop for headless styling):</p>

@@ -25,6 +25,13 @@ All notable changes to `bydel-client` are documented here. The format follows
 
 ### Fixed
 
+- A queued sign-up is no longer dropped when a network answers with its own login page
+  or a redirect. It waits for a reply from Bydel.
+- `UreqClient` no longer follows a redirect when signing up; it returns the status.
+- When the disk is full, `FileStorage` keeps the last good state instead of emptying
+  the file, and several threads can write at the same time.
+- The next `sync` after a sign-up asks for the status. Before, an address that was
+  already subscribed showed `pending` for up to a day.
 - A browser check the person finished no longer counts as open when the sign-up was
   `pending` before it.
 

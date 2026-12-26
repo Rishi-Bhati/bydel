@@ -188,6 +188,7 @@ if (bydel.prompt.shouldAsk(goodMoment = true)) {
 - `FileStorage(file)` (`:core`, atomic temp-file + move writes, readable only by the user running the app)
 - `MemoryStorage(initial = null)` (`:core`, thread-safe in-memory storage)
 - Custom `BydelStorage` (`get(): String?`, `set(value: String)`)
+- Use one `Bydel` client per stored state. Two clients or two processes on the same storage overwrite each other's `signup_token`, and signing up again then reads `pending`.
 - `HttpUrlConnectionClient` (default) or custom `BydelHttpClient` (`execute(request): BydelHttpResponse`)
 
 ## Privacy

@@ -78,7 +78,10 @@ await bydel.sync();
 ```ts
 if (bydel.canUnsubscribe()) {
   const result = await bydel.unsubscribe();
-  if (!result.ok) showError("Could not unsubscribe. Check your connection and try again.");
+  if (result.ok) showMessage("You are unsubscribed.");
+  else if (result.error === "signup_uncertain")
+    showMessage("We stopped your sign-up. If you still get an email, use the unsubscribe link in it.");
+  else showError("Could not unsubscribe. Check your connection and try again.");
 } else {
   // Signed up in the browser or before this was added: point to the link in any email.
 }
@@ -86,7 +89,11 @@ if (bydel.canUnsubscribe()) {
 
 This ends the signup the app made, confirmed or not, without asking for the address. It comes after `@bydel/client` 0.2.0, so build it from a checkout for now. The Rust and Kotlin clients do not have it yet. To unsubscribe there, call [`POST {p}/v1/unsubscribe`](08-subscribers-and-signup.md#let-people-unsubscribe-from-your-app) yourself.
 
+`signup_uncertain` means that the last signup never got an answer, for example because the connection dropped. The client no longer sends it, but it may have arrived, and then only the link in the email ends it.
+
 ### Signing up again
+
+Create one client object per app and share it: two that keep their own copy of the same stored state overwrite each other's token. In Electron, keep it in the main process. Browser tabs may share `localStorage`.
 
 All three clients store the token of the last signup and send it when the same app signs up again, so an existing subscription stays `subscribed`, and a signup that waits for its click goes on waiting for the email already sent. This comes after `@bydel/client` 0.2.0 and after 0.1.0 of the Rust and Kotlin clients, so build from a checkout for now. Older versions read `pending` after signing up the same address again until the person clicks the link in their email, and after signing up twice within a day they keep reading `pending`, although the click does subscribe the person.
 

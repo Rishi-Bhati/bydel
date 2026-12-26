@@ -2,6 +2,7 @@ import { createFreshStorage, defaultUuidV4, parseAndMigrateStorage } from "./sto
 import type {
   BuildChannel,
   BydelHttpClient,
+  BydelHttpRequest,
   BydelHttpResponse,
   BydelOptions,
   BydelStorage,
@@ -24,6 +25,8 @@ const MAX_BACKOFF_MS = DAY_MS;
 const MAX_ATTEMPTS = 10;
 const JITTER_RATIO = 0.2;
 const MAX_QUEUE_SIZE = 50;
+const REQUEST_TIMEOUT_MS = 30_000;
+const TIMEOUT = "timeout";
 
 const DEFAULT_POLICY: PromptPolicy = {
   first_ask_after_days: 0,
@@ -106,6 +109,26 @@ function isRetryableStatus(status: number, body: Record<string, unknown> | null)
   );
 }
 
+/** Bydel's own yes to a sign-up. The login page of some network also answers 200. */
+function isSignupAccepted(status: number, body: Record<string, unknown> | null): boolean {
+  return status >= 200 && status < 300 && body?.ok === true && (body.next === "check_email" || body.next === "done");
+}
+
+/** Later calls wait for earlier ones, so one request that never ends must not hold up the rest. */
+async function withTimeout<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(TIMEOUT)), REQUEST_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function isPromiseLike<T>(v: T | Promise<T>): v is Promise<T> {
   return v !== null && typeof v === "object" && typeof (v as PromiseLike<T>).then === "function";
 }
@@ -142,11 +165,17 @@ export class Bydel {
   private readonly rngFn: () => number;
   private readonly uuidFn: () => string;
 
-  private data: StorageData;
+  private data!: StorageData;
+  /** What the storage held when this client last read or wrote it, to spot another tab's changes. */
+  private lastRaw!: string | null;
   private initPromise: Promise<this>;
   private queueSeq = 0;
-  /** Counts sign-ups started or ended here, to spot a status reply that is older than the latest. */
-  private signupSeq = 0;
+  /** The end of the line for `sync()`, `subscribe()` and `unsubscribe()`: one runs at a time. */
+  private line: Promise<unknown> = Promise.resolve();
+  /** With asynchronous storage: writes that have not finished. */
+  private writes: Promise<void> = Promise.resolve();
+  private writeCount = 0;
+  private asyncStorage = false;
 
   readonly prompt: {
     shouldAsk: (ctx: { goodMoment: boolean }) => boolean;
@@ -157,6 +186,10 @@ export class Bydel {
   };
 
   constructor(options: BydelOptions) {
+    // Both hold the `signup_token`: keep them out of console.log(client) and JSON.stringify(client).
+    for (const key of ["data", "lastRaw"]) {
+      Object.defineProperty(this, key, { value: null, writable: true, enumerable: false });
+    }
     this.projectUrl = options.projectUrl.replace(/\/+$/, "");
     this.platform = options.platform;
     this.version = options.version;
@@ -181,9 +214,12 @@ export class Bydel {
             method: req.method,
             headers: req.headers,
             body: req.body,
+            // Never pass the address and the token on to another host.
+            ...(req.method === "POST" ? { redirect: "manual" as const } : {}),
           });
           return {
-            status: res.status,
+            // Browsers hide the status of a redirect.
+            status: res.type === "opaqueredirect" ? 307 : res.status,
             headers: res.headers,
             bodyText: await res.text(),
           };
@@ -193,8 +229,10 @@ export class Bydel {
 
     const raw = this.storage.get();
     if (isPromiseLike(raw)) {
+      this.asyncStorage = true;
       this.data = createFreshStorage(this.nowFn(), this.uuidFn);
       this.initPromise = raw.then(async (resolved) => {
+        this.lastRaw = resolved;
         const { data, shouldPersist } = parseAndMigrateStorage(resolved, this.nowFn(), this.uuidFn);
         this.data = data;
         if (shouldPersist) await this.persistAsync();
@@ -203,6 +241,7 @@ export class Bydel {
     } else {
       const { data, shouldPersist } = parseAndMigrateStorage(raw, this.nowFn(), this.uuidFn);
       this.data = data;
+      this.lastRaw = raw;
       if (shouldPersist) this.persist();
       this.initPromise = Promise.resolve(this);
     }
@@ -240,6 +279,7 @@ export class Bydel {
   }
 
   settingsOpened(): void {
+    this.reload();
     this.enqueueEvent("settings_opened");
   }
 
@@ -248,15 +288,22 @@ export class Bydel {
    * browser or before the app could do this: point them to the link in any email instead.
    */
   canUnsubscribe(): boolean {
+    this.reload();
     return this.data.signup_token !== null || this.data.queue.some((q) => q.kind === "subscribe");
   }
 
   /**
    * End the sign-up this install made: unsubscribe, or withdraw it while it waits to be confirmed.
    * Needs a connection; on failure nothing has changed and it can be called again.
+   *
+   * The one exception is `signup_uncertain`: the last sign-up got no answer. It is not sent again, but
+   * it may have arrived, so point the person to the unsubscribe link in any email they get.
    */
-  async unsubscribe(): Promise<UnsubscribeResult> {
-    await this.initPromise;
+  unsubscribe(): Promise<UnsubscribeResult> {
+    return this.inLine(() => this.unsubscribeImpl());
+  }
+
+  private async unsubscribeImpl(): Promise<UnsubscribeResult> {
     if (!this.canUnsubscribe()) return { ok: false, error: "no_signup_token" };
 
     const token = this.data.signup_token;
@@ -275,95 +322,103 @@ export class Bydel {
         }
         return { ok: false, error, ...(retryAfter !== undefined ? { retryAfter } : {}) };
       }
+      // Another tab signed up again meanwhile: end that one too.
+      if (this.data.signup_token && this.data.signup_token !== token) return this.unsubscribeImpl();
     }
-    this.signupSeq += 1;
-    // A sign-up still waiting in the queue never reached the server: forget it here.
+    // A sign-up waits in the queue because no answer came. The server may still have taken it, and its
+    // token never arrived here, so this client cannot end it: stop sending it, and say so.
+    const uncertain = this.data.queue.some((q) => q.kind === "subscribe");
     this.removeQueuedSubscribe();
     this.data.state = "never";
     this.data.signup_token = null;
     this.data.challenge_pending = false;
     this.data.pre_subscribe_state = null;
     await this.persistAsync();
-    return { ok: true };
+    return uncertain ? { ok: false, error: "signup_uncertain" } : { ok: true };
   }
 
-  async sync(options?: { force?: boolean }): Promise<SyncResult> {
-    await this.initPromise;
-    const force = options?.force === true;
+  sync(options?: { force?: boolean }): Promise<SyncResult> {
+    return this.inLine(() => this.syncImpl(options?.force === true));
+  }
+
+  private async syncImpl(force: boolean): Promise<SyncResult> {
     const now = this.nowFn();
 
     let flushed = 0;
-    let mutated = false;
+    let error: string | undefined;
+    // From before the flush: a sign-up sent there leaves its first status check to the next sync().
+    const lastSyncMs = this.data.last_sync_at ? Date.parse(this.data.last_sync_at) : Number.NaN;
 
     // 1. Flush eligible queued items in FIFO order.
-    const snapshot = [...this.data.queue];
-    for (const item of snapshot) {
+    for (const { id, kind } of [...this.data.queue]) {
+      // Other calls and other tabs may change the queue during a request: look the item up each time.
+      const find = () => this.data.queue.find((q) => q.id === id && q.kind === kind);
+      const waiting = find();
+      if (!waiting) continue;
       if (!force) {
-        const dueAt = Date.parse(item.next_retry_at);
+        const dueAt = Date.parse(waiting.next_retry_at);
         if (Number.isFinite(dueAt) && now < dueAt) continue;
       }
 
-      const idx = this.data.queue.indexOf(item);
-      if (idx === -1) continue;
+      const { payload } = waiting;
+      const isSubscribe = kind === "subscribe";
+      const result = await this.postJson(
+        isSubscribe ? "/v1/subscribe" : "/v1/events",
+        isSubscribe ? this.withSignupToken(payload) : payload,
+      );
+      const answered = !result.networkError && result.status >= 200 && result.status < 300;
 
-      const endpoint = item.kind === "subscribe" ? "/v1/subscribe" : "/v1/events";
-      const payload = item.kind === "subscribe" ? this.withSignupToken(item.payload) : item.payload;
-      const result = await this.postJson(endpoint, payload);
-
-      if (!result.networkError && result.status >= 200 && result.status < 300) {
-        this.data.queue.splice(idx, 1);
+      if (answered && (!isSubscribe || isSignupAccepted(result.status, result.body))) {
+        this.removeQueued(id);
         flushed += 1;
-        mutated = true;
-        if (item.kind === "subscribe") {
+        if (isSubscribe) {
           this.applySubscribeSuccess(
             result.body,
-            typeof item.payload.channel === "string" ? item.payload.channel : undefined,
+            typeof payload.channel === "string" ? payload.channel : undefined,
           );
-          // Not only after the refresh below: if the app is closed before that ends, the token is lost
-          // and the sign-up goes out a second time without it.
-          await this.persistAsync();
         }
-        continue;
-      }
-
-      if (result.networkError || isRetryableStatus(result.status, result.body)) {
+      } else {
+        const item = find();
+        if (!item) continue;
+        const retry =
+          result.networkError ||
+          isRetryableStatus(result.status, result.body) ||
+          // A redirect or a page that is not Bydel's, such as a network's login: it has not arrived.
+          (result.status < 400 && result.body?.ok !== false);
         item.attempts += 1;
-        mutated = true;
-        if (item.attempts >= MAX_ATTEMPTS) {
-          this.data.queue.splice(idx, 1);
-          if (item.kind === "subscribe") {
-            this.revertOptimisticSubscribe();
-          }
-        } else {
+        if (retry && item.attempts < MAX_ATTEMPTS) {
           const retryAfter = result.networkError
             ? undefined
             : parseRetryAfterSeconds(result.body, result.headers, now);
           item.next_retry_at = new Date(
             now + this.computeBackoffMs(item.attempts, retryAfter),
           ).toISOString();
+        } else {
+          // Permanent 4xx (including challenge_required on queued subscribe): drop item.
+          this.removeQueued(id);
+          if (isSubscribe) this.revertOptimisticSubscribe();
         }
-        continue;
       }
-
-      // Permanent 4xx (including challenge_required on queued subscribe): drop item.
-      this.data.queue.splice(idx, 1);
-      mutated = true;
-      if (item.kind === "subscribe") {
-        this.revertOptimisticSubscribe();
+      // Before the next request: if the app is closed during it, a token would be lost and its sign-up
+      // would go out a second time without it.
+      await this.persistAsync();
+      if (result.networkError && result.error === TIMEOUT) {
+        // Nobody answers. Do not keep a sign-up that waits for this call waiting for every other item.
+        error = TIMEOUT;
+        break;
       }
     }
 
     // 2. Daily refresh (config + conditional status).
-    const lastSyncMs = this.data.last_sync_at ? Date.parse(this.data.last_sync_at) : Number.NaN;
     const refreshDue =
-      force ||
-      !Number.isFinite(lastSyncMs) ||
-      now - lastSyncMs >= SYNC_INTERVAL_MS ||
-      lastSyncMs - now > SYNC_INTERVAL_MS;
+      !error &&
+      (force ||
+        !Number.isFinite(lastSyncMs) ||
+        now - lastSyncMs >= SYNC_INTERVAL_MS ||
+        lastSyncMs - now > SYNC_INTERVAL_MS);
 
     let synced = false;
-    let ok = true;
-    let error: string | undefined;
+    let ok = !error;
 
     if (refreshDue) {
       let configOk = false;
@@ -375,7 +430,7 @@ export class Bydel {
       }
 
       try {
-        const res = await this.httpClient.request({
+        const res = await this.request({
           method: "GET",
           url: `${this.projectUrl}/v1/config`,
           headers: cfgHeaders,
@@ -387,7 +442,7 @@ export class Bydel {
             const etag = getHeader(res.headers, "etag");
             if (etag) this.data.config_etag = etag;
             configOk = true;
-            mutated = true;
+            await this.persistAsync();
           } else {
             error = typeof parsed?.error === "string" ? parsed.error : "invalid_response";
           }
@@ -402,18 +457,17 @@ export class Bydel {
       }
 
       if (
-        this.data.state === "pending" ||
-        this.data.state === "subscribed" ||
-        this.data.challenge_pending
+        error !== TIMEOUT &&
+        (this.data.state === "pending" || this.data.state === "subscribed" || this.data.challenge_pending)
       ) {
-        const seq = this.signupSeq;
+        const token = this.data.signup_token;
         const statusRes = await this.postJson("/v1/status", this.metaFields({
           install_id: this.data.install_id,
         }));
         if (!statusRes.networkError && statusRes.status === 200 && statusRes.body && statusRes.body.ok !== false) {
           statusOk = true;
-          mutated = true;
-          if (seq === this.signupSeq) this.reconcileStatus(statusRes.body);
+          // Older than a sign-up another tab made meanwhile: then it says nothing about that one.
+          if (this.data.signup_token === token) this.reconcileStatus(statusRes.body);
         } else if (!configOk) {
           error = statusRes.networkError
             ? statusRes.error
@@ -424,15 +478,11 @@ export class Bydel {
       if (configOk || statusOk) {
         this.data.last_sync_at = new Date(this.nowFn()).toISOString();
         synced = true;
-        mutated = true;
         error = undefined;
+        await this.persistAsync();
       } else {
         ok = false;
       }
-    }
-
-    if (mutated) {
-      await this.persistAsync();
     }
 
     return {
@@ -446,6 +496,7 @@ export class Bydel {
 
   private shouldAskImpl(ctx: { goodMoment: boolean }): boolean {
     if (ctx?.goodMoment !== true) return false;
+    this.reload();
     if (this.data.config && this.data.config.project?.public_signup === false) return false;
     const state = this.data.state;
     if (state !== "not_asked" && state !== "later") return false;
@@ -470,6 +521,7 @@ export class Bydel {
   }
 
   private shownImpl(): void {
+    this.reload();
     if (this.data.state !== "not_asked" && this.data.state !== "later") return;
     const nowIso = new Date(this.nowFn()).toISOString();
     this.data.ask_count += 1;
@@ -479,6 +531,7 @@ export class Bydel {
   }
 
   private laterImpl(): void {
+    this.reload();
     if (this.data.state !== "not_asked" && this.data.state !== "later") return;
     const nowIso = new Date(this.nowFn()).toISOString();
     this.data.state = "later";
@@ -489,6 +542,7 @@ export class Bydel {
   }
 
   private neverImpl(): void {
+    this.reload();
     if (this.data.state !== "not_asked" && this.data.state !== "later") return;
     this.data.state = "never";
     this.enqueueEvent("prompt_never", undefined, false);
@@ -496,7 +550,15 @@ export class Bydel {
   }
 
   private async subscribeImpl(params: SubscribeParams): Promise<SubscribeResult> {
-    await this.initPromise;
+    const result = await this.inLine(() => this.sendSubscribe(params));
+    // Not in line: the app may call the client from here.
+    if (!result.ok && result.challengeUrl && this.openUrl) {
+      await this.openUrl(result.challengeUrl);
+    }
+    return result;
+  }
+
+  private async sendSubscribe(params: SubscribeParams): Promise<SubscribeResult> {
     const email = normalizeEmail(params?.email);
     if (!email) {
       return { ok: false, error: "invalid_email" };
@@ -526,7 +588,7 @@ export class Bydel {
       return { ok: true, next: "queued", queued: true };
     }
 
-    if (res.status >= 200 && res.status < 300 && res.body?.ok !== false) {
+    if (isSignupAccepted(res.status, res.body)) {
       this.removeQueuedSubscribe();
       this.applySubscribeSuccess(res.body, params.channel);
       await this.persistAsync();
@@ -534,16 +596,18 @@ export class Bydel {
       return { ok: true, next, queued: false };
     }
 
-    const errCode = typeof res.body?.error === "string" ? res.body.error : `http_${res.status}`;
+    const errCode =
+      typeof res.body?.error === "string"
+        ? res.body.error
+        : res.status >= 200 && res.status < 300
+          ? "invalid_response"
+          : `http_${res.status}`;
     if (res.status === 403 && errCode === "challenge_required") {
       this.data.challenge_pending = true;
       await this.persistAsync();
       const rawChallengeUrl = typeof res.body?.challenge_url === "string" ? res.body.challenge_url : undefined;
       const challengeUrl =
         rawChallengeUrl && isSafeChallengeUrl(rawChallengeUrl, this.projectUrl) ? rawChallengeUrl : undefined;
-      if (challengeUrl && this.openUrl) {
-        await this.openUrl(challengeUrl);
-      }
       return { ok: false, error: "challenge_required", ...(challengeUrl ? { challengeUrl } : {}) };
     }
 
@@ -559,11 +623,13 @@ export class Bydel {
   }
 
   private applySubscribeSuccess(body: Record<string, unknown> | null, channel?: string): void {
-    this.signupSeq += 1;
     this.data.state = body?.next === "done" ? "subscribed" : "pending";
     this.data.signup_token = typeof body?.signup_token === "string" ? body.signup_token : null;
     this.data.challenge_pending = false;
     this.data.pre_subscribe_state = null;
+    // The server answers `check_email` for every address, also one that stays subscribed: let the next
+    // sync() ask, instead of telling the person to check their inbox until tomorrow.
+    this.data.last_sync_at = null;
     if (typeof channel === "string") {
       this.data.channel = channel;
     }
@@ -680,9 +746,11 @@ export class Bydel {
   }
 
   private removeQueuedSubscribe(): void {
-    if (this.data.queue.some((q) => q.kind === "subscribe")) {
-      this.data.queue = this.data.queue.filter((q) => q.kind !== "subscribe");
-    }
+    this.data.queue = this.data.queue.filter((q) => q.kind !== "subscribe");
+  }
+
+  private removeQueued(id: string): void {
+    this.data.queue = this.data.queue.filter((q) => q.id !== id);
   }
 
   private enforceQueueCap(): void {
@@ -721,7 +789,7 @@ export class Bydel {
       }
   > {
     try {
-      const res = await this.httpClient.request({
+      const res = await this.request({
         method: "POST",
         url: `${this.projectUrl}${endpoint}`,
         headers: {
@@ -744,11 +812,86 @@ export class Bydel {
     }
   }
 
-  private persist(): void {
-    void this.storage.set(JSON.stringify(this.data));
+  private async request(req: BydelHttpRequest): Promise<BydelHttpResponse> {
+    try {
+      return await withTimeout(this.httpClient.request(req));
+    } finally {
+      await this.pull();
+    }
   }
 
-  private async persistAsync(): Promise<void> {
-    await this.storage.set(JSON.stringify(this.data));
+  /** Run after everything already in line, on the newest stored state. */
+  private inLine<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.line.then(async () => {
+      await this.initPromise;
+      await this.pull();
+      return run();
+    });
+    this.line = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Take over what another tab or process stored since the last look. */
+  private async pull(): Promise<void> {
+    if (!this.asyncStorage) return this.reload();
+    await this.writes;
+    const count = this.writeCount;
+    try {
+      const raw = await this.storage.get();
+      // Read before a change made here meanwhile: that change is newer.
+      if (count === this.writeCount) this.adopt(raw);
+    } catch {
+      // Unreadable right now: go on with the state in memory.
+    }
+  }
+
+  /** The same without waiting, so only for synchronous storage. */
+  private reload(): void {
+    if (this.asyncStorage) return;
+    try {
+      this.adopt(this.storage.get() as string | null);
+    } catch {
+      // As above.
+    }
+  }
+
+  private adopt(raw: string | null): void {
+    if (raw === this.lastRaw || !raw || typeof parseJsonObject(raw)?.install_id !== "string") return;
+    this.lastRaw = raw;
+    this.data = parseAndMigrateStorage(raw, this.nowFn(), this.uuidFn).data;
+  }
+
+  private persist(): void {
+    void this.persistAsync();
+  }
+
+  /**
+   * Never rejects: when storage fails (a full disk, say), the state stays in memory and the next write
+   * tries again. Writes to an asynchronous storage follow one another, so the newest one wins.
+   */
+  private persistAsync(): Promise<void> {
+    const value = JSON.stringify(this.data);
+    this.writeCount += 1;
+    if (this.asyncStorage) {
+      this.writes = this.writes
+        .then(async () => {
+          await this.storage.set(value);
+          this.wrote(value, await this.storage.get());
+        })
+        .catch(() => undefined);
+      return this.writes;
+    }
+    try {
+      void this.storage.set(value);
+      this.wrote(value, this.storage.get() as string | null);
+    } catch {
+      // As above.
+    }
+    return Promise.resolve();
+  }
+
+  /** A storage may drop a write without a word. The old value there must not pass for a newer state. */
+  private wrote(value: string, stored: string | null): void {
+    if (stored !== this.lastRaw) this.lastRaw = value;
   }
 }

@@ -106,6 +106,8 @@ class Bydel(private val config: BydelConfig) {
         val now = config.clock()
         var flushed = 0
         var mutated = false
+        // From before the flush: a sign-up sent there leaves its first status check to the next sync.
+        val lastSyncMs = synchronized(stateLock) { Time.parseIso(data.lastSyncAt) }
 
         // 1. Flush eligible queued items in FIFO order.
         val snapshotIds = synchronized(stateLock) { data.queue.map { it.id } }
@@ -133,15 +135,14 @@ class Bydel(private val config: BydelConfig) {
                 if (idx == -1) return@synchronized
                 val liveItem = data.queue[idx]
 
-                if (!result.networkError && result.status in 200..299) {
-                    if (liveItem.kind == QueueKind.SUBSCRIBE) {
-                        val nextWire = result.body?.stringOrNull("next")
-                        if (result.body?.boolOrNull("ok") == false || (nextWire != "check_email" && nextWire != "done")) {
-                            data.queue.removeAt(idx)
-                            revertOptimisticSubscribeLocked()
-                            mutated = true
-                            return@synchronized
-                        }
+                val refused = result.body?.boolOrNull("ok") == false
+                val isSubscribe = liveItem.kind == QueueKind.SUBSCRIBE
+                // Not Bydel's reply, such as a network's login page: the sign-up has not arrived.
+                val notBydel = isSubscribe && !result.networkError && result.status < 400 && !refused &&
+                    (result.status !in 200..299 || SubscribeNext.fromWire(result.body?.stringOrNull("next")) == null)
+
+                if (!result.networkError && result.status in 200..299 && !notBydel && !(isSubscribe && refused)) {
+                    if (isSubscribe) {
                         data.queue.removeAt(idx)
                         flushed += 1
                         mutated = true
@@ -157,7 +158,7 @@ class Bydel(private val config: BydelConfig) {
                     return@synchronized
                 }
 
-                if (result.networkError || isRetryableStatus(result.status, result.body)) {
+                if (result.networkError || notBydel || isRetryableStatus(result.status, result.body)) {
                     liveItem.attempts += 1
                     mutated = true
                     if (liveItem.attempts >= MAX_ATTEMPTS) {
@@ -176,7 +177,7 @@ class Bydel(private val config: BydelConfig) {
                     return@synchronized
                 }
 
-                // Permanent 4xx (including challenge_required on queued subscribe): drop & revert.
+                // Refused, or a permanent 4xx (including challenge_required on queued subscribe): drop & revert.
                 data.queue.removeAt(idx)
                 mutated = true
                 if (liveItem.kind == QueueKind.SUBSCRIBE) {
@@ -189,11 +190,8 @@ class Bydel(private val config: BydelConfig) {
         }
 
         // 2. Daily refresh (config + conditional status).
-        val refreshDue = synchronized(stateLock) {
-            if (force) return@synchronized true
-            val lastSyncMs = Time.parseIso(data.lastSyncAt) ?: return@synchronized true
-            (now - lastSyncMs >= SYNC_INTERVAL_MS) || (lastSyncMs - now > SYNC_INTERVAL_MS)
-        }
+        val refreshDue = force || lastSyncMs == null ||
+            now - lastSyncMs >= SYNC_INTERVAL_MS || lastSyncMs - now > SYNC_INTERVAL_MS
 
         var synced = false
         var ok = true
@@ -467,6 +465,9 @@ class Bydel(private val config: BydelConfig) {
         data.signupToken = body?.stringOrNull("signup_token")
         data.challengePending = false
         data.preSubscribeState = null
+        // The server answers `check_email` for every address, also one that stays subscribed: the next
+        // sync asks for the status instead of waiting a day.
+        data.lastSyncAt = null
         if (channel != null) {
             data.channel = channel
         }
@@ -664,8 +665,16 @@ class Bydel(private val config: BydelConfig) {
         }
     }
 
+    /**
+     * A storage that fails (a full disk, say) must not turn a sign-up the server accepted into an error:
+     * the state stays in memory and the next change tries again.
+     */
     private fun persistLocked() {
-        config.storage.set(data.toJsonString())
+        try {
+            config.storage.set(data.toJsonString())
+        } catch (_: Exception) {
+            // See above.
+        }
     }
 
     /** Fluent builder for Java and Kotlin callers. */

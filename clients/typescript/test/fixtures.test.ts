@@ -198,7 +198,7 @@ describe("Bydel conformance fixtures (55 shared cases)", () => {
     expect(total).toBe(55);
     expect(optionalSuites.map((s) => [s.suite, s.cases.length])).toEqual([
       ["unsubscribe", 9],
-      ["signup_token", 13],
+      ["signup_token", 15],
     ]);
   });
 

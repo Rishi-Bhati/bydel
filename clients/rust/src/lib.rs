@@ -638,6 +638,9 @@ impl Bydel {
         self.data.signup_token = signup_token;
         self.data.challenge_pending = false;
         self.data.pre_subscribe_state = None;
+        // The server answers `check_email` for every address, also one that stays
+        // subscribed: the next sync asks for the status instead of waiting a day.
+        self.data.last_sync_at = None;
         if clear_queue {
             self.data
                 .queue
@@ -827,8 +830,14 @@ impl Bydel {
                                 channel,
                                 signup_token: signup_token(&response),
                             },
-                            _ => Delivery::Drop { challenge: false },
+                            _ if refused(&response) => Delivery::Drop { challenge: false },
+                            // Not Bydel's reply, such as a network's login page:
+                            // the sign-up has not arrived.
+                            _ => Delivery::Retry { retry_after: None },
                         }
+                    }
+                    Ok(response) if response.status < 400 && !refused(&response) => {
+                        Delivery::Retry { retry_after: None }
                     }
                     Ok(response)
                         if response.status == 429 || (500..600).contains(&response.status) =>
@@ -1082,6 +1091,12 @@ enum Delivery {
     Retry {
         retry_after: Option<i64>,
     },
+}
+
+fn refused(response: &HttpResponse) -> bool {
+    response
+        .json()
+        .is_some_and(|body| body.get("ok") == Some(&Value::Bool(false)))
 }
 
 fn subscribe_failed(response: &HttpResponse) -> SubscribeResult {

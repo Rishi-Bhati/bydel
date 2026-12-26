@@ -129,6 +129,10 @@ and on Unix only the file's owner may read it;
 `MemoryStorage` is for tests and previews. Persist the same string on disk that
 `get()` returned; do not reformat it.
 
+Use one `Bydel` client per stored state. Threads can share it, but two clients or two
+processes on the same file overwrite each other's `signup_token`, and signing up again
+then reads `pending`.
+
 The install id is a random UUID v4 generated on the device, never a hardware,
 account, or device identifier.
 

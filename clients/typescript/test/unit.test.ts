@@ -1,11 +1,23 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type RequestListener } from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
-import { Bydel, localStorageAdapter, localStorageStorage, memoryStorage } from "../src/index.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Bydel, type BydelStorage, localStorageAdapter, localStorageStorage, memoryStorage } from "../src/index.js";
 import { fileStorage } from "../src/node.js";
 import { BydelPrompt } from "../react/index.js";
 import { renderWithMockReact, resetMockReact, type MockVNode } from "./mock-react.js";
@@ -26,6 +38,33 @@ function findNodes(node: unknown, pred: (n: MockVNode) => boolean, out: MockVNod
     for (const child of vn.children) findNodes(child, pred, out);
   }
   return out;
+}
+
+/** Answers like Bydel: a new token for every sign-up. Records what arrives, answered or not. */
+function scriptedServer() {
+  let count = 0;
+  const server = {
+    online: true,
+    status: "pending",
+    before: async (_path: string): Promise<void> => {},
+    sent: [] as { path: string; body: Record<string, unknown> }[],
+    fetch: (async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path !== "/v1/config" && path !== "/v1/status") {
+        server.sent.push({ path, body: JSON.parse(String(init?.body)) });
+      }
+      if (!server.online) throw new TypeError("offline");
+      const token = path === "/v1/subscribe" ? `token-${(count += 1)}` : undefined;
+      await server.before(path);
+      return new Response(
+        JSON.stringify({ ok: true, next: "check_email", state: server.status, signup_token: token }),
+        { status: 200 },
+      );
+    }) as typeof globalThis.fetch,
+    client: (storage: BydelStorage) =>
+      new Bydel({ projectUrl: "https://news.example.com", platform: "linux", storage, fetch: server.fetch }),
+  };
+  return server;
 }
 
 describe("bydel-client unit & build tests", () => {
@@ -284,7 +323,7 @@ describe("bydel-client unit & build tests", () => {
     expect(client.state()).toBe("subscribed");
   });
 
-  it("ignores a status reply that is older than the latest sign-up or unsubscribe", async () => {
+  it("lets a status reply that is under way not undo a later sign-up or unsubscribe", async () => {
     const json = (body: unknown) =>
       new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
     for (const [act, stale, expected] of [
@@ -310,13 +349,281 @@ describe("bydel-client unit & build tests", () => {
       await client.prompt.subscribe({ email: "user@example.com" });
       const syncing = client.sync({ force: true });
       await statusAsked;
-      if (act === "subscribe") await client.prompt.subscribe({ email: "other@example.com" });
-      else await client.unsubscribe();
+      const acting =
+        act === "subscribe" ? client.prompt.subscribe({ email: "other@example.com" }) : client.unsubscribe();
       answerStatus(json({ ok: true, state: stale, channel: null }));
       expect((await syncing).ok).toBe(true);
+      expect((await acting).ok).toBe(true);
       expect(client.state(), act).toBe(expected);
       expect(client.canUnsubscribe(), act).toBe(act === "subscribe");
     }
+  });
+
+  it("runs calls that overlap one after another, each with the token of the one before", async () => {
+    const server = scriptedServer();
+    const client = server.client(memoryStorage());
+    const [first, second] = await Promise.all([
+      client.prompt.subscribe({ email: "user@example.com" }),
+      client.prompt.subscribe({ email: "user@example.com" }),
+    ]);
+    expect([first.ok, second.ok]).toEqual([true, true]);
+    const leaving = client.unsubscribe();
+    const returning = client.prompt.subscribe({ email: "user@example.com" });
+    expect([(await leaving).ok, (await returning).ok]).toEqual([true, true]);
+    expect(server.sent.map((r) => [r.path, r.body.signup_token])).toEqual([
+      ["/v1/subscribe", undefined],
+      ["/v1/subscribe", "token-1"],
+      ["/v1/unsubscribe", "token-2"],
+      ["/v1/subscribe", undefined],
+    ]);
+    expect([client.state(), client.canUnsubscribe()]).toEqual(["pending", true]);
+  });
+
+  it("keeps a sign-up that joins the queue while another item is being sent", async () => {
+    const server = scriptedServer();
+    const storage = memoryStorage();
+    const client = server.client(storage);
+    client.settingsOpened();
+    client.prompt.shown();
+    const other = server.client(storage);
+    let added = false;
+    server.before = async (path) => {
+      if (path !== "/v1/events" || added) return;
+      added = true;
+      server.online = false;
+      expect(await other.prompt.subscribe({ email: "user@example.com" })).toMatchObject({ queued: true });
+      server.online = true;
+    };
+    expect(await client.sync({ force: true })).toMatchObject({ flushed: 2, remaining: 1 });
+    expect(await client.sync({ force: true })).toMatchObject({ flushed: 1, remaining: 0 });
+    expect(server.sent.filter((r) => r.path === "/v1/subscribe")).toHaveLength(2);
+  });
+
+  it("follows what another tab stored, before and during a request", async () => {
+    const server = scriptedServer();
+    const storage = memoryStorage();
+    const one = server.client(storage);
+    const two = server.client(storage);
+    await one.prompt.subscribe({ email: "user@example.com" });
+    expect(two.canUnsubscribe()).toBe(true);
+    await two.prompt.subscribe({ email: "user@example.com" });
+    expect(server.sent[1]!.body.signup_token).toBe("token-1");
+
+    // `two` signs up while `one` waits for the status: the reply is about the earlier sign-up.
+    server.before = async (path) => {
+      if (path !== "/v1/status") return;
+      server.before = async () => {};
+      await two.prompt.subscribe({ email: "user@example.com" });
+    };
+    server.status = "not_asked";
+    await one.sync({ force: true });
+    expect(JSON.parse(storage.get() as string)).toMatchObject({ state: "pending", signup_token: "token-3" });
+    expect(await one.unsubscribe()).toEqual({ ok: true });
+    expect(server.sent.at(-1)!.body.signup_token).toBe("token-3");
+    expect([two.canUnsubscribe(), two.prompt.shouldAsk({ goodMoment: true })]).toEqual([false, false]);
+  });
+
+  it("ends the sign-up of another tab too when it comes during unsubscribe()", async () => {
+    const server = scriptedServer();
+    const storage = memoryStorage();
+    const one = server.client(storage);
+    const two = server.client(storage);
+    await one.prompt.subscribe({ email: "user@example.com" });
+    server.before = async (path) => {
+      if (path !== "/v1/unsubscribe") return;
+      server.before = async () => {};
+      await two.prompt.subscribe({ email: "user@example.com" });
+    };
+    expect(await one.unsubscribe()).toEqual({ ok: true });
+    const ended = server.sent.filter((r) => r.path === "/v1/unsubscribe").map((r) => r.body.signup_token);
+    expect(ended.sort()).toEqual(["token-1", "token-2"]);
+    expect(one.state()).toBe("never");
+  });
+
+  it("does not call it unsubscribed when an unanswered sign-up may have arrived", async () => {
+    const server = scriptedServer();
+    const client = server.client(memoryStorage());
+    await client.prompt.subscribe({ email: "user@example.com" });
+    server.online = false;
+    await client.prompt.subscribe({ email: "other@example.com" });
+    expect(await client.unsubscribe()).toEqual({ ok: false, error: "network_error" });
+    expect([client.state(), client.canUnsubscribe()]).toEqual(["pending", true]);
+    server.online = true;
+    // The sign-up that did get an answer is ended for certain.
+    expect(await client.unsubscribe()).toEqual({ ok: false, error: "signup_uncertain" });
+    expect(server.sent.at(-1)).toMatchObject({ path: "/v1/unsubscribe", body: { signup_token: "token-1" } });
+    expect([client.state(), client.canUnsubscribe()]).toEqual(["never", false]);
+    expect(await client.sync({ force: true })).toMatchObject({ flushed: 0 });
+  });
+
+  it("keeps working in memory when storage fails, with a word or without", async () => {
+    for (const how of ["throws", "drops", "rejects"] as const) {
+      const server = scriptedServer();
+      let raw: string | null = null;
+      let full = false;
+      const set = (value: string) => {
+        if (!full) raw = value;
+        else if (how !== "drops") throw new Error("disk full");
+      };
+      const client = server.client(
+        how === "rejects"
+          ? { get: async () => raw, set: async (value) => set(value) }
+          : { get: () => raw, set },
+      );
+      await client.init();
+      client.prompt.shown();
+      await client.sync();
+      full = true;
+      expect((await client.prompt.subscribe({ email: "user@example.com" })).ok, how).toBe(true);
+      expect((await client.sync({ force: true })).ok, how).toBe(true);
+      await client.prompt.subscribe({ email: "user@example.com" });
+      expect(server.sent.at(-1)!.body.signup_token, how).toBe("token-1");
+      full = false;
+      expect(await client.unsubscribe(), how).toEqual({ ok: true });
+      expect(JSON.parse(raw!), how).toMatchObject({ state: "never", signup_token: null });
+    }
+  });
+
+  it("writes to asynchronous storage in order, and reads nothing older back", async () => {
+    const server = scriptedServer();
+    let raw: string | null = null;
+    let delay = 20;
+    const client = await Bydel.create({
+      projectUrl: "https://news.example.com",
+      platform: "ios",
+      fetch: server.fetch,
+      storage: {
+        async get() {
+          const value = raw;
+          await new Promise((done) => setTimeout(done, 5));
+          return value;
+        },
+        async set(value) {
+          await new Promise((done) => setTimeout(done, (delay = Math.max(0, delay - 10))));
+          raw = value;
+        },
+      },
+    });
+    client.prompt.shown();
+    client.prompt.later();
+    const syncing = client.sync();
+    await new Promise((done) => setTimeout(done, 1));
+    client.settingsOpened();
+    await syncing;
+    await client.sync({ force: true });
+    expect(server.sent.map((r) => r.body.event).sort()).toEqual(["prompt_deferred", "prompt_shown", "settings_opened"]);
+    expect(JSON.parse(raw!)).toMatchObject({ state: "later", ask_count: 1, queue: [] });
+  });
+
+  it("lets the app call the client from openUrl", async () => {
+    const calls: unknown[] = [];
+    const client: Bydel = new Bydel({
+      projectUrl: "https://news.example.com",
+      platform: "linux",
+      storage: memoryStorage(),
+      fetch: async (input) =>
+        String(input).endsWith("/v1/subscribe")
+          ? new Response(
+              JSON.stringify({
+                ok: false,
+                error: "challenge_required",
+                challenge_url: "https://news.example.com/subscribe",
+              }),
+              { status: 403 },
+            )
+          : new Response(JSON.stringify({ ok: true, state: "not_asked" }), { status: 200 }),
+      openUrl: async (url) => {
+        calls.push(url, (await client.sync({ force: true })).ok);
+      },
+    });
+    expect(await client.prompt.subscribe({ email: "user@example.com" })).toMatchObject({ ok: false });
+    expect(calls).toEqual(["https://news.example.com/subscribe", true]);
+  });
+
+  it("gives up on a request without an answer, so that later calls get their turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = scriptedServer();
+      const client = server.client(memoryStorage());
+      client.settingsOpened();
+      client.prompt.shown();
+      server.before = () => new Promise(() => {});
+      const syncing = client.sync({ force: true });
+      const signingUp = client.prompt.subscribe({ email: "user@example.com" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await syncing).toMatchObject({ ok: false, synced: false, error: "timeout", remaining: 2 });
+      expect(server.sent).toHaveLength(2);
+      server.before = async () => {};
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await signingUp).toMatchObject({ ok: true, queued: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never sends the address and the token on to where a redirect points", async () => {
+    const seen: string[] = [];
+    const listen = (handler: RequestListener) =>
+      new Promise<{ url: string; close: () => void }>((done) => {
+        const server = createServer(handler).listen(0, "127.0.0.1", () => {
+          const { port } = server.address() as AddressInfo;
+          done({ url: `http://127.0.0.1:${port}`, close: () => server.close() });
+        });
+      });
+    const elsewhere = await listen((req, res) => {
+      seen.push(req.url!);
+      res.end(JSON.stringify({ ok: true, next: "done", signup_token: "not-bydel" }));
+    });
+    const bydel = await listen((req, res) => {
+      res.writeHead(req.method === "POST" ? 307 : 304, { location: `${elsewhere.url}${req.url}` }).end();
+    });
+    try {
+      const storage = memoryStorage();
+      const server = scriptedServer();
+      server.online = false;
+      await server.client(storage).prompt.subscribe({ email: "user@example.com" });
+      const client = new Bydel({ projectUrl: bydel.url, platform: "web", storage });
+      expect(await client.prompt.subscribe({ email: "user@example.com" })).toEqual({ ok: false, error: "http_307" });
+      // The queued one waits: the network, not Bydel, turned it away.
+      expect(await client.sync({ force: true })).toMatchObject({ flushed: 0, remaining: 1 });
+      expect(seen).toEqual([]);
+    } finally {
+      elsewhere.close();
+      bydel.close();
+    }
+  });
+
+  it("does not show the token or the address when the client is printed", async () => {
+    const server = scriptedServer();
+    const client = server.client(fileStorage(join(tmpdir(), "bydel-never-written", "state.json")));
+    const quiet = server.client({ get: () => null, set: () => {} });
+    for (const printed of [client, quiet]) {
+      server.online = true;
+      await printed.prompt.subscribe({ email: "user@example.com" });
+      server.online = false;
+      await printed.prompt.subscribe({ email: "user@example.com" });
+      const text = inspect(printed, { depth: 9 }) + JSON.stringify(printed);
+      expect(text).toContain("https://news.example.com");
+      expect(text).not.toMatch(/token-|user@example/);
+    }
+    rmSync(join(tmpdir(), "bydel-never-written"), { recursive: true, force: true });
+  });
+
+  it("fileStorage keeps the last good state when there is no room for a new one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bydel-test-"));
+    tempDirs.push(dir);
+    // File names end at 255 bytes: this one fits, a temporary file next to it does not.
+    const path = join(dir, "s".repeat(250));
+    writeFileSync(path, "last good state");
+    expect(() => fileStorage(path).set("new state")).toThrow();
+    expect(readFileSync(path, "utf8")).toBe("last good state");
+
+    const other = join(dir, "state.json");
+    fileStorage(other).set("one");
+    fileStorage(other).set("two");
+    expect(readFileSync(other, "utf8")).toBe("two");
+    expect(readdirSync(dir).sort()).toEqual(["s".repeat(250), "state.json"]);
   });
 
   it("shows the server the sign-up it made before, also when the new one had to wait", async () => {
