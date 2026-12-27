@@ -290,6 +290,7 @@ const cfg = {
   name: workerName,
   main: "src/index.ts",
   compatibility_date: "2026-12-01",
+  compatibility_flags: ["global_fetch_strictly_public"],
   workers_dev: domain ? false : true,
   observability: { enabled: true, head_sampling_rate: 1 },
   assets: {

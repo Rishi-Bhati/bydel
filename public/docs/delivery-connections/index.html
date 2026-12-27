@@ -131,7 +131,8 @@
 <h3 id="setup-and-webhooks"><a class="heading-anchor" href="#setup-and-webhooks" aria-hidden="true" tabindex="-1">#</a>Setup and webhooks</h3>
 <ol>
 <li>In Unsent, create a managed API key restricted to the sender addresses Bydel will use.</li>
-<li>Copy <code>api_key</code> and <code>api_secret</code> into Bydel, plus either <code>binding_name</code> or <code>base_url</code>.</li>
+<li>Copy <code>api_key</code> and <code>api_secret</code> into Bydel, plus either <code>binding_name</code> or <code>base_url</code>.
+If both run in one Cloudflare account on <code>workers.dev</code>, a <code>base_url</code> works only when Bydel&#39;s Wrangler config has <code>&quot;compatibility_flags&quot;: [&quot;global_fetch_strictly_public&quot;]</code>. New installs have it; <a href="/docs/install-cloudflare/#running-unsent-alongside-bydel">add it to an older one</a>. A <code>binding_name</code> works without it.</li>
 <li>Press <strong>Test</strong>. Bydel probes Unsent&#39;s features and records its capabilities. (Older Unsent servers without custom header support cannot send <code>topic</code> or <code>important</code> categories because those require <code>List-Unsubscribe</code> headers.)</li>
 <li>In Unsent under <strong>Webhooks → Add Webhook</strong>, paste <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code>, subscribe to <code>email.sent</code>, <code>email.failed</code>, <code>email.bounced</code>, <code>email.complained</code> and <code>email.delivered</code>, and copy the <code>whsec_...</code> secret into <code>webhook_secret</code>.</li>
 </ol>

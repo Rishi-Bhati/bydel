@@ -18,6 +18,7 @@ import {
   mapUnsentEmail,
   mapUnsentEmailStatus,
   mapUnsentError,
+  UNSENT_NOT_FOUND,
   type UnsentEmailRecord,
   type UnsentErrorBody,
 } from "./map";
@@ -587,7 +588,7 @@ async function testConnection(conn: Connection): Promise<CheckResult> {
     return {
       ok: false,
       code: isRetryableStatus(healthRes.status) ? "unreachable" : "error",
-      message: `Unsent health check returned HTTP ${healthRes.status}.`,
+      message: healthRes.status === 404 ? UNSENT_NOT_FOUND : `Unsent health check returned HTTP ${healthRes.status}.`,
     };
   }
 
@@ -949,6 +950,7 @@ async function queueDepth(conn: Connection): Promise<number> {
   if (res.status >= 300 && res.status < 400) {
     throw new Error("Unsent returned an unexpected redirect.");
   }
+  if (res.status === 404) throw new Error(UNSENT_NOT_FOUND);
   if (!res.ok) {
     const err = await readJson<UnsentErrorBody>(res);
     throw new Error(err?.error?.trim().slice(0, 200) || `Unsent returned HTTP ${res.status}.`);

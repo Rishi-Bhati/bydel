@@ -174,6 +174,14 @@ Leave the public paths open, because forms, email links, webhooks and the health
 
 Unsent is a sibling open-source sending service. If it runs on the same Cloudflare account, `--unsent-service <name>` or `--with-unsent <path-or-git-url>` connect the two through a service binding. This is optional. See [Delivery connections](13-delivery-connections.md#unsent) for the adapter settings.
 
+Without a service binding, Bydel calls Unsent at its web address. If both are on `workers.dev` in the same account, Cloudflare blocks that call unless Bydel has a compatibility flag. New installs have it. If your `wrangler.jsonc` (or your copy of `wrangler.toml`) is older, add this line next to `compatibility_date` and deploy again:
+
+```jsonc
+"compatibility_flags": ["global_fetch_strictly_public"],
+```
+
+In `wrangler.toml` it is `compatibility_flags = ["global_fetch_strictly_public"]`.
+
 ## Next step
 
 [First-run setup](05-first-run-setup.md).

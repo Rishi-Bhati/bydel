@@ -64,6 +64,7 @@ Press **Test** after saving to verify your credentials. Then run **Check** on ea
 
 1. In Unsent, create a managed API key restricted to the sender addresses Bydel will use.
 2. Copy `api_key` and `api_secret` into Bydel, plus either `binding_name` or `base_url`.
+   If both run in one Cloudflare account on `workers.dev`, a `base_url` works only when Bydel's Wrangler config has `"compatibility_flags": ["global_fetch_strictly_public"]`. New installs have it; [add it to an older one](03-install-cloudflare.md#running-unsent-alongside-bydel). A `binding_name` works without it.
 3. Press **Test**. Bydel probes Unsent's features and records its capabilities. (Older Unsent servers without custom header support cannot send `topic` or `important` categories because those require `List-Unsubscribe` headers.)
 4. In Unsent under **Webhooks → Add Webhook**, paste `https://mail.example.com/api/webhooks/<connection_id>`, subscribe to `email.sent`, `email.failed`, `email.bounced`, `email.complained` and `email.delivered`, and copy the `whsec_...` secret into `webhook_secret`.
 

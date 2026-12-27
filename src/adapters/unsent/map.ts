@@ -229,6 +229,10 @@ const AUTH_ERROR_CODES = new Set([
   "missing_signature",
 ]);
 
+export const UNSENT_NOT_FOUND =
+  "No Unsent at this address (HTTP 404). Check the base URL. If both run on workers.dev in one Cloudflare account, " +
+  "Bydel needs the compatibility flag global_fetch_strictly_public or a service binding.";
+
 /** Map a non-2xx Unsent `POST /api/send` response to a Bydel `SendResult`. */
 export function mapUnsentError(status: number, body: UnsentErrorBody | null): SendResult {
   const code = body?.code?.trim();
@@ -262,6 +266,11 @@ export function mapUnsentError(status: number, body: UnsentErrorBody | null): Se
       message,
       retryable: false,
     };
+  }
+
+  // Unsent has this route, so something else answered: a wrong base URL, or Cloudflare between two Workers of one account.
+  if (status === 404) {
+    return { ok: false, code: "unreachable", message: UNSENT_NOT_FOUND, retryable: true };
   }
 
   if (status === 409) {

@@ -13,6 +13,8 @@
 name = "bydel"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
+# Lets Bydel call an Unsent Worker on the same workers.dev subdomain.
+compatibility_flags = ["global_fetch_strictly_public"]
 workers_dev = true
 
 [observability]

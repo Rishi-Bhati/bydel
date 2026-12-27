@@ -589,6 +589,15 @@ describe("unsentAdapter", () => {
         retryable: true,
       });
 
+      // 404 from in front of Unsent (Cloudflare 1042, wrong base URL) -> nobody took the mail, retryable
+      for (const body of ["error code: 1042", JSON.stringify({ error: "Not found" })]) {
+        const f404 = makeFakeFetch(() => new Response(body, { status: 404 }));
+        const res = await unsentAdapter.send(makeConn(f404.fetch), makeMessage());
+        expect(res).toMatchObject({ ok: false, code: "unreachable", retryable: true });
+        expect(res.message).toContain("404");
+        expect(res.permanent_recipient_failure).toBeUndefined();
+      }
+
       // SSRF blocked before fetch is called
       const fUnused = makeFakeFetch(() => new Response("should not run", { status: 200 }));
       const ssrfConn = makeConn(fUnused.fetch, { settings: { base_url: "http://169.254.169.254" } });

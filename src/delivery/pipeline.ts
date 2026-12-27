@@ -89,10 +89,15 @@ function neverTaken(error: string | null): boolean {
   return NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
 }
 
-const goesAlone = (retry: CampaignRetryState | null) => Boolean(retry?.error?.startsWith(BATCH_REFUSED));
-
-/** Not taken either, but it may be this person's mailbox and not the provider: repeated now and then, and given up in time. */
+/**
+ * Not taken either. SMTP servers answer the same for one full mailbox and for a used up quota, and nothing tells them apart
+ * for sure. So these people are tried again now and then, on their own, and never given up: a newsletter that stays open
+ * can be cancelled, a mail nobody sent cannot be seen.
+ */
 const isBusy = (retry: CampaignRetryState | null) => retry?.error?.split(":")[0] === RECIPIENT_BUSY;
+
+/** A request of their own: whatever is wrong with this address costs nobody else a try. */
+const goesAlone = (retry: CampaignRetryState | null) => Boolean(retry?.error?.startsWith(BATCH_REFUSED)) || isBusy(retry);
 
 /** The error to keep. A refusal does not make an earlier try certain, so that one stays in front (see `neverTaken`). */
 function errorAfter(before: CampaignRetryState | null, error: string, certain: boolean): string {
@@ -848,7 +853,8 @@ export async function sendCampaignBatch(
   // What the provider never took does not run out: it can wait until the key or the quota is in order again.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
   const busySince = new Date(effectiveNowMs - BUSY_WAIT_MS).toISOString();
-  const isOver = (row: CampaignBatchCandidate) => row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error);
+  const isOver = (row: CampaignBatchCandidate) =>
+    row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error) && !isBusy(row.retry);
   await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
   // The query may have cut the last batch in two. (Those who are over are given up all the same, in parts if need be.)
   const cut = wholeBatches && found.retries.length === retryLimit ? found.retries[retryLimit - 1]!.retry!.batchKey : null;
@@ -989,7 +995,7 @@ export async function sendCampaignBatch(
     });
   }
 
-  // A mail server may hang up at somebody whose mailbox is busy: they go last.
+  // Several busy people in a row stop the round: they go last.
   retryItems.sort((a, b) => Number(isBusy(a.retry)) - Number(isBusy(b.retry)));
 
   // One request each. First tries go first, so repeats that keep failing cannot stop the round before them.
@@ -1236,7 +1242,7 @@ export async function recoverStaleSending(
   const staleBeforeIso = new Date(cutoffMs).toISOString();
   const stale = await listStaleSendingMessages(env, staleBeforeIso, opts.limit ?? 100);
   if (!stale.length) return { recovered: [] };
-  await markMessagesUnknown(env, stale, now());
+  await markMessagesUnknown(env, stale, staleBeforeIso, now());
   return { recovered: stale };
 }
 

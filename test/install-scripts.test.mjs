@@ -191,6 +191,12 @@ test("wrangler.toml (Deploy button) has no ids and matches wrangler.example.json
   assert.equal(str("name"), example.name);
   assert.equal(str("main"), example.main);
   assert.equal(str("compatibility_date"), example.compatibility_date);
+  // Without it, an Unsent Worker on the same workers.dev subdomain answers 404 (Cloudflare error 1042).
+  assert.deepEqual(example.compatibility_flags, ["global_fetch_strictly_public"]);
+  const flags = /^compatibility_flags\s*=\s*(\[.*\])/m.exec(toml)?.[1];
+  assert.deepEqual(JSON.parse(flags ?? "[]"), example.compatibility_flags);
+  const installer = /^\s*compatibility_flags: (\[.*\]),$/m.exec(readFileSync(join(repo, "install.sh"), "utf8"))?.[1];
+  assert.deepEqual(JSON.parse(installer ?? "[]"), example.compatibility_flags);
   const rwf = /^run_worker_first\s*=\s*(\[.*\])/m.exec(toml)?.[1];
   assert.deepEqual(JSON.parse(rwf), example.assets.run_worker_first);
   assert.equal(str("directory"), example.assets.directory);

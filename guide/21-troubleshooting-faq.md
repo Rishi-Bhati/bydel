@@ -13,7 +13,11 @@ Quick fixes for the most common problems when running Bydel, followed by answers
 
 ### A campaign stays `sending`
 
-Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. Other errors are tried again for up to 23 hours, and so is anybody an SMTP server refuses for now, because a mailbox is full or the server's quota is used up ([details](10-campaigns.md#when-the-provider-has-a-problem)).
+Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. With `recipient_busy` (SMTP), either one mailbox is full or the server's quota is used up. Bydel tries again about every half hour until the server takes the mail. **Email → Messages** shows whose mail it is (state `failed`). Cancel the campaign if you do not want to wait. Other errors that may pass are tried again for up to 23 hours if the service can recognise a repeat ([details](10-campaigns.md#when-the-provider-has-a-problem)).
+
+### `No Unsent at this address (HTTP 404)`
+
+The base URL of the Unsent connection is wrong, or Bydel and Unsent both run on `workers.dev` in one Cloudflare account and Bydel lacks a compatibility flag (Cloudflare calls this error 1042). Correct the URL, [add the flag](03-install-cloudflare.md#running-unsent-alongside-bydel), or connect through a service binding. A campaign waits meanwhile and tries again for up to 23 hours; nobody is suppressed. A single message counts as `failed` and can be [resent](14-email-dashboard.md#resending-a-failed-message).
 
 ### Mail goes to Outbox instead of real inboxes
 
