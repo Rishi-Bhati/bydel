@@ -8,6 +8,7 @@ import { now } from "../env";
 import { hashPersonEmail } from "./global";
 import { chunkForIn, sqlPlaceholders } from "./sql";
 import type {
+  CampaignRow,
   DeliveryEventRow,
   InstanceRow,
   MessageLatencyKind,
@@ -317,8 +318,8 @@ export interface CampaignRetryState {
   createdAt: string;
   updatedAt: string;
   error: string | null;
-  /** First message of the batch request this one was sent in (all of them share `createdAt`). */
-  groupId: string;
+  /** The key of the batch request it was sent in, the same for everybody in that batch. Null if it was sent alone. */
+  batchKey: string | null;
 }
 
 interface CandidateSqlRow extends Omit<CampaignBatchCandidate, "retry"> {
@@ -326,7 +327,14 @@ interface CandidateSqlRow extends Omit<CampaignBatchCandidate, "retry"> {
   m_created_at: string | null;
   m_updated_at: string | null;
   m_error: string | null;
-  m_group: string | null;
+}
+
+/**
+ * In a batch request with a key of its own, the idempotency key of each message is that key, `#` and its place in the
+ * batch. So the batch can be told from its rows, even when some of them are gone.
+ */
+export function batchMessageKey(batchKey: string, place: number): string {
+  return `${batchKey}#${place}`;
 }
 
 /**
@@ -374,21 +382,19 @@ export async function fetchCampaignBatchCandidates(
     // Starts from the failed messages (few) instead of every queued recipient.
     env.DB.prepare(
       `SELECT ${columns},
-         m.idempotency_key AS m_key, m.created_at AS m_created_at, m.updated_at AS m_updated_at, m.error AS m_error,
-         (SELECT g.id FROM messages g WHERE g.campaign_id = m.campaign_id AND g.created_at = m.created_at
-          ORDER BY g.rowid LIMIT 1) AS m_group
+         m.idempotency_key AS m_key, m.created_at AS m_created_at, m.updated_at AS m_updated_at, m.error AS m_error
        FROM messages m
        CROSS JOIN campaign_recipients r
          ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id AND r.subscriber_id = m.subscriber_id
         AND r.message_id = m.id AND r.status = 'queued'
        ${joins}
        WHERE m.status = 'failed' AND +m.campaign_id = ? AND +m.project_id = ? AND +m.connection_id = ?
-       ORDER BY m.updated_at, m.created_at, m.rowid
+       ORDER BY m.updated_at, m.created_at, substr(m.idempotency_key, 1, instr(m.idempotency_key, '#')), m.rowid
        LIMIT ?`,
     ).bind(categoryId, campaignId, projectId, connectionId, input.retryLimit),
   ]);
   const toCandidate = (row: CandidateSqlRow): CampaignBatchCandidate => {
-    const { m_key, m_created_at, m_updated_at, m_error, m_group, ...rest } = row;
+    const { m_key, m_created_at, m_updated_at, m_error, ...rest } = row;
     return {
       ...rest,
       retry: m_key && m_created_at && row.message_id
@@ -397,7 +403,7 @@ export async function fetchCampaignBatchCandidates(
             createdAt: m_created_at,
             updatedAt: m_updated_at ?? m_created_at,
             error: m_error,
-            groupId: m_group ?? row.message_id,
+            batchKey: m_key.includes("#") ? m_key.slice(0, m_key.indexOf("#")) : null,
           }
         : null,
     };
@@ -459,7 +465,8 @@ export async function giveUpCampaignRecipients(
   await env.DB.prepare(
     `UPDATE campaign_recipients SET status = 'failed'
      WHERE project_id = ? AND campaign_id = ? AND status = 'queued'
-       AND subscriber_id IN (SELECT value FROM json_each(?))`,
+       AND subscriber_id IN (SELECT value FROM json_each(?))
+       AND EXISTS (SELECT 1 FROM messages m WHERE m.id = campaign_recipients.message_id AND m.status = 'failed')`,
   )
     .bind(projectId, campaignId, JSON.stringify(subscriberIds))
     .run();
@@ -491,80 +498,152 @@ export async function skipCampaignRecipients(
   await env.DB.prepare(
     `UPDATE campaign_recipients SET status = 'skipped'
      WHERE project_id = ? AND campaign_id = ? AND status = 'queued'
-       AND subscriber_id IN (SELECT value FROM json_each(?))`,
+       AND subscriber_id IN (SELECT value FROM json_each(?))
+       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = campaign_recipients.message_id AND m.status = 'sending')`,
   )
     .bind(projectId, campaignId, JSON.stringify(subscriberIds))
     .run();
 }
 
+/** A message about to be sent, and what the round read about this person before: the claim holds only if it still is so. */
+export interface CampaignClaimItem extends NewSendingMessage {
+  /** The recipient's message so far: null for nobody mailed yet, the same as `id` for a repeat. */
+  previousMessageId: string | null;
+  /** Repeats only: when the last try ended. */
+  retryOf?: string;
+}
+
 /**
- * The 7.6 guard, written before the mails of one chunk go out, in one transaction: either all of these people are marked
- * as being mailed or none of them.
+ * The 7.6 guard, written before the mails of one chunk go out, in one transaction. Returns the ids of the messages this
+ * round may send: not of people whom another round has claimed since they were read, and of nobody once the newsletter
+ * was cancelled, queued anew or rescheduled. With `allOrNone`, repeats are claimed together or not at all.
  */
 export async function claimCampaignMessages(
   env: Env,
   input: {
     projectId: string;
-    campaignId: string;
-    messages: (NewSendingMessage & { retry?: boolean })[];
+    campaign: Pick<CampaignRow, "id" | "queued_at" | "scheduled_at">;
+    messages: CampaignClaimItem[];
+    allOrNone: boolean;
     at: string;
   },
-): Promise<void> {
-  const { projectId, campaignId, at } = input;
+): Promise<Set<string>> {
+  const { projectId, campaign, at } = input;
   const rows = input.messages.map((m) => {
     const to = m.toAddress.trim().toLowerCase();
     return { ...m, toAddress: to, toDomain: emailDomain(to) };
   });
   const ids = rows.map((m) => m.id);
-  const fresh = rows.filter((m) => !m.retry);
-  const repeats = rows.filter((m) => m.retry);
-  const stmts: D1PreparedStatement[] = [
-    statsOfStmt(env.DB, ids, -1),
-    env.DB.prepare(
-      `UPDATE campaigns SET status = 'sending', updated_at = ?
-       WHERE project_id = ? AND id = ? AND status = 'queued'`,
-    ).bind(at, projectId, campaignId),
-  ];
+  const fresh = rows.filter((m) => !m.retryOf);
+  const repeats = rows.filter((m) => m.retryOf);
+  const live = "c.status IN ('queued', 'sending') AND c.queued_at IS ? AND c.scheduled_at IS ?";
+  const liveArgs = [campaign.queued_at, campaign.scheduled_at];
+  const stmts: D1PreparedStatement[] = [statsOfStmt(env.DB, ids, -1)];
+  const claims: number[] = [];
   if (fresh.length) {
     const list = JSON.stringify(fresh);
+    claims.push(stmts.length);
     stmts.push(
       env.DB.prepare(
         `${withList({
-          id: "id", project_id: "projectId", category_id: "categoryId", campaign_id: "campaignId",
-          subscriber_id: "subscriberId", sender_id: "senderId", connection_id: "connectionId",
-          idempotency_key: "idempotencyKey", to_address: "toAddress", to_domain: "toDomain", subject: "subject",
-          created_at: "createdAt",
+          id: "id", category_id: "categoryId", subscriber_id: "subscriberId", sender_id: "senderId",
+          connection_id: "connectionId", idempotency_key: "idempotencyKey", to_address: "toAddress",
+          to_domain: "toDomain", subject: "subject", created_at: "createdAt", previous: "previousMessageId",
         })}
          INSERT INTO messages
            (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id, idempotency_key,
             status, attempts, to_address, to_domain, subject, created_at, updated_at)
-         SELECT id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id, idempotency_key,
-            'sending', 1, to_address, to_domain, subject, created_at, ?
-         FROM x`,
-      ).bind(list, at),
+         SELECT x.id, r.project_id, x.category_id, r.campaign_id, x.subscriber_id, x.sender_id, x.connection_id,
+            x.idempotency_key, 'sending', 1, x.to_address, x.to_domain, x.subject, x.created_at, ?
+         FROM x
+         CROSS JOIN campaign_recipients r
+           ON r.project_id = ? AND r.campaign_id = ? AND r.subscriber_id = x.subscriber_id
+         JOIN campaigns c ON c.project_id = r.project_id AND c.id = r.campaign_id
+         LEFT JOIN messages p ON p.id = r.message_id
+         WHERE r.status = 'queued' AND r.message_id IS x.previous AND COALESCE(p.status, 'failed') = 'failed'
+           AND ${live}
+         RETURNING id`,
+      ).bind(list, at, projectId, campaign.id, ...liveArgs),
       env.DB.prepare(
         `${withList({ id: "id", subscriber_id: "subscriberId" })}
          UPDATE campaign_recipients SET message_id = x.id FROM x
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
-           AND campaign_recipients.subscriber_id = x.subscriber_id`,
-      ).bind(list, projectId, campaignId),
+           AND campaign_recipients.subscriber_id = x.subscriber_id
+           AND EXISTS (SELECT 1 FROM messages WHERE messages.id = x.id)`,
+      ).bind(list, projectId, campaign.id),
     );
   }
   if (repeats.length) {
     // A repeat keeps its row, id and idempotency key (and its `created_at`, which times the repeats).
+    claims.push(stmts.length);
     stmts.push(
       env.DB.prepare(
         `${withList({
-          id: "id", sender_id: "senderId", to_address: "toAddress", to_domain: "toDomain", subject: "subject",
-        })}
-         UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, sender_id = x.sender_id,
-           to_address = x.to_address, to_domain = x.to_domain, subject = x.subject, updated_at = ?
-         FROM x WHERE messages.id = x.id`,
-      ).bind(JSON.stringify(repeats), at),
+          id: "id", subscriber_id: "subscriberId", sender_id: "senderId", to_address: "toAddress",
+          to_domain: "toDomain", subject: "subject", retry_of: "retryOf",
+        })},
+         free AS MATERIALIZED (
+           SELECT x.* FROM x
+           CROSS JOIN messages m ON m.id = x.id
+           JOIN campaign_recipients r
+             ON r.project_id = ? AND r.campaign_id = ? AND r.subscriber_id = x.subscriber_id AND r.message_id = x.id
+           JOIN campaigns c ON c.project_id = r.project_id AND c.id = r.campaign_id
+           WHERE m.status = 'failed' AND m.updated_at = x.retry_of AND r.status = 'queued' AND ${live}
+         )
+         UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, sender_id = free.sender_id,
+           to_address = free.to_address, to_domain = free.to_domain, subject = free.subject, updated_at = ?
+         FROM free WHERE messages.id = free.id AND (SELECT COUNT(*) FROM free) >= ?
+         RETURNING id`,
+      ).bind(
+        JSON.stringify(repeats), projectId, campaign.id, ...liveArgs, at, input.allOrNone ? repeats.length : 1,
+      ),
     );
   }
-  stmts.push(statsOfStmt(env.DB, ids, 1));
-  await env.DB.batch(stmts);
+  stmts.push(
+    env.DB.prepare(
+      `UPDATE campaigns SET status = 'sending', updated_at = ?
+       WHERE project_id = ? AND id = ? AND status = 'queued'
+         AND EXISTS (SELECT 1 FROM messages WHERE id IN (SELECT value FROM json_each(?)) AND status = 'sending')`,
+    ).bind(at, projectId, campaign.id, JSON.stringify(ids)),
+    statsOfStmt(env.DB, ids, 1),
+  );
+  const done = await env.DB.batch<{ id: string }>(stmts);
+  return new Set(claims.flatMap((i) => (done[i]?.results ?? []).map((row) => row.id)));
+}
+
+/**
+ * Newsletter mails from before batches had a key of their own: the provider got a key made from the message keys, and
+ * all messages of one round share `created_at`. Gives the failed ones among them the key their batch really had, so that
+ * they can be repeated as that same batch.
+ */
+export async function adoptOldBatches(
+  env: Env,
+  campaignId: string,
+  connectionId: string,
+  createdAt: string,
+  batchSize: number,
+  batchKeyOf: (messageKeys: string[]) => Promise<string>,
+): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, idempotency_key AS key FROM messages
+     WHERE campaign_id = ? AND created_at = ? AND +connection_id = ? ORDER BY rowid`,
+  )
+    .bind(campaignId, createdAt, connectionId)
+    .all<{ id: string; key: string }>();
+  const rows = (results ?? []).filter((row) => !row.key.includes("#"));
+  const list: { id: string; key: string }[] = [];
+  for (let i = 0; i < rows.length; i += batchSize) {
+    const batch = rows.slice(i, i + batchSize);
+    const key = await batchKeyOf(batch.map((row) => row.key));
+    batch.forEach((row, place) => list.push({ id: row.id, key: batchMessageKey(key, place) }));
+  }
+  await env.DB.prepare(
+    `${withList({ id: "id", key: "key" })}
+     UPDATE messages SET idempotency_key = x.key FROM x
+     WHERE messages.id = x.id AND instr(messages.idempotency_key, '#') = 0`,
+  )
+    .bind(JSON.stringify(list))
+    .run();
 }
 
 export interface CampaignSendOutcomeItem {

@@ -5,8 +5,11 @@
 import type { Env } from "../env";
 import { now, uuid } from "../env";
 import type { Adapter, OutgoingMessage, SendResult as AdapterSendResult } from "../adapters/types";
+import { batchKeyFromMessageKeys } from "../adapters/resend";
 import {
+  adoptOldBatches,
   applyBounceOrComplaintForProject,
+  batchMessageKey,
   claimCampaignMessages,
   createMessageSending,
   fetchCampaignBatchCandidates,
@@ -24,11 +27,11 @@ import {
   settleCampaignRecipients,
   skipCampaignRecipients,
   type CampaignBatchCandidate,
+  type CampaignClaimItem,
   type CampaignRetryState,
   type CampaignRow,
   type CampaignSendOutcomeItem,
   type MessageRow,
-  type NewSendingMessage,
   type OutboxInsert,
 } from "../data";
 import { oneLine, renderMarkdown, renderText } from "../markdown";
@@ -573,6 +576,19 @@ export interface CampaignBatchOutcome {
   refusedCode?: string;
 }
 
+/** The people of each earlier batch request, in the order they had in it. */
+function groupByBatch<T>(rows: T[], retryOf: (row: T) => CampaignRetryState): T[][] {
+  const batches = new Map<string, T[]>();
+  for (const row of rows) {
+    const { batchKey, idempotencyKey } = retryOf(row);
+    const batch = batches.get(batchKey ?? idempotencyKey);
+    if (batch) batch.push(row);
+    else batches.set(batchKey ?? idempotencyKey, [row]);
+  }
+  const place = (row: T) => Number(retryOf(row).idempotencyKey.split("#")[1] ?? 0);
+  return [...batches.values()].map((batch) => batch.sort((a, b) => place(a) - place(b)));
+}
+
 /**
  * Pick this round's recipients. Repeats get at most half the round while others still wait for their first try, so
  * addresses that keep failing cannot hold up the rest. For a batch provider with idempotency keys the repeat of a batch
@@ -584,12 +600,7 @@ export function pickCampaignRound(
   limit: number,
   opts: { wholeBatches: boolean },
 ): { fresh: CampaignBatchCandidate[]; retryBatches: CampaignBatchCandidate[][] } {
-  const batches: CampaignBatchCandidate[][] = [];
-  for (const row of retries) {
-    const last = batches[batches.length - 1];
-    if (opts.wholeBatches && last && last[0]!.retry!.groupId === row.retry!.groupId) last.push(row);
-    else batches.push([row]);
-  }
+  const batches = opts.wholeBatches ? groupByBatch(retries, (row) => row.retry!) : retries.map((row) => [row]);
   let room = Math.max(Math.floor(limit / 2), limit - fresh.length);
   const retryBatches: CampaignBatchCandidate[][] = [];
   for (const batch of batches) {
@@ -768,18 +779,27 @@ export async function sendCampaignBatch(
 
   // JOIN queries for recipients + subscriber + suppressions + topic opt-outs (zero N+1!).
   const retryLimit = limit + batchSize + 1;
-  const found = await fetchCampaignBatchCandidates(env, {
-    projectId,
-    campaignId,
-    categoryId: campaign.category_id,
-    connectionId,
-    freshLimit: limit,
-    retryLimit,
-  });
-  if (wholeBatches && found.retries.length === retryLimit) {
-    // The query may have cut the last batch in two.
-    const cut = found.retries[retryLimit - 1]!.retry!.groupId;
-    found.retries = found.retries.filter((row) => row.retry!.groupId !== cut);
+  const readCandidates = () =>
+    fetchCampaignBatchCandidates(env, {
+      projectId,
+      campaignId,
+      categoryId: campaign.category_id,
+      connectionId,
+      freshLimit: limit,
+      retryLimit,
+    });
+  let found = await readCandidates();
+  if (wholeBatches) {
+    const oldRounds = new Set(found.retries.filter((row) => !row.retry!.batchKey).map((row) => row.retry!.createdAt));
+    for (const at of oldRounds) {
+      await adoptOldBatches(env, campaignId, connectionId, at, batchSize, batchKeyFromMessageKeys);
+    }
+    if (oldRounds.size) found = await readCandidates();
+    if (found.retries.length === retryLimit) {
+      // The query may have cut the last batch in two.
+      const cut = found.retries[retryLimit - 1]!.retry!.batchKey;
+      found.retries = found.retries.filter((row) => row.retry!.batchKey !== cut);
+    }
   }
   // A refused key does not run out: the provider took nothing, and the operator has to fix it first.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
@@ -822,7 +842,7 @@ export async function sendCampaignBatch(
     messageId: string;
     to: string;
     outgoing: OutgoingMessage;
-    newMsg: NewSendingMessage & { retry?: boolean };
+    newMsg: CampaignClaimItem;
     retry: CampaignRetryState | null;
   }
   const skippedIds: string[] = [];
@@ -901,7 +921,8 @@ export async function sendCampaignBatch(
       outgoing,
       retry: row.retry,
       newMsg: {
-        ...(row.retry ? { retry: true } : {}),
+        previousMessageId: row.message_id,
+        ...(row.retry ? { retryOf: row.retry.updatedAt } : {}),
         id: msgId,
         projectId,
         categoryId: campaign.category_id,
@@ -918,7 +939,7 @@ export async function sendCampaignBatch(
   }
 
   // One request each. First tries go first, so repeats that keep failing cannot stop the round before them.
-  const requests: { key?: string; items: CampaignSendItem[] }[] = [];
+  const requests: { key?: string; repeat?: boolean; items: CampaignSendItem[] }[] = [];
   if (!useBatches) {
     for (const item of [...freshItems, ...retryItems]) requests.push({ items: [item] });
   } else if (!wholeBatches) {
@@ -929,17 +950,15 @@ export async function sendCampaignBatch(
     const size = Math.max(1, Math.min(batchSize, Math.floor(limit / 2)));
     for (let i = 0; i < freshItems.length; i += size) {
       const items = freshItems.slice(i, i + size);
-      requests.push({ key: `${items[0]!.outgoing.idempotency_key}:batch`, items });
+      const key = `${buildIdempotencyKey(instanceId, projectId, campaign.category_id, uuid())}:batch`;
+      items.forEach((item, place) => {
+        item.outgoing.idempotency_key = item.newMsg.idempotencyKey = batchMessageKey(key, place);
+      });
+      requests.push({ key, items });
     }
-    const repeats = new Map<string, CampaignSendItem[]>();
-    for (const item of retryItems) {
-      const items = repeats.get(item.retry!.groupId);
-      if (items) items.push(item);
-      else repeats.set(item.retry!.groupId, [item]);
-    }
-    for (const [groupId, items] of repeats) {
-      const key = buildIdempotencyKey(instanceId, projectId, campaign.category_id, groupId);
-      requests.push({ key: `${key}:batch`, items });
+    for (const items of groupByBatch(retryItems, (item) => item.retry!)) {
+      const { batchKey, idempotencyKey } = items[0]!.retry!;
+      requests.push({ key: batchKey ?? idempotencyKey, repeat: true, items });
     }
   }
 
@@ -950,19 +969,22 @@ export async function sendCampaignBatch(
   let attempted = 0;
   let failuresInARow = 0;
   let stopped = false;
-  let lastClaimMs = 0;
   const outOfTime = () => Date.now() - startedMs > MAX_ROUND_SEND_MS;
 
   // Claim, send and write back one chunk at a time: a crash or a database error in between costs at most that chunk.
-  const chunkSize = useBatches ? 1 : SINGLES_PER_CLAIM;
-  for (let start = 0; start < requests.length && !stopped && !outOfTime(); start += chunkSize) {
-    const chunk = requests.slice(start, start + chunkSize);
-    const toSend = chunk.flatMap((request) => request.items);
-    // `created_at` tells batches apart, so no two claims of a round share one.
-    const claimMs = Math.max(Date.now(), lastClaimMs + 1);
-    lastClaimMs = claimMs;
+  // A chunk is one batch request, or up to 25 requests with one person each.
+  const chunks: (typeof requests)[] = [];
+  for (const request of requests) {
+    const last = chunks[chunks.length - 1];
+    if (request.items.length === 1 && last?.[0]!.items.length === 1 && last.length < SINGLES_PER_CLAIM) last.push(request);
+    else chunks.push([request]);
+  }
+  for (const planned of chunks) {
+    if (stopped || outOfTime()) break;
+    const claimMs = Date.now();
     const claimedAt = new Date(claimMs).toISOString();
-    for (const item of toSend) if (!item.retry) item.newMsg.createdAt = claimedAt;
+    const wanted = planned.flatMap((request) => request.items);
+    for (const item of wanted) if (!item.retry) item.newMsg.createdAt = claimedAt;
     const asUntried = (item: CampaignSendItem) => ({
       messageId: item.messageId,
       subscriberId: item.subscriberId,
@@ -981,13 +1003,27 @@ export async function sendCampaignBatch(
       });
 
     // Pre-send 7.6 guard write.
+    let claimed: Set<string>;
     try {
-      await claimCampaignMessages(env, { projectId, campaignId, messages: toSend.map((x) => x.newMsg), at: claimedAt });
+      claimed = await claimCampaignMessages(env, {
+        projectId,
+        campaign,
+        messages: wanted.map((item) => item.newMsg),
+        // The key of a batch stands for the whole batch.
+        allOrNone: planned.some((request) => request.repeat && request.items.length > 1),
+        at: claimedAt,
+      });
     } catch (err) {
       // The answer of the database may have got lost after it stored the claim. Nothing was sent: undo it.
-      await finish([], toSend, { claimedAt }).catch(() => undefined);
+      await finish([], wanted, { claimedAt }).catch(() => undefined);
       throw err;
     }
+    // Another round has these people, or the newsletter was cancelled: leave the rest to the next round.
+    if (!claimed.size) break;
+    const chunk = planned
+      .map((request) => ({ ...request, items: request.items.filter((item) => claimed.has(item.messageId)) }))
+      .filter((request) => request.items.length);
+    const toSend = chunk.flatMap((request) => request.items);
 
     const results: AdapterSendResult[] = [];
     for (const { key, items } of chunk) {

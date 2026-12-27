@@ -77,12 +77,10 @@ async function readJson<T>(res: Response): Promise<T | null> {
   }
 }
 
-async function batchIdempotencyKey(msgs: OutgoingMessage[]): Promise<string | undefined> {
-  if (msgs.length === 0) return undefined;
-  if (msgs.length === 1 && msgs[0]!.idempotency_key.length <= 256) {
-    return msgs[0]!.idempotency_key;
-  }
-  const joined = msgs.map((m) => m.idempotency_key).join(",");
+/** The key of a batch request that brings none of its own. Do not change: newsletters under way may rely on it. */
+export async function batchKeyFromMessageKeys(keys: string[]): Promise<string> {
+  if (keys.length === 1 && keys[0]!.length <= 256) return keys[0]!;
+  const joined = keys.join(",");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(joined));
   const hex = Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -324,7 +322,9 @@ async function sendBatch(
     const given = opts.idempotencyKey;
     const idempotencyKey = given
       ? (msgs.length <= RESEND_BATCH_SIZE ? given : `${given}:${i}`).slice(-256)
-      : await batchIdempotencyKey(chunk);
+      : chunk.length
+        ? await batchKeyFromMessageKeys(chunk.map((m) => m.idempotency_key))
+        : undefined;
     const headers = resendHeaders(apiKey, {
       "Content-Type": "application/json",
       ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),

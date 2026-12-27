@@ -92,6 +92,64 @@ async function seedCampaign(people: number): Promise<void> {
 const round = (requested?: number, nowMs?: number) =>
   sendCampaignBatch(env, "default", CAMPAIGN, { requested, ...(nowMs ? { nowMs } : {}) });
 
+/** A database in which `meanwhile` happens once, just before the round marks its first people as being mailed. */
+function meanwhile(what: () => Promise<unknown>): { DB: D1Database } {
+  let done = false;
+  return {
+    DB: hookedDb(async (_sql, batch = "") => {
+      if (done || !/INSERT INTO messages|attempts = attempts \+ 1/.test(batch)) return;
+      done = true;
+      await what();
+    }),
+  };
+}
+
+/** What version 999171e left behind when Resend did not answer: one `created_at` for the round, keys without a mark. */
+async function oldRound(people: number, at: string, error = "unreachable: x"): Promise<void> {
+  const stmts = [];
+  for (let i = 0; i < people; i++) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+           idempotency_key, status, error, attempts, to_address, to_domain, subject, created_at, updated_at)
+         VALUES (?, 'default', 'updates', ?, ?, 'default', 'conn-retry', ?, 'failed', ?, 1, ?, 'example.com', 'News', ?, ?)`,
+      ).bind(`old-${i}`, CAMPAIGN, `s-${i}`, `k:old-${i}`, error, mail(i), at, at),
+      env.DB.prepare("UPDATE campaign_recipients SET message_id = ? WHERE subscriber_id = ?").bind(`old-${i}`, `s-${i}`),
+    );
+  }
+  stmts.push(
+    env.DB.prepare("UPDATE campaigns SET status = 'sending'"),
+    env.DB.prepare(
+      `INSERT INTO message_stats (bucket_hour, project_id, category_id, connection_id, status, count)
+       VALUES (?, 'default', 'updates', 'conn-retry', 'failed', ?)`,
+    ).bind(`${at.slice(0, 13)}:00:00Z`, people),
+  );
+  for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
+}
+
+/** The real Resend adapter in front of `provider`. `answer` may reply in its place. */
+function resendInFrontOf(provider: Provider, answer: () => Response | undefined = () => undefined): void {
+  const fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const instead = answer();
+    if (instead) return instead;
+    const mails = [JSON.parse(String(init!.body))].flat() as { to: string | string[] }[];
+    const res = provider.take(
+      new Headers(init!.headers).get("Idempotency-Key") ?? undefined,
+      mails.map((m) => ({ to: [m.to].flat()[0]!, idempotency_key: "x" }) as OutgoingMessage),
+    );
+    return res[0]!.ok
+      ? Response.json({ data: res.map((_, i) => ({ id: `r-${i}` })) })
+      : Response.json({ name: "invalid_idempotent_request", message: "used" }, { status: 409 });
+  }) as typeof globalThis.fetch;
+  clearTestAdapters();
+  registerTestAdapter({
+    ...resendAdapter,
+    kind: "fake-retry",
+    sendBatch: (conn, msgs, opts) =>
+      resendAdapter.sendBatch!({ ...conn, secrets: { api_key: "re_test" }, fetch }, msgs, opts),
+  });
+}
+
 /** Rounds until the newsletter is finished, `max` at most. */
 async function rounds(max: number): Promise<void> {
   for (let i = 0; i < max; i++) if ((await round(undefined, Date.now())).status !== "sending") return;
@@ -336,6 +394,127 @@ describe("campaign retries", () => {
     expect(await people()).toEqual({ handed: 60 });
     expect(provider.mailbox).toHaveLength(60);
     expect(new Set(provider.mailbox).size).toBe(60);
+    await expectStatsToMatch();
+  });
+
+  it.each([
+    { batchSize: 1, other: undefined },
+    { batchSize: 1, other: 10 },
+    { batchSize: 100, other: undefined },
+    { batchSize: 100, other: 10 },
+  ])("two rounds at the same moment mail everybody once (batches of $batchSize, the other takes $other)", async ({ batchSize, other }) => {
+    const provider = new Provider();
+    await connect({ batchSize }, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(40);
+    let theirs = 0;
+    const { DB } = meanwhile(async () => (theirs = (await round(other)).sent));
+    const ours = await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN);
+    if ((await people()).queued) await rounds(3);
+    expect(provider.mailbox).toHaveLength(40);
+    expect(new Set(provider.mailbox).size).toBe(40);
+    expect(theirs).toBe(other ?? 40);
+    expect(ours.sent).toBeLessThanOrEqual(40 - theirs);
+    expect(await people()).toEqual({ handed: 40 });
+    expect(await env.DB.prepare("SELECT sent FROM send_counts WHERE scope = 'conn:conn-retry'").first("sent")).toBe(40);
+    await expectStatsToMatch();
+  });
+
+  it.each([1, 100])("two rounds at the same moment repeat a mail only once (batches of %i)", async (batchSize) => {
+    const provider = new Provider();
+    let losing = true;
+    await connect({ batchSize }, (msgs, key) => {
+      const res = provider.take(key, msgs);
+      return losing ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(4);
+    await round();
+    losing = false;
+    const before = provider.requests.length;
+    await sendCampaignBatch({ ...env, ...meanwhile(() => round()) }, "default", CAMPAIGN);
+    expect(provider.requests.length - before).toBe(before);
+    expect(provider.mailbox).toHaveLength(4);
+    expect(await people()).toEqual({ handed: 4 });
+    await expectStatsToMatch();
+  });
+
+  it("does not repeat part of a batch while another round has one of its people", async () => {
+    const provider = new Provider();
+    let losing = true;
+    await connect({ batchSize: 100 }, (msgs, key) => {
+      const res = provider.take(key, msgs);
+      return losing ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(4);
+    await round();
+    losing = false;
+    const setOne = (status: string) =>
+      env.DB.prepare("UPDATE messages SET status = ? WHERE to_address = ?").bind(status, mail(1)).run();
+    expect(
+      await sendCampaignBatch({ ...env, ...meanwhile(() => setOne("sending")) }, "default", CAMPAIGN),
+    ).toMatchObject({ attempted: 0, remaining: 4, status: "sending" });
+    expect(provider.requests).toHaveLength(1);
+    await setOne("failed");
+    expect(await round()).toMatchObject({ sent: 4, status: "sent" });
+    expect(provider.mailbox).toHaveLength(4);
+    expect(await people()).toEqual({ handed: 4 });
+  });
+
+  it.each([1, 100])("mails nobody when the newsletter is cancelled while a round begins (batches of %i)", async (batchSize) => {
+    const provider = new Provider();
+    await connect({ batchSize }, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(4);
+    const cancel = () => scope(env, "default").cancelCampaign(CAMPAIGN, new Date().toISOString());
+    expect(await sendCampaignBatch({ ...env, ...meanwhile(cancel) }, "default", CAMPAIGN)).toMatchObject({ attempted: 0 });
+    expect(provider.mailbox).toEqual([]);
+    await expectStatsToMatch();
+  });
+
+  it("repeats a batch under its own key after its first person was erased, and mails nobody twice", async () => {
+    const provider = new Provider();
+    let losing = true;
+    await connect({ batchSize: 100 }, (msgs, key) => {
+      const res = provider.take(key, msgs);
+      return losing ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(20);
+    await round();
+    losing = false;
+    await env.DB.batch(
+      ["messages WHERE subscriber_id", "campaign_recipients WHERE subscriber_id", "subscribers WHERE id"].map((what) =>
+        env.DB.prepare(`DELETE FROM ${what} = 's-0'`),
+      ),
+    );
+    await rounds(3);
+    expect(provider.mailbox).toHaveLength(20);
+    expect(new Set(provider.requests.map((r) => r.key)).size).toBe(1);
+    expect(await people()).toEqual({ unknown: 19 });
+  });
+
+  it("goes on with the batches a Resend round of the last version left, under the keys Resend knows", async () => {
+    const provider = new Provider();
+    await connect({ batchSize: 100 }, () => [], 300);
+    await seedCampaign(250);
+    await oldRound(250, new Date(Date.now() - 60_000).toISOString());
+    // Resend took the first and the third batch; only the replies got lost.
+    const conn = { id: "c", adapter: "fake-retry", settings: {} } as unknown as Parameters<Adapter["send"]>[0];
+    const asBefore = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => ({
+        to: mail(from + i), from: "a@example.com", subject: "s", html: "h", text: "t", idempotency_key: `k:old-${from + i}`,
+      }));
+    resendInFrontOf(provider);
+    const { getAdapter } = await import("../src/adapters/registry");
+    await getAdapter("fake-retry")!.sendBatch!(conn, asBefore(0, 100), {});
+    await getAdapter("fake-retry")!.sendBatch!(conn, asBefore(200, 250), {});
+    expect(provider.mailbox).toHaveLength(150);
+    // The first request of the new version is slowed down, so the batches do not go out in their old order.
+    let request = 0;
+    resendInFrontOf(provider, () =>
+      ++request === 2 ? Response.json({ name: "rate_limit_exceeded", message: "slow" }, { status: 429 }) : undefined,
+    );
+    await rounds(5);
+    expect(provider.mailbox).toHaveLength(250);
+    expect(new Set(provider.mailbox).size).toBe(250);
+    expect(await people()).toEqual({ handed: 250 });
     await expectStatsToMatch();
   });
 
