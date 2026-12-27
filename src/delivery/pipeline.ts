@@ -90,10 +90,11 @@ function neverTaken(error: string | null): boolean {
   return NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
 }
 
-const goesAlone = (retry: CampaignRetryState | null) => Boolean(retry?.error?.startsWith(BATCH_REFUSED));
-
 /** Not taken either, but it may be this person's mailbox and not the provider: repeated now and then, and given up in time if it is. */
 const isBusy = (retry: CampaignRetryState | null) => retry?.error?.split(":")[0] === RECIPIENT_BUSY;
+
+/** A request of their own: whatever is wrong with this address costs nobody else a try. */
+const goesAlone = (retry: CampaignRetryState | null) => Boolean(retry?.error?.startsWith(BATCH_REFUSED)) || isBusy(retry);
 
 /** The error to keep. A refusal does not make an earlier try certain, so that one stays in front (see `neverTaken`). */
 function errorAfter(before: CampaignRetryState | null, error: string, certain: boolean): string {
@@ -1004,7 +1005,7 @@ export async function sendCampaignBatch(
     });
   }
 
-  // A mail server may hang up at somebody whose mailbox is busy: they go last.
+  // Several busy people in a row stop the round: they go last.
   retryItems.sort((a, b) => Number(isBusy(a.retry)) - Number(isBusy(b.retry)));
 
   // One request each. First tries go first, so repeats that keep failing cannot stop the round before them.

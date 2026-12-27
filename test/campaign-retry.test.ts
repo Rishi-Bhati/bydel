@@ -1032,6 +1032,27 @@ describe("campaign retries", () => {
     expect(await people()).toEqual({ handed: 4 });
   });
 
+  it("SMTP: a server that hangs up at one busy mailbox costs no other busy person a try", async () => {
+    const mailbox: string[] = [];
+    const start = Date.now();
+    await smtpInFrontOf(mailbox, (to) => {
+      vi.setSystemTime(Date.now() + 100);
+      if (to === mail(3)) return "421 4.7.0 try again later";
+      return to === mail(7) && Date.now() < start + HOUR ? "452 4.2.2 mailbox full" : undefined;
+    });
+    await seedCampaign(10);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // One more try in time for both of them, before both are given up.
+    for (const minutes of [0, 10, 20, 10 * 60, 24 * 60]) {
+      vi.setSystemTime(start + minutes * 60_000);
+      await round(undefined, Date.now());
+    }
+    expect(await people()).toEqual({ handed: 9, failed: 1 });
+    expect(mailbox).toContain(mail(7));
+    expect(new Set(mailbox).size).toBe(mailbox.length);
+    await expectStatsToMatch();
+  });
+
   it("SMTP: people behind a server that takes nobody for hours all wait", async () => {
     const mailbox: string[] = [];
     let limited = true;
