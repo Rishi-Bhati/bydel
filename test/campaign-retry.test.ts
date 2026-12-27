@@ -584,6 +584,43 @@ describe("campaign retries", () => {
     await expectStatsToMatch();
   });
 
+  it.each([
+    { left: 60, all: 60 },
+    { left: 60, all: 200 },
+    { left: 300, all: 300 },
+    { left: 300, all: 400 },
+  ])("repeats batches of the last version that do not fit into a round now: $left of $all people", async ({ left, all }) => {
+    const provider = new Provider();
+    await connect({ batchSize: 100 }, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(all);
+    const start = Date.now();
+    await oldRound(left, new Date(start - 60_000).toISOString());
+    // The daily cap still holds, whatever the size of the batch.
+    await env.DB.prepare("UPDATE connections SET daily_cap = 40").run();
+    await round(undefined, start);
+    expect(provider.mailbox.length).toBeLessThanOrEqual(40);
+    await env.DB.prepare("UPDATE connections SET daily_cap = 100000").run();
+    for (let minute = 1; minute <= 60 && (await people()).queued; minute++) await round(undefined, start + minute * 60_000);
+    expect(provider.mailbox).toHaveLength(all);
+    expect(new Set(provider.mailbox).size).toBe(all);
+    expect(await people()).toEqual({ handed: all });
+    await expectStatsToMatch();
+  });
+
+  it("a big old batch that keeps failing does not hold up the others, and is given up after 23 hours", async () => {
+    const provider = new Provider();
+    await connect({ batchSize: 100 }, (msgs, key) => (msgs.length > 60 ? msgs.map(() => down) : provider.take(key, msgs)));
+    await seedCampaign(400);
+    const start = Date.now();
+    await oldRound(200, new Date(start - 60_000).toISOString());
+    for (let minute = 1; minute <= 5; minute++) await round(undefined, start + minute * 60_000);
+    expect(provider.mailbox).toHaveLength(200);
+    for (let i = 0; i < 4; i++) await round(undefined, start + 24 * HOUR).catch(() => undefined);
+    expect(await people()).toEqual({ handed: 200, failed: 200 });
+    expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("sent");
+    expect(await isSuppressed(env, mail(0))).toBe(false);
+  });
+
   it("recovery leaves somebody alone who has a newer message", async () => {
     const provider = new Provider();
     await connect({}, (msgs, key) => provider.take(key, msgs));

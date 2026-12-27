@@ -67,6 +67,8 @@ const MAX_FAILURES_IN_A_ROW = 5;
 const MAX_ROUND_SEND_MS = 2 * 60_000;
 /** Mails sent one by one are claimed and written back in chunks of this many. */
 const SINGLES_PER_CLAIM = 25;
+/** How long a repeated batch that needs a round of its own waits while others can be mailed. */
+const BIG_BATCH_WAIT_MS = 10 * 60_000;
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
 const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited"]);
 
@@ -593,22 +595,33 @@ function groupByBatch<T>(rows: T[], retryOf: (row: T) => CampaignRetryState): T[
 /**
  * Pick this round's recipients. Repeats get at most half the round while others still wait for their first try, so
  * addresses that keep failing cannot hold up the rest. For a batch provider with idempotency keys the repeat of a batch
- * is all or nothing: the key stands for the whole batch, so sending part of it would lose the other part.
+ * is all or nothing: the key stands for the whole batch, so sending part of it would lose the other part. A batch too big
+ * for that (the pace was lowered since, or an older version made it) gets a round of its own, `maxBatch` at most: when
+ * nobody else can be mailed, or when its last try was before `overdue`.
  */
 export function pickCampaignRound(
   fresh: CampaignBatchCandidate[],
   retries: CampaignBatchCandidate[],
   limit: number,
-  opts: { wholeBatches: boolean },
+  opts: { wholeBatches: boolean; maxBatch: number; overdue: string },
 ): { fresh: CampaignBatchCandidate[]; retryBatches: CampaignBatchCandidate[][] } {
   const batches = opts.wholeBatches ? groupByBatch(retries, (row) => row.retry!) : retries.map((row) => [row]);
-  let room = Math.max(Math.floor(limit / 2), limit - fresh.length);
+  const share = Math.max(Math.floor(limit / 2), limit - fresh.length);
+  let room = share;
   const retryBatches: CampaignBatchCandidate[][] = [];
   for (const batch of batches) {
     if (batch.length > room) continue;
     retryBatches.push(batch);
     room -= batch.length;
   }
+  const nobodyElse = !fresh.length && !retryBatches.length;
+  const big = batches.find(
+    (batch) =>
+      batch.length > share &&
+      batch.length <= opts.maxBatch &&
+      (nobodyElse || batch[0]!.retry!.updatedAt <= opts.overdue),
+  );
+  if (big) return { fresh: [], retryBatches: [big] };
   const used = retryBatches.reduce((n, batch) => n + batch.length, 0);
   return { fresh: fresh.slice(0, limit - used), retryBatches };
 }
@@ -796,19 +809,21 @@ export async function sendCampaignBatch(
       await adoptOldBatches(env, campaignId, connectionId, at, batchSize, batchKeyFromMessageKeys);
     }
     if (oldRounds.size) found = await readCandidates();
-    if (found.retries.length === retryLimit) {
-      // The query may have cut the last batch in two.
-      const cut = found.retries[retryLimit - 1]!.retry!.batchKey;
-      found.retries = found.retries.filter((row) => row.retry!.batchKey !== cut);
-    }
   }
   // A refused key does not run out: the provider took nothing, and the operator has to fix it first.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
   const isOver = (row: CampaignBatchCandidate) =>
     row.retry!.createdAt < cutoff && !row.retry!.error?.startsWith("bad_credentials");
   await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
-  found.retries = found.retries.filter((row) => !isOver(row));
-  const round = pickCampaignRound(found.fresh, found.retries, limit, { wholeBatches });
+  // The query may have cut the last batch in two. (Those who are over are given up all the same, in parts if need be.)
+  const cut = wholeBatches && found.retries.length === retryLimit ? found.retries[retryLimit - 1]!.retry!.batchKey : null;
+  found.retries = found.retries.filter((row) => !isOver(row) && (!cut || row.retry!.batchKey !== cut));
+  const round = pickCampaignRound(found.fresh, found.retries, limit, {
+    wholeBatches,
+    // More than the pace of one minute if it must be, but never more than the day allows or the operator asked for.
+    maxBatch: opts.requested && opts.requested > 0 ? limit : quota.allowed,
+    overdue: new Date(effectiveNowMs - BIG_BATCH_WAIT_MS).toISOString(),
+  });
 
   if (!round.fresh.length && !round.retryBatches.length) {
     // Nobody to send to now. Somebody may still wait: for stale recovery, or for a round with more room.
