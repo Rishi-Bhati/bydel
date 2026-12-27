@@ -457,8 +457,9 @@ export async function fetchCampaignBatchCandidates(
 }
 
 /**
- * Of these failed messages, those after whose first try (`from`) the connection handed over another mail by `until`:
- * the server worked and refused only them.
+ * Of these failed messages, those the server refused while it worked: of the mails first tried from `from` (their own
+ * first try) to `until`, at least as many were handed over by `until` as were not. One mail is no proof, it may just have
+ * got the next free place of a quota.
  */
 export async function listRefusedAlone(
   env: Env,
@@ -468,11 +469,10 @@ export async function listRefusedAlone(
   if (!tries.length) return new Set();
   const { results } = await env.DB.prepare(
     `${withList({ id: "id", since: "from", until: "until" })}
-     SELECT x.id FROM x WHERE EXISTS (
-       SELECT 1 FROM messages o
-       WHERE o.status IN ('handed', 'queued', 'sent', 'delivered', 'bounced', 'complained')
-         AND o.created_at BETWEEN x.since AND x.until AND o.handed_at > x.since AND o.handed_at <= x.until
-         AND +o.connection_id = ?)`,
+     SELECT x.id FROM x WHERE (
+       SELECT SUM(CASE WHEN o.handed_at > x.since AND o.handed_at <= x.until THEN 1 ELSE -1 END) FROM messages o
+       WHERE o.status IN ('handed', 'queued', 'sent', 'delivered', 'bounced', 'complained', 'failed')
+         AND o.created_at BETWEEN x.since AND x.until AND +o.connection_id = ?) >= 0`,
   )
     .bind(JSON.stringify(tries), connectionId)
     .all<{ id: string }>();

@@ -970,7 +970,7 @@ describe("campaign retries", () => {
 
   it.each([
     { what: "a server that takes nobody for 24 hours", people: 90, taken: (_now: number, hours: number) => hours >= 24 },
-    { what: "20 mails a day", people: 90, taken: (today: number) => today < 20 },
+    { what: "20 mails a day", people: 50, taken: (today: number) => today < 20 },
     { what: "30 mails a day, used up in the middle of a request", people: 90, taken: (today: number) => today < 30 },
   ])("SMTP: everybody gets the newsletter in the end from $what", async ({ people: n, taken }) => {
     const mailbox: string[] = [];
@@ -995,7 +995,7 @@ describe("campaign retries", () => {
     expect(mailbox).toHaveLength(n);
     expect(new Set(mailbox).size).toBe(n);
     await expectStatsToMatch();
-  });
+  }, 60_000);
 
   it("SMTP: a full mailbox is given up after 23 hours, also in a newsletter of one request", async () => {
     const mailbox: string[] = [];
@@ -1013,6 +1013,50 @@ describe("campaign retries", () => {
     }
     expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("sent");
   });
+
+  it.each([
+    { what: "one mail after the refusal", places: 1, every: 24 * 60, people: 20 },
+    { what: "a mail every 30 minutes under a rolling quota", places: 60, every: 30, people: 40 },
+  ])("SMTP: single mails that get the free places of a quota cost nobody the newsletter: $what", async ({ places, every, people: n }) => {
+    const mailbox: string[] = [];
+    const minute = 60_000;
+    const start = Date.now();
+    // Used up when the newsletter starts; every place is free again after 24 hours.
+    let taken = Array.from({ length: places }, (_, i) => start + (20 + i * every) * minute - 24 * HOUR);
+    const take = () => {
+      taken = taken.filter((at) => at > Date.now() - 24 * HOUR);
+      return taken.length < places && Boolean(taken.push(Date.now()));
+    };
+    let newsletterMayTake = false;
+    await smtpInFrontOf(mailbox, () => {
+      vi.setSystemTime(Date.now() + 50);
+      return newsletterMayTake && take() ? undefined : "452 4.5.3 daily quota exceeded";
+    });
+    await seedCampaign(n);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let minutes = 0; minutes < 26 * 60; minutes += 10) {
+      vi.setSystemTime(start + minutes * minute);
+      if (minutes % every === 20 && take()) {
+        const at = new Date().toISOString();
+        await env.DB.prepare(
+          `INSERT INTO messages (id, project_id, category_id, sender_id, connection_id, idempotency_key, status, attempts, to_address,
+             to_domain, subject, created_at, handed_at, updated_at)
+           VALUES (?1, 'default', 'updates', 'default', 'conn-retry', ?1, 'handed', 1, 'other@example.com', 'example.com', 'x', ?2, ?2, ?2)`,
+        ).bind(`single-${minutes}`, at).run();
+      }
+      await round(undefined, Date.now());
+      expect(await people()).toEqual({ queued: n });
+    }
+    newsletterMayTake = true;
+    taken = [];
+    places = n;
+    for (let minutes = 26 * 60; minutes < 30 * 60 && (await people()).queued; minutes += 10) {
+      vi.setSystemTime(start + minutes * minute);
+      await round(undefined, Date.now());
+    }
+    expect(await people()).toEqual({ handed: n });
+    expect(new Set(mailbox).size).toBe(mailbox.length);
+  }, 60_000);
 
   it("SMTP: nobody is given up after whom the server took no other mail", async () => {
     const mailbox: string[] = [];

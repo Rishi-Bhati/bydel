@@ -851,8 +851,9 @@ export async function sendCampaignBatch(
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
   const busySince = new Date(effectiveNowMs - BUSY_WAIT_MS).toISOString();
   const isLate = (row: CampaignBatchCandidate) => row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error);
-  // SMTP servers call a used up quota the same as a full mailbox. It is the mailbox only if the server took other mail
-  // right after the first refusal. Mail it took much later says nothing: the quota may have been renewed in between.
+  // SMTP servers call a used up quota the same as a full mailbox. It is the mailbox only if the server took at
+  // least as many mails as it refused right after the first refusal. What it took much later says nothing: the quota may
+  // have been renewed in between.
   const refusedAlone = await listRefusedAlone(
     env,
     connectionId,
