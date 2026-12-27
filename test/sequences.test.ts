@@ -483,8 +483,8 @@ describe("Q1 & Q3: Sequences engine and presets", () => {
     await seedSubscriber(PID, { id: "sub-p2", email: "pause2@example.com" });
     expect(await onSubscriberConfirmed(env, PID, "sub-p2", new Date(t0 + 182 * 60_000).toISOString())).toBe(0);
 
-    // Next day so daily pacing doesn't defer step 2: sub-p finishes step 2!
-    const rFinish = await runSequencesCron(env, { nowMs: t0 + 26 * 3600_000 });
+    // Two days on (always a later UTC day than step 1) so daily pacing doesn't defer step 2: sub-p finishes step 2!
+    const rFinish = await runSequencesCron(env, { nowMs: t0 + 48 * 3600_000 });
     expect(rFinish.sent).toBe(1);
     expect(rFinish.finished).toBe(1);
 
