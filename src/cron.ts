@@ -20,7 +20,6 @@ import {
   type PendingCampaignItem,
   type Priority,
 } from "./data";
-import { isCallLimit } from "./adapters/net";
 import { TOKEN_REUSE_TTL_SEC } from "./turnstile";
 import {
   BUSY_WAIT_MS,
@@ -85,6 +84,8 @@ const WAITING_FIRST = 8;
 const OLDEST_FIRST = 4;
 /** A visit taking this long with nothing sent blocks other campaigns of the same due kind on that connection for this run. */
 const SLOW_VISIT_MS = 60_000;
+/** The same for a visit that ends in an error, for example when the service does not say how long its queue is. */
+const SLOW_ERROR_MS = 10_000;
 /** Age after which an unvisited fresh campaign qualifies for an `OLDEST_FIRST` slot. */
 const OLDEST_AFTER_MS = 30 * 60_000;
 
@@ -246,8 +247,10 @@ export async function runCron(
 
   for (const { item, early } of planCampaignVisits(due, nowIso)) {
     if (visits >= maxCampaigns || run.callsUsedUp || run.queries() > MAX_QUERIES_BEFORE_CAMPAIGN) break;
+    const key = `${item.project_id}/${item.category_id}`;
+    let startedMs = 0;
+    let slow = "";
     try {
-      const key = `${item.project_id}/${item.category_id}`;
       let conn = targets.get(key);
       if (!conn) {
         const { connectionRow } = await resolveDeliveryTarget(env, item.project_id, item.category_id);
@@ -255,7 +258,7 @@ export async function runCron(
         targets.set(key, conn);
       }
       const lane = `${key}/${item.layout_id ?? ""}`;
-      const slow = `${conn.id}/${item.due}`;
+      slow = `${conn.id}/${item.due}`;
       if ([lane, conn.id, slow].some((name) => blocked.has(name))) continue;
       const alreadyUsed = usedPerConnection.get(conn.id) ?? 0;
       const room = (early && hasFresh ? Math.max(1, Math.floor(conn.pace / 2)) : conn.pace) - alreadyUsed;
@@ -263,7 +266,7 @@ export async function runCron(
 
       visits += 1;
       await markCampaignVisited(env, item.project_id, item.id, nowIso);
-      const startedMs = Date.now();
+      startedMs = Date.now();
       const outcome = await sendCampaignBatch(env, item.project_id, item.id, { ...opts, maxForConnection: room });
       if (outcome.refusedCode || outcome.cappedByDailyLimit) blocked.add(lane);
       if (outcome.deferredByQueueDepth) blocked.add(conn.id);
@@ -271,8 +274,13 @@ export async function runCron(
       outcomes.push(outcome);
       if (outcome.attempted > 0) usedPerConnection.set(conn.id, alreadyUsed + outcome.attempted);
     } catch (error) {
-      if (isCallLimit(error)) run.callsUsedUp = true;
       console.error("cron: campaign batch failed", item.project_id, item.id, error);
+      if (!startedMs) {
+        // No connection for this one, for example because its adapter is gone. It must not keep an early place for good.
+        await markCampaignVisited(env, item.project_id, item.id, nowIso).catch(() => undefined);
+      } else if (Date.now() - startedMs > SLOW_ERROR_MS) {
+        blocked.add(slow);
+      }
     }
   }
 

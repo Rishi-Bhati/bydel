@@ -1783,7 +1783,7 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
        AND NOT EXISTS (
          SELECT 1 FROM messages m
          WHERE m.campaign_id = c.id AND m.project_id = c.project_id
-           AND m.created_at >= ?1 AND m.handed_at IS NOT NULL
+           AND m.handed_at >= ?1
        )${stallProjectFilter}
      ORDER BY open_since LIMIT 50`,
   )

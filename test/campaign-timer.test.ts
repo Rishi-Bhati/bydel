@@ -600,7 +600,7 @@ describe("campaign timer", () => {
   }, 60000);
 
   // Helper: real SES adapter hitting a per-invocation call limit.
-  const registerSes = (box: { subject: string; to: string }[], calls: { n: number; max: number }) => {
+  const registerSes = (box: { subject: string; to: string }[], calls: { n: number; max: number }, text = LIMIT) => {
     registerTestAdapter({
       ...sesAdapter,
       kind: "fake-timer",
@@ -611,7 +611,7 @@ describe("campaign timer", () => {
             settings: { region: "eu-west-1", access_key_id: "AKIAEXAMPLEEXAMPLE12" },
             secrets: { access_key_id: "AKIAEXAMPLEEXAMPLE12", secret_access_key: "x".repeat(40) },
             fetch: (async () => {
-              if (++calls.n > calls.max) throw new Error(LIMIT);
+              if (++calls.n > calls.max) throw new Error(text);
               box.push({ subject: msg.subject, to: msg.to });
               return Response.json({ MessageId: `m-${box.length}` });
             }) as typeof fetch,
@@ -886,6 +886,194 @@ describe("campaign timer", () => {
     });
     expect(second.sent).toBe(1);
     expect(box).toHaveLength(1);
+    expectNoDuplicates(box);
+  }, 60000);
+
+  const statusCounts = async (campaignId: string) =>
+    Object.fromEntries(
+      (
+        await env.DB.prepare("SELECT status, COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? GROUP BY status")
+          .bind(campaignId)
+          .all<{ status: string; n: number }>()
+      ).results.map((r) => [r.status, r.n]),
+    );
+
+  // T21
+  it("T21: a mail server that turns everybody away once (450) still gets every mail to everybody, once", async () => {
+    const box: { subject: string; to: string }[] = [];
+    const known = new Set<string>();
+    await smtpInFrontOf(box, (to) => {
+      if (num(to) === 7) return "550 no such user";
+      if (known.has(to)) return undefined;
+      known.add(to);
+      return "450 4.2.0 greylisted, try again later";
+    });
+    await seedSubscribers(30);
+    await addCampaign("grey");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+    for (let i = 0; i < 24; i++) {
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+    }
+    // A lasting refusal still ends at once.
+    expect(await statusCounts("grey")).toEqual({ handed: 29, failed: 1 });
+    expect(box).toHaveLength(29);
+    expectNoDuplicates(box);
+  }, 60000);
+
+  // T22
+  it("T22: a status call that hangs costs one wait per run, not one per newsletter", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true }, (ms) => ms.map(okResult), { maxPerMinute: 40 });
+    await otherLane(okResult, { idempotency: true });
+    registerTestAdapter({
+      ...resendAdapter,
+      kind: "fake-b",
+      capabilities: { ...resendAdapter.capabilities, queueDepth: true, batchSize: 1 },
+      sendBatch: undefined,
+      settingsSchema: [],
+      validate: () => [],
+      send: async () => okResult(),
+      queueDepth: async () => {
+        vi.setSystemTime(Date.now() + 30_000);
+        throw new Error("Network error reaching the service.");
+      },
+    } as Adapter);
+    await env.DB.prepare("UPDATE connections SET queue_high_water = 100 WHERE id = 'conn-b'").run();
+    await seedSubscribers(10);
+    for (let i = 0; i < 12; i++) await addCampaign(`old-${i}`, "1 = 1", { categoryId: "other" });
+    await addCampaign("new");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    await makeRunner()(1000);
+    expect(Date.now() - start).toBeLessThanOrEqual(60_000);
+    expect(await handedCount("new")).toBe(10);
+  }, 60000);
+
+  // T23
+  it("T23: newsletters whose adapter is gone do not keep the early places from one that has to be repeated", async () => {
+    const box: { subject: string; to: string }[] = [];
+    await connectFake("conn-timer", "fake-timer", { idempotency: true }, (ms) => {
+      for (const m of ms) box.push({ subject: m.subject, to: m.to });
+      return ms.map(okResult);
+    }, { maxPerMinute: 40 });
+    await otherLane(okResult);
+    await seedSubscribers(2000);
+    await waitingOnes(10, 60, "timeout: no answer");
+    const hourAgo = new Date(Date.now() - HOUR).toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE messages SET created_at = ?").bind(hourAgo),
+      env.DB.prepare("UPDATE campaigns SET category_id = 'other', updated_at = '2026-01-01T00:00:00.000Z' WHERE id <> 'old-9'"),
+      env.DB.prepare("UPDATE connections SET adapter = 'removed' WHERE id = 'conn-b'"),
+    ]);
+    await addCampaign("big", "1 = 1", { queuedAt: new Date(Date.now() - 10 * 24 * HOUR).toISOString() });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+    for (let i = 0; i < 3; i++) {
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+    }
+    expect(box.filter((m) => m.subject === "old-9")).toHaveLength(1);
+    expect(await handedCount("big")).toBeGreaterThan(0);
+  }, 60000);
+
+  // T24
+  it("T24: when the daily cap gets short, it goes to mails that may have arrived before it goes to new people", async () => {
+    const taken = new Map<string, string[]>();
+    let lose = 4;
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 10 }, (ms, key) => {
+      if (!taken.has(key!)) taken.set(key!, ms.map((m) => m.to));
+      return lose-- > 0 ? ms.map(() => ({ ok: false, code: "unreachable", message: "no reply", retryable: true })) : ms.map(okResult);
+    }, { maxPerMinute: 40, dailyCap: 40 });
+    await seedSubscribers(60);
+    await addCampaign("capped");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-16T00:01:00Z");
+    const run = makeRunner();
+    for (let i = 0; i < 600; i += i < 40 || i > 285 ? 1 : 20) {
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+      if (i > 330) break;
+    }
+    expect(await statusCounts("capped")).toEqual({ handed: 60 });
+    const mailed = [...taken.values()].flat();
+    expect(mailed).toHaveLength(new Set(mailed).size);
+  }, 120000);
+
+  // T25
+  it("T25: an answer that only contains the words of the call limit is judged by its status, and the run goes on", async () => {
+    const box: { subject: string; to: string }[] = [];
+    await connectFake("conn-timer", "fake-timer", { idempotency: false }, () => [], { maxPerMinute: 40 });
+    clearTestAdapters();
+    registerTestAdapter({
+      ...sesAdapter,
+      kind: "fake-timer",
+      send: (conn, msg) =>
+        sesAdapter.send(
+          {
+            ...conn,
+            settings: { region: "eu-west-1", access_key_id: "AKIAEXAMPLEEXAMPLE12" },
+            secrets: { access_key_id: "AKIAEXAMPLEEXAMPLE12", secret_access_key: "x".repeat(40) },
+            fetch: (async () => {
+              if (num(msg.to) === 3) return Response.json({ message: LIMIT }, { status: 400 });
+              box.push({ subject: msg.subject, to: msg.to });
+              return Response.json({ MessageId: `m-${box.length}` });
+            }) as typeof fetch,
+          },
+          msg,
+        ),
+    });
+    // The queue length of another service fails with the same words.
+    await otherLane(okResult, { idempotency: true });
+    registerTestAdapter({
+      ...resendAdapter,
+      kind: "fake-b",
+      capabilities: { ...resendAdapter.capabilities, queueDepth: true, batchSize: 1 },
+      sendBatch: undefined,
+      settingsSchema: [],
+      validate: () => [],
+      send: async () => okResult(),
+      queueDepth: async () => {
+        throw new Error(`The service answered 500: ${LIMIT}`);
+      },
+    } as Adapter);
+    await env.DB.prepare("UPDATE connections SET queue_high_water = 100 WHERE id = 'conn-b'").run();
+    await seedSubscribers(10);
+    await addCampaign("no-depth", "1 = 1", { categoryId: "other" });
+    await addCampaign("words");
+    await makeRunner()(1000);
+    expect(await statusCounts("words")).toEqual({ handed: 9, failed: 1 });
+    expect(await statusCounts("no-depth")).toEqual({ queued: 10 });
+    expect(box).toHaveLength(9);
+    expectNoDuplicates(box);
+  }, 60000);
+
+  // T26
+  it("T26: should Cloudflare word the call limit differently, nobody is mailed twice or shown as sent", async () => {
+    const box: { subject: string; to: string }[] = [];
+    const calls = { n: 0, max: 50 };
+    await connectFake("conn-timer", "fake-timer", { idempotency: false }, () => [], { maxPerMinute: 60 });
+    clearTestAdapters();
+    registerSes(box, calls, "This Worker may not make more outside calls.");
+    await seedSubscribers(130);
+    await addCampaign("reworded");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+    for (let i = 0; i < 6; i++) {
+      calls.n = 0;
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+      const now = await statusCounts("reworded");
+      expect(now.handed).toBe(box.length);
+      // Those tried after the limit count as failed, five a visit at most; the others wait.
+      expect(now.failed ?? 0).toBeLessThanOrEqual((i + 1) * 5);
+    }
+    const end = await statusCounts("reworded");
+    expect(end.handed! + end.failed!).toBe(130);
+    expect(end.failed).toBeGreaterThan(0);
     expectNoDuplicates(box);
   }, 60000);
 });

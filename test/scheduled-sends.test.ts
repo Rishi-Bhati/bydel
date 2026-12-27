@@ -620,6 +620,16 @@ describe("9.1 Send windows & scheduled campaigns", () => {
            idempotency_key, status, attempts, to_address, to_domain, subject, handed_at, created_at, updated_at)
          VALUES ('m-active-yest', ?, 'updates', 'active-8d', NULL, 'news', 'outbox-default', 'k-active-yest', 'handed', 1, 'ok@example.com', 'example.com', 'Active', ?, ?, ?)`,
       ).bind(pid, yesterday, yesterday, yesterday),
+      // First tried eight days ago, went out yesterday.
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES (?, 'late-8d', 'updates', 'Late', '', 'Hi', 'all', 'sending', 2, ?, ?, ?)`,
+      ).bind(pid, eightDaysAgo, eightDaysAgo, nowIso),
+      env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+           idempotency_key, status, attempts, to_address, to_domain, subject, handed_at, created_at, updated_at)
+         VALUES ('m-late-yest', ?, 'updates', 'late-8d', NULL, 'news', 'outbox-default', 'k-late-yest', 'handed', 300, 'late@example.com', 'example.com', 'Late', ?, ?, ?)`,
+      ).bind(pid, yesterday, eightDaysAgo, yesterday),
       env.DB.prepare(
         `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, scheduled_at, created_at, updated_at)
          VALUES (?, 'future-sched', 'updates', 'Future', '', 'Hi', 'all', 'queued', 1, ?, ?, ?, ?)`,
@@ -630,6 +640,7 @@ describe("9.1 Send windows & scheduled campaigns", () => {
     const ids = probs.stalled_campaigns.map((s) => s.campaign_id);
     expect(ids).toContain("stalled-8d");
     expect(ids).not.toContain("active-8d");
+    expect(ids).not.toContain("late-8d");
     expect(ids).not.toContain("future-sched");
     const stalled = probs.stalled_campaigns.find((s) => s.campaign_id === "stalled-8d");
     expect(stalled).toMatchObject({ open_since: eightDaysAgo, subject: "Stalled" });

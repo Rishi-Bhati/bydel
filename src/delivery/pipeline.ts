@@ -876,7 +876,13 @@ export async function sendCampaignBatch(
       !(isBusy(row.retry) && row.retry!.updatedAt > busySince) &&
       (!cut || row.retry!.batchKey !== cut || neverTaken(row.retry!.error)),
   );
-  const round = pickCampaignRound(found.fresh, found.retries, limit, {
+  // Mails that may have arrived have to be repeated within 23 hours: what is left of the day is kept for them first.
+  let dayRoom = quota.allowed;
+  const uncertainRows = found.retries.filter((row) => !neverTaken(row.retry!.error) && !isBusy(row.retry));
+  for (const batch of wholeBatches ? groupByBatch(uncertainRows, (row) => row.retry!) : uncertainRows.map((row) => [row])) {
+    if (batch.length <= dayRoom) dayRoom -= batch.length;
+  }
+  const round = pickCampaignRound(found.fresh.slice(0, dayRoom), found.retries, limit, {
     wholeBatches,
     // More than the pace of one minute if it must be, but never more than the day allows or the operator asked for.
     maxBatch: opts.requested && opts.requested > 0 ? limit : quota.allowed,
