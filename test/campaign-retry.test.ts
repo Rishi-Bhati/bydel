@@ -1087,6 +1087,68 @@ describe("campaign retries", () => {
     await expectStatsToMatch();
   });
 
+  it.each([
+    { what: "its own end fails", again: false, status: "sent" },
+    { what: "it is cancelled and queued again meanwhile", again: true, status: "sent" },
+    { what: "its own end fails and its save is repeated", again: false, status: "sent", repeat: true },
+    { what: "it is cancelled meanwhile", again: false, status: "cancelled" },
+    { what: "it is a draft again", again: false, status: "draft" },
+  ])("a newsletter that ended during a request of 6 minutes goes on if somebody still waits: $what", async ({ again, status, repeat }) => {
+    const db = scope(env, "default");
+    const start = Date.now();
+    let requests = 0;
+    let during: string | undefined;
+    await connect({ idempotency: false, batchSize: 20 }, async (msgs) => {
+      if (++requests > 1) return msgs.map((m) => ({ ok: true, remote_id: `r-${m.to}` }));
+      vi.setSystemTime(start + 6 * 60_000);
+      await recoverStaleSending(env, { nowMs: Date.now() });
+      if (again) {
+        await db.cancelCampaign(CAMPAIGN, new Date().toISOString());
+        await db.queueCampaignRecipients(CAMPAIGN, "all", null, new Date().toISOString(), null);
+      }
+      await round(undefined, Date.now());
+      during = (await db.getCampaign(CAMPAIGN))?.status;
+      if (status !== "sent") await env.DB.prepare("UPDATE campaigns SET status = ? WHERE project_id = 'default'").bind(status).run();
+      return msgs.map(() => quotaUsedUp);
+    });
+    await seedCampaign(3);
+    // Another project with the same newsletter id stays as it is.
+    await env.DB.batch([
+      "INSERT OR IGNORE INTO projects (id, name, config, created_at, updated_at) VALUES ('other', 'Other', '{}', '', '')",
+      "INSERT OR IGNORE INTO categories (project_id, id, type, label) VALUES ('other', 'updates', 'topic', 'Updates')",
+      `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, sent_at, created_at, updated_at)
+       VALUES ('other', '${CAMPAIGN}', 'updates', 'News', '', '', 'all', 'sent', 3, 'then', '', '')`,
+      `INSERT INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method,
+         consent_source, confirmed_at, consent_at, created_at, updated_at)
+       SELECT 'other', id, email, status, channel, signup_build_channel, source, consent_method,
+         consent_source, confirmed_at, consent_at, created_at, updated_at FROM subscribers`,
+      "INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status) SELECT 'other', campaign_id, subscriber_id, 'queued' FROM campaign_recipients",
+    ].map((sql) => env.DB.prepare(sql)));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    let saves = 0;
+    const DB = hookedDb(
+      async (_sql, batch = "") => {
+        if (saves && !again && /sent_count = c.sent/.test(batch)) throw lost();
+      },
+      async (batch) => {
+        if (RESULTS.test(batch) && ++saves === 1 && repeat) throw lost();
+      },
+    );
+    await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN).catch((err) => expect(err).toEqual(lost()));
+    expect(during).toBe("sent");
+    expect(await db.getCampaign(CAMPAIGN)).toMatchObject(
+      status === "sent" ? { status: "sending", sent_at: null } : { status },
+    );
+    expect(await env.DB.prepare("SELECT status, sent_at FROM campaigns WHERE project_id = 'other'").first())
+      .toEqual({ status: "sent", sent_at: "then" });
+    if (status !== "sent") return;
+    vi.setSystemTime(start + 12 * 60_000);
+    expect(await round(undefined, Date.now())).toMatchObject({ sent: 3, status: "sent" });
+    expect(await people()).toEqual({ handed: 3 });
+    await expectStatsToMatch();
+  });
+
   it.each(["no answer", "no end of the answer", "no answer over a service binding"])("a provider request ends after 30 seconds: %s", async (how) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let asked = 0;

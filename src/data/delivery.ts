@@ -796,7 +796,16 @@ export async function finishCampaignBatchSend(
       ).bind(list, claimedAt),
     );
   }
-  stmts.push(statsOfStmt(env.DB, ids, 1));
+  stmts.push(
+    statsOfStmt(env.DB, ids, 1),
+    // Another round may have ended the newsletter while these people were `unknown`. The next round counts it anew.
+    env.DB.prepare(
+      `UPDATE campaigns SET status = 'sending', sent_at = NULL, updated_at = ?
+       WHERE project_id = ? AND id = ? AND status = 'sent' AND EXISTS (
+         SELECT 1 FROM campaign_recipients r
+         WHERE r.project_id = campaigns.project_id AND r.campaign_id = campaigns.id AND r.status = 'queued')`,
+    ).bind(finishedAt, projectId, campaignId),
+  );
 
   if (input.latencyMs !== undefined && outcomes.some((o) => o.ok)) {
     stmts.push(
