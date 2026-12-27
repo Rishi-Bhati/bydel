@@ -466,7 +466,73 @@ describe("campaign retries", () => {
     const cancel = () => scope(env, "default").cancelCampaign(CAMPAIGN, new Date().toISOString());
     expect(await sendCampaignBatch({ ...env, ...meanwhile(cancel) }, "default", CAMPAIGN)).toMatchObject({ attempted: 0 });
     expect(provider.mailbox).toEqual([]);
+    expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("cancelled");
+    expect(await people()).toEqual({ skipped: 4 });
     await expectStatsToMatch();
+  });
+
+  it.each([
+    { batchSize: 1, answer: "fails" },
+    { batchSize: 100, answer: "fails" },
+    { batchSize: 1, answer: "takes it" },
+    { batchSize: 100, answer: "takes it" },
+  ])("stays cancelled when that happens during a request that $answer (batches of $batchSize)", async ({ batchSize, answer }) => {
+    const provider = new Provider();
+    await connect({ batchSize }, async (msgs, key) => {
+      await scope(env, "default").cancelCampaign(CAMPAIGN, new Date().toISOString());
+      return answer === "fails" ? msgs.map(() => down) : provider.take(key, msgs);
+    });
+    await seedCampaign(30);
+    // Rounds of 2: one request is under way, at most one chunk has begun.
+    expect(await round(2)).toMatchObject({ remaining: 0, status: "cancelled" });
+    const mailed = provider.mailbox.length;
+    expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("cancelled");
+    expect(await people()).toEqual({ skipped: 30 - mailed, ...(mailed ? { handed: mailed } : {}) });
+    await expect(round()).rejects.toThrow("not_sendable");
+    expect(provider.mailbox.length).toBe(mailed);
+    await expectStatsToMatch();
+  });
+
+  it.each([1, 100])("a newsletter cancelled after a lost reply and queued again mails nobody twice (batches of %i)", async (batchSize) => {
+    const provider = new Provider();
+    let losing = true;
+    await connect({ batchSize }, (msgs, key) => {
+      const res = provider.take(key, msgs);
+      return losing ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(8);
+    await round(4);
+    const db = scope(env, "default");
+    await db.cancelCampaign(CAMPAIGN, new Date().toISOString());
+    losing = false;
+    await db.queueCampaignRecipients(CAMPAIGN, "all", null, new Date().toISOString(), null);
+    await rounds(5);
+    expect(provider.mailbox).toHaveLength(8);
+    expect(new Set(provider.mailbox).size).toBe(8);
+    expect(await people()).toEqual({ handed: 8 });
+    await expectStatsToMatch();
+  });
+
+  it("queueing again while an old round is still sending leaves the new state alone", async () => {
+    const provider = new Provider();
+    const db = scope(env, "default");
+    let once = true;
+    await connect({}, async (msgs, key) => {
+      if (once) {
+        once = false;
+        await db.cancelCampaign(CAMPAIGN, new Date().toISOString());
+        const later = new Date(Date.now() + HOUR).toISOString();
+        await db.queueCampaignRecipients(CAMPAIGN, "all", null, new Date().toISOString(), later);
+      }
+      return provider.take(key, msgs);
+    });
+    await seedCampaign(8);
+    expect(await round(2)).toMatchObject({ sent: 2, status: "queued" });
+    expect((await db.getCampaign(CAMPAIGN))?.status).toBe("queued");
+    expect(await round(undefined, Date.now() + 2 * HOUR)).toMatchObject({ sent: 6, status: "sent" });
+    expect(new Set(provider.mailbox).size).toBe(8);
+    expect(provider.mailbox).toHaveLength(8);
+    expect(await people()).toEqual({ handed: 8 });
   });
 
   it("repeats a batch under its own key after its first person was erased, and mails nobody twice", async () => {

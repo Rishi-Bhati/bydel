@@ -487,6 +487,35 @@ export async function settleCampaignRecipients(env: Env, projectId: string, camp
     .run();
 }
 
+/**
+ * The state of a newsletter after a round, from its recipients. Cancelled stays cancelled, and a newsletter that was
+ * queued anew during the round is left to the rounds that belong to it.
+ */
+export async function closeCampaignRound(
+  env: Env,
+  projectId: string,
+  campaign: Pick<CampaignRow, "id" | "queued_at">,
+  at: string,
+): Promise<{ status: CampaignRow["status"]; left: number }> {
+  const waiting = `(SELECT COUNT(*) FROM campaign_recipients r
+       WHERE r.project_id = campaigns.project_id AND r.campaign_id = campaigns.id AND r.status = 'queued')`;
+  const [, read] = await env.DB.batch<{ status: CampaignRow["status"]; n: number }>([
+    env.DB.prepare(
+      `UPDATE campaigns SET sent_count = c.sent, failed_count = c.failed, updated_at = ?1,
+         status = CASE WHEN campaigns.status = 'cancelled' THEN 'cancelled' WHEN c.waiting > 0 THEN 'sending' ELSE 'sent' END,
+         sent_at = CASE WHEN campaigns.status = 'cancelled' OR c.waiting > 0 THEN campaigns.sent_at ELSE ?1 END
+       FROM (SELECT COALESCE(SUM(status IN ('handed', 'sent')), 0) AS sent, COALESCE(SUM(status = 'failed'), 0) AS failed,
+               COALESCE(SUM(status = 'queued'), 0) AS waiting
+             FROM campaign_recipients WHERE project_id = ?2 AND campaign_id = ?3) c
+       WHERE campaigns.project_id = ?2 AND campaigns.id = ?3 AND campaigns.queued_at IS ?4`,
+    ).bind(at, projectId, campaign.id, campaign.queued_at),
+    env.DB.prepare(`SELECT status, ${waiting} AS n FROM campaigns WHERE project_id = ? AND id = ?`)
+      .bind(projectId, campaign.id),
+  ]);
+  const row = read?.results?.[0];
+  return { status: row?.status ?? "cancelled", left: row?.n ?? 0 };
+}
+
 /** Nobody to mail: unsubscribed, suppressed or opted out since the newsletter was queued. */
 export async function skipCampaignRecipients(
   env: Env,
@@ -663,6 +692,10 @@ export interface CampaignUntriedItem {
   retry: CampaignRetryState | null;
 }
 
+/** Nobody waits for a newsletter that was cancelled in the meantime. */
+const QUEUED_UNLESS_CANCELLED = `(SELECT CASE c.status WHEN 'cancelled' THEN 'skipped' ELSE 'queued' END FROM campaigns c
+     WHERE c.project_id = campaign_recipients.project_id AND c.id = campaign_recipients.campaign_id)`;
+
 /**
  * Post-send write, in one transaction: messages, recipients, statistics, latency and send counts. Stale recovery (7.6)
  * may have called these messages `unknown` in the meantime; what the provider answered counts for more. The untried are
@@ -702,7 +735,8 @@ export async function finishCampaignBatchSend(
       ).bind(list, finishedAt, finishedAt),
       env.DB.prepare(
         `${withList({ id: "messageId", subscriber_id: "subscriberId", status: "recipientStatus" })}
-         UPDATE campaign_recipients SET status = x.status FROM x
+         UPDATE campaign_recipients
+         SET status = CASE x.status WHEN 'queued' THEN ${QUEUED_UNLESS_CANCELLED} ELSE x.status END FROM x
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
            AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id`,
       ).bind(list, projectId, campaignId),
@@ -720,7 +754,7 @@ export async function finishCampaignBatchSend(
         `${rows}
          UPDATE campaign_recipients
          SET message_id = CASE WHEN x.updated_at IS NULL THEN NULL ELSE campaign_recipients.message_id END,
-             status = CASE campaign_recipients.status WHEN 'unknown' THEN 'queued' ELSE campaign_recipients.status END
+             status = CASE campaign_recipients.status WHEN 'unknown' THEN ${QUEUED_UNLESS_CANCELLED} ELSE campaign_recipients.status END
          FROM x
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
            AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id`,

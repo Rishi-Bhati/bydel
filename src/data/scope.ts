@@ -1753,17 +1753,22 @@ export function scope(env: Env, projectId: string) {
         ...args,
       );
 
-      // Clear previously un-sent recipients if re-queuing a cancelled campaign.
-      await run(
-        `DELETE FROM campaign_recipients
-         WHERE project_id = ? AND campaign_id = ? AND status IN ('queued', 'skipped')`,
-        projectId,
-        campaignId,
-      );
+      // Clear previously un-sent recipients if re-queuing a cancelled campaign. Whoever has a message keeps it: that
+      // mail may be under way, or may have arrived although the provider did not answer.
+      await db.batch([
+        db.prepare(
+          `DELETE FROM campaign_recipients
+           WHERE project_id = ? AND campaign_id = ? AND status IN ('queued', 'skipped') AND message_id IS NULL`,
+        ).bind(projectId, campaignId),
+        db.prepare(
+          "UPDATE campaign_recipients SET status = 'skipped' WHERE project_id = ? AND campaign_id = ? AND status = 'queued'",
+        ).bind(projectId, campaignId),
+      ]);
 
       const stmt = db.prepare(
-        `INSERT OR IGNORE INTO campaign_recipients (project_id, campaign_id, subscriber_id, status)
-         VALUES (?, ?, ?, 'queued')`,
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status)
+         VALUES (?, ?, ?, 'queued')
+         ON CONFLICT(project_id, campaign_id, subscriber_id) DO UPDATE SET status = 'queued' WHERE status = 'skipped'`,
       );
       for (let i = 0; i < recipients.length; i += 50) {
         const chunk = recipients.slice(i, i + 50);

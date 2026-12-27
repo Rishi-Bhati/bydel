@@ -11,6 +11,7 @@ import {
   applyBounceOrComplaintForProject,
   batchMessageKey,
   claimCampaignMessages,
+  closeCampaignRound,
   createMessageSending,
   fetchCampaignBatchCandidates,
   finishCampaignBatchSend,
@@ -812,12 +813,7 @@ export async function sendCampaignBatch(
   if (!round.fresh.length && !round.retryBatches.length) {
     // Nobody to send to now. Somebody may still wait: for stale recovery, or for a round with more room.
     await settleCampaignRecipients(env, projectId, campaignId);
-    const counts = await db.getCampaignRecipientCounts(campaignId);
-    const status: CampaignRow["status"] = counts.left > 0 ? "sending" : "sent";
-    await db.setCampaignStatus(campaignId, status, now(), {
-      sent: counts.sent,
-      failed: counts.failed,
-    });
+    const { status, left } = await closeCampaignRound(env, projectId, campaign, now());
     return {
       campaignId,
       projectId,
@@ -826,7 +822,7 @@ export async function sendCampaignBatch(
       sent: 0,
       failed: 0,
       skipped: 0,
-      remaining: counts.left,
+      remaining: left,
       status,
       cappedByDailyLimit: false,
     };
@@ -1129,12 +1125,7 @@ export async function sendCampaignBatch(
     }
   }
 
-  const counts = await db.getCampaignRecipientCounts(campaignId);
-  const status: CampaignRow["status"] = counts.left > 0 ? "sending" : "sent";
-  await db.setCampaignStatus(campaignId, status, now(), {
-    sent: counts.sent,
-    failed: counts.failed,
-  });
+  const { status, left } = await closeCampaignRound(env, projectId, campaign, now());
 
   return {
     campaignId,
@@ -1144,9 +1135,9 @@ export async function sendCampaignBatch(
     sent,
     failed,
     skipped: skippedIds.length,
-    remaining: counts.left,
+    remaining: left,
     status,
-    cappedByDailyLimit: quota.allowed <= limit && counts.left > 0,
+    cappedByDailyLimit: quota.allowed <= limit && left > 0,
   };
 }
 
