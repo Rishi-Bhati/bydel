@@ -603,15 +603,16 @@ export async function claimCampaignMessages(
     );
   }
   if (repeats.length) {
-    // A repeat keeps its row, id and idempotency key (and its `created_at`, which times the repeats).
+    // A repeat keeps its row and id. The key and `created_at`, which times the repeats, only change after a refusal.
     claims.push(stmts.length);
     stmts.push(
       env.DB.prepare(
         `${withList({
           id: "id", subscriber_id: "subscriberId", sender_id: "senderId", to_address: "toAddress",
-          to_domain: "toDomain", subject: "subject", retry_of: "retryOf",
+          to_domain: "toDomain", subject: "subject", idempotency_key: "idempotencyKey", created_at: "createdAt",
+          retry_of: "retryOf",
         })},
-         free AS MATERIALIZED (
+         ready AS MATERIALIZED (
            SELECT x.* FROM x
            CROSS JOIN messages m ON m.id = x.id
            JOIN campaign_recipients r
@@ -619,9 +620,10 @@ export async function claimCampaignMessages(
            JOIN campaigns c ON c.project_id = r.project_id AND c.id = r.campaign_id
            WHERE m.status = 'failed' AND m.updated_at = x.retry_of AND r.status = 'queued' AND ${live}
          )
-         UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, sender_id = free.sender_id,
-           to_address = free.to_address, to_domain = free.to_domain, subject = free.subject, updated_at = ?
-         FROM free WHERE messages.id = free.id AND (SELECT COUNT(*) FROM free) >= ?
+         UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, sender_id = ready.sender_id,
+           to_address = ready.to_address, to_domain = ready.to_domain, subject = ready.subject,
+           idempotency_key = ready.idempotency_key, created_at = ready.created_at, updated_at = ?
+         FROM ready WHERE messages.id = ready.id AND (SELECT COUNT(*) FROM ready) >= ?
          RETURNING id`,
       ).bind(
         JSON.stringify(repeats), projectId, campaign.id, ...liveArgs, at, input.allOrNone ? repeats.length : 1,

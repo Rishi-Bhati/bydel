@@ -71,6 +71,22 @@ const SINGLES_PER_CLAIM = 25;
 const BIG_BATCH_WAIT_MS = 10 * 60_000;
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
 const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited"]);
+const LAST_TRY = "; last try: ";
+
+/**
+ * From the error of a failed message: the provider certainly never took it. It can go out in another batch, under a new
+ * key, whenever the provider works again. Anything else may have arrived: only the same request under the same key is
+ * safe, for as long as the provider remembers that key.
+ */
+function neverTaken(error: string | null): boolean {
+  return NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
+}
+
+/** The error to keep. A refusal does not make an earlier try certain, so that one stays in front (see `neverTaken`). */
+function errorAfter(before: CampaignRetryState | null, error: string, certain: boolean): string {
+  if (!before || !certain || neverTaken(before.error)) return error;
+  return `${(before.error ?? "unknown").split(LAST_TRY)[0]}${LAST_TRY}${error}`;
+}
 
 export type OutboxPersistHook = (env: Env, projectId: string, entries: OutboxInsert[]) => Promise<void>;
 
@@ -579,14 +595,15 @@ export interface CampaignBatchOutcome {
   refusedCode?: string;
 }
 
-/** The people of each earlier batch request, in the order they had in it. */
+/** Failed tries as they have to be repeated: whole batches, in their old order, unless the provider took nothing. */
 function groupByBatch<T>(rows: T[], retryOf: (row: T) => CampaignRetryState): T[][] {
   const batches = new Map<string, T[]>();
   for (const row of rows) {
-    const { batchKey, idempotencyKey } = retryOf(row);
-    const batch = batches.get(batchKey ?? idempotencyKey);
+    const { batchKey, idempotencyKey, error } = retryOf(row);
+    const key = batchKey && !neverTaken(error) ? batchKey : idempotencyKey;
+    const batch = batches.get(key);
     if (batch) batch.push(row);
-    else batches.set(batchKey ?? idempotencyKey, [row]);
+    else batches.set(key, [row]);
   }
   const place = (row: T) => Number(retryOf(row).idempotencyKey.split("#")[1] ?? 0);
   return [...batches.values()].map((batch) => batch.sort((a, b) => place(a) - place(b)));
@@ -804,20 +821,22 @@ export async function sendCampaignBatch(
     });
   let found = await readCandidates();
   if (wholeBatches) {
-    const oldRounds = new Set(found.retries.filter((row) => !row.retry!.batchKey).map((row) => row.retry!.createdAt));
+    const old = found.retries.filter((row) => !row.retry!.batchKey && !neverTaken(row.retry!.error));
+    const oldRounds = new Set(old.map((row) => row.retry!.createdAt));
     for (const at of oldRounds) {
       await adoptOldBatches(env, campaignId, connectionId, at, batchSize, batchKeyFromMessageKeys);
     }
     if (oldRounds.size) found = await readCandidates();
   }
-  // A refused key does not run out: the provider took nothing, and the operator has to fix it first.
+  // What the provider never took does not run out: it can wait until the key or the quota is in order again.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
-  const isOver = (row: CampaignBatchCandidate) =>
-    row.retry!.createdAt < cutoff && !row.retry!.error?.startsWith("bad_credentials");
+  const isOver = (row: CampaignBatchCandidate) => row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error);
   await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
   // The query may have cut the last batch in two. (Those who are over are given up all the same, in parts if need be.)
   const cut = wholeBatches && found.retries.length === retryLimit ? found.retries[retryLimit - 1]!.retry!.batchKey : null;
-  found.retries = found.retries.filter((row) => !isOver(row) && (!cut || row.retry!.batchKey !== cut));
+  found.retries = found.retries.filter(
+    (row) => !isOver(row) && (!cut || row.retry!.batchKey !== cut || neverTaken(row.retry!.error)),
+  );
   const round = pickCampaignRound(found.fresh, found.retries, limit, {
     wholeBatches,
     // More than the pace of one minute if it must be, but never more than the day allows or the operator asked for.
@@ -959,15 +978,19 @@ export async function sendCampaignBatch(
   } else {
     // At most half a round per batch, so that a repeat fits next to first tries.
     const size = Math.max(1, Math.min(batchSize, Math.floor(limit / 2)));
-    for (let i = 0; i < freshItems.length; i += size) {
-      const items = freshItems.slice(i, i + size);
-      const key = `${buildIdempotencyKey(instanceId, projectId, campaign.category_id, uuid())}:batch`;
-      items.forEach((item, place) => {
-        item.outgoing.idempotency_key = item.newMsg.idempotencyKey = batchMessageKey(key, place);
-      });
-      requests.push({ key, items });
+    const refusedItems = retryItems.filter((item) => neverTaken(item.retry!.error));
+    for (const free of [freshItems, refusedItems]) {
+      for (let i = 0; i < free.length; i += size) {
+        const items = free.slice(i, i + size);
+        const key = `${buildIdempotencyKey(instanceId, projectId, campaign.category_id, uuid())}:batch`;
+        items.forEach((item, place) => {
+          item.outgoing.idempotency_key = item.newMsg.idempotencyKey = batchMessageKey(key, place);
+        });
+        requests.push({ key, items });
+      }
     }
-    for (const items of groupByBatch(retryItems, (item) => item.retry!)) {
+    const uncertain = retryItems.filter((item) => !neverTaken(item.retry!.error));
+    for (const items of groupByBatch(uncertain, (item) => item.retry!)) {
       const { batchKey, idempotencyKey } = items[0]!.retry!;
       requests.push({ key: batchKey ?? idempotencyKey, repeat: true, items });
     }
@@ -995,7 +1018,8 @@ export async function sendCampaignBatch(
     const claimMs = Date.now();
     const claimedAt = new Date(claimMs).toISOString();
     const wanted = planned.flatMap((request) => request.items);
-    for (const item of wanted) if (!item.retry) item.newMsg.createdAt = claimedAt;
+    // The time for repeats runs from the first try that may have arrived.
+    for (const item of wanted) if (!item.retry || neverTaken(item.retry.error)) item.newMsg.createdAt = claimedAt;
     const asUntried = (item: CampaignSendItem) => ({
       messageId: item.messageId,
       subscriberId: item.subscriberId,
@@ -1120,7 +1144,7 @@ export async function sendCampaignBatch(
           newStatus: takenBefore ? "unknown" : "failed",
           recipientStatus: takenBefore ? "unknown" : canRetry ? "queued" : "failed",
           remoteId: null,
-          error: errStr,
+          error: errorAfter(item.retry, errStr, !res.retryable || neverTaken(errStr)),
         });
         if (res.permanent_recipient_failure) permanentFailEmails.push(item.to);
       }

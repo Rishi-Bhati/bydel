@@ -15,6 +15,7 @@ import { setupTestDb } from "./helpers";
 const HOUR = 3_600_000;
 const CAMPAIGN = "retry-camp";
 const down: SendResult = { ok: false, code: "unreachable", message: "no reply", retryable: true };
+const quotaUsedUp: SendResult = { ok: false, code: "rate_limited", message: "monthly quota", retryable: true };
 const badKey: SendResult = { ok: false, code: "bad_credentials", message: "key refused", retryable: false };
 
 /** A provider that remembers idempotency keys, as Resend and Unsent do. */
@@ -23,6 +24,11 @@ class Provider {
   mailbox: string[] = [];
   requests: { key: string | undefined; to: string[] }[] = [];
   private seen = new Map<string, string>();
+
+  /** Resend and Unsent know a key for 24 hours only. */
+  forgetKeys(): void {
+    this.seen.clear();
+  }
 
   take(key: string | undefined, msgs: OutgoingMessage[]): SendResult[] {
     const to = msgs.map((m) => m.to);
@@ -619,6 +625,118 @@ describe("campaign retries", () => {
     expect(await people()).toEqual({ handed: 200, failed: 200 });
     expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("sent");
     expect(await isSuppressed(env, mail(0))).toBe(false);
+  });
+
+  it.each([1, 100])("waits for days while the provider's quota is used up, and then reaches everybody (batches of %i)", async (batchSize) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const provider = new Provider();
+    let slots = 40;
+    await connect({ batchSize }, (msgs, key) => {
+      if (msgs.length > slots) return msgs.map(() => quotaUsedUp);
+      slots -= msgs.length;
+      return provider.take(key, msgs);
+    });
+    await seedCampaign(130);
+    for (let hour = 0; hour < 60; hour += 4) {
+      vi.setSystemTime(start + hour * HOUR);
+      expect((await round()).status).toBe("sending");
+    }
+    provider.forgetKeys();
+    slots = 1000;
+    for (let i = 0; i < 6 && (await people()).queued; i++) {
+      vi.setSystemTime(start + 61 * HOUR + i * 60_000);
+      await round();
+    }
+    expect(provider.mailbox).toHaveLength(130);
+    expect(new Set(provider.mailbox).size).toBe(130);
+    expect(await people()).toEqual({ handed: 130 });
+    await expectStatsToMatch();
+  });
+
+  it.each([
+    { batchSize: 1, refusal: badKey },
+    { batchSize: 100, refusal: badKey },
+    { batchSize: 1, refusal: quotaUsedUp },
+    { batchSize: 100, refusal: quotaUsedUp },
+  ])("a lost reply followed by $refusal.code for longer than keys are kept mails nobody twice (batches of $batchSize)", async ({ batchSize, refusal }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const provider = new Provider();
+    let mode: "lose" | "refuse" | "work" = "lose";
+    await connect({ batchSize }, (msgs, key) => {
+      if (mode === "refuse") return msgs.map(() => refusal);
+      const res = provider.take(key, msgs);
+      return mode === "lose" ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(3);
+    await round();
+    mode = "refuse";
+    for (const hour of [1, 10, 22, 25]) {
+      vi.setSystemTime(start + hour * HOUR);
+      if ((await people()).queued) await round();
+    }
+    provider.forgetKeys();
+    mode = "work";
+    if ((await people()).queued) await round();
+    expect(provider.mailbox).toHaveLength(3);
+    // Nobody knows whether they have it: shown as failed, for the operator to decide.
+    expect(await people()).toEqual({ failed: 3 });
+    const { error } = (await env.DB.prepare("SELECT error FROM messages").first<{ error: string }>())!;
+    expect(error).toBe(`unreachable: no reply; last try: ${refusal.code}: ${refusal.message}`);
+    await expectStatsToMatch();
+  });
+
+  it.each([1, 100])("a lost reply followed by a refusal is still repeated as the same mail (batches of %i)", async (batchSize) => {
+    const provider = new Provider();
+    let answer: SendResult | null = down;
+    await connect({ batchSize }, (msgs, key) => {
+      if (answer === quotaUsedUp) return msgs.map(() => quotaUsedUp);
+      const res = provider.take(key, msgs);
+      return answer ? msgs.map(() => answer!) : res;
+    });
+    await seedCampaign(3);
+    for (answer of [down, quotaUsedUp, quotaUsedUp, down, quotaUsedUp, null]) await round();
+    expect(provider.mailbox).toHaveLength(3);
+    expect(new Set(provider.requests.map((r) => r.key)).size).toBe(batchSize === 1 ? 3 : 1);
+    expect(await people()).toEqual({ handed: 3 });
+    await expectStatsToMatch();
+  });
+
+  it("the time for repeats runs from the first try that may have arrived, not from a refused one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const provider = new Provider();
+    let answer: SendResult | null = quotaUsedUp;
+    await connect({ batchSize: 100 }, (msgs, key) => {
+      if (answer === quotaUsedUp) return msgs.map(() => quotaUsedUp);
+      const res = provider.take(key, msgs);
+      return answer ? msgs.map(() => answer!) : res;
+    });
+    await seedCampaign(3);
+    await round();
+    vi.setSystemTime(start + 30 * HOUR);
+    answer = down;
+    await round();
+    vi.setSystemTime(start + 40 * HOUR);
+    answer = null;
+    expect(await round()).toMatchObject({ sent: 3, status: "sent" });
+    expect(provider.mailbox).toHaveLength(3);
+    await expectStatsToMatch();
+  });
+
+  it("splits a refused batch when the pace is lower now", async () => {
+    const provider = new Provider();
+    let refusing = true;
+    await connect({ batchSize: 100 }, (msgs, key) => (refusing ? msgs.map(() => badKey) : provider.take(key, msgs)));
+    await seedCampaign(60);
+    await round();
+    refusing = false;
+    await env.DB.prepare("UPDATE connections SET max_per_minute = 10").run();
+    for (let i = 0; i < 6; i++) expect((await round()).sent).toBe(10);
+    expect(provider.mailbox).toHaveLength(60);
+    expect(new Set(provider.mailbox).size).toBe(60);
+    expect(await people()).toEqual({ handed: 60 });
   });
 
   it("recovery leaves somebody alone who has a newer message", async () => {
