@@ -65,13 +65,13 @@ const settingsSchema: FieldSpec[] = [
   },
   {
     key: "configuration_set",
-    label: "Configuration set (optional)",
+    label: "Configuration set",
     type: "text",
     help: "Needed for delivery events: attach an SNS event destination to it.",
   },
   {
     key: "sns_topic_arn",
-    label: "SNS topic ARN (required for webhooks)",
+    label: "SNS topic ARN",
     type: "text",
     placeholder: "arn:aws:sns:eu-west-1:123456789012:bydel-ses-events",
     help: "Required to accept SES delivery webhooks. Events from any other SNS topic are rejected.",

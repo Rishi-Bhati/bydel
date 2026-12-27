@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { createClashContext } from "./clash-helpers";
 import { env } from "cloudflare:test";
+import { listAdapters } from "../src/adapters/registry";
 
 // Pure hash-parser helper matching public/admin/core.js parseHash()
 function parseAdminHash(hash: string) {
@@ -128,5 +129,16 @@ describe("H18 email dashboard API integration for UI screens", () => {
     expect(domRes.status).toBe(200);
     expect(evRes.status).toBe(200);
     expect(probRes.status).toBe(200);
+  });
+
+  // T21
+  it("T21: no adapter field label contains '(optional)' or '(required'", () => {
+    const adapters = listAdapters();
+    expect(adapters.length).toBeGreaterThan(0);
+    for (const adapter of adapters) {
+      for (const field of adapter.settingsSchema) {
+        expect(field.label, `${adapter.kind}.${field.key}`).not.toMatch(/\(optional\)|\(required/i);
+      }
+    }
   });
 });
