@@ -54,6 +54,23 @@ function statsDeltaStmt(
     .bind(bucket, projectId, categoryId, connectionId, status, delta);
 }
 
+/**
+ * Takes messages out of the hourly statistics (-1) or puts them in (1), as they stand at that moment. With one before and
+ * one after a change, in the same batch, the statistics follow what really changed and not what was planned.
+ */
+function statsOfStmt(db: D1Database, messageIds: string[], sign: 1 | -1): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO message_stats (bucket_hour, project_id, category_id, connection_id, status, count)
+       SELECT substr(created_at, 1, 13) || ':00:00Z', project_id, category_id, connection_id, status, ? * COUNT(*)
+       FROM messages WHERE id IN (SELECT value FROM json_each(?))
+       GROUP BY 1, 2, 3, 4, 5
+       ON CONFLICT(bucket_hour, project_id, category_id, connection_id, status)
+       DO UPDATE SET count = count + excluded.count`,
+    )
+    .bind(sign, JSON.stringify(messageIds));
+}
+
 function latencySampleStmt(
   db: D1Database,
   bucket: string,
@@ -575,18 +592,26 @@ class StatsDeltas {
 export interface CampaignSendOutcomeItem {
   messageId: string;
   subscriberId: string;
-  toAddress: string;
-  /** `created_at` of the message: the hour its statistics count in. */
-  createdAt: string;
   ok: boolean;
   newStatus: "handed" | "outbox" | "failed" | "unknown";
   recipientStatus: "handed" | "sent" | "failed" | "queued" | "unknown";
-  remoteId?: string | null;
-  error?: string | null;
-  permanentFailure?: boolean;
+  remoteId: string | null;
+  error: string | null;
 }
 
-/** Post-send batch write: update messages, campaign_recipients, aggregated message_stats, latency, send_counts. */
+/** Prepared, but the round stopped before the request with this message in it was started. */
+export interface CampaignUntriedItem {
+  messageId: string;
+  subscriberId: string;
+  retry: CampaignRetryState | null;
+}
+
+/**
+ * Post-send write, in one transaction: messages, recipients, statistics, latency and send counts. Stale recovery (7.6)
+ * may have called these messages `unknown` in the meantime; what the provider answered counts for more. The untried are
+ * put back as if they had not been picked. Every change to a recipient is tied to the message of this round, so nobody
+ * is touched whom another round or the operator has handled since.
+ */
 export async function finishCampaignBatchSend(
   env: Env,
   input: {
@@ -596,65 +621,75 @@ export async function finishCampaignBatchSend(
     connectionId: string;
     finishedAt: string;
     outcomes: CampaignSendOutcomeItem[];
-    /** Prepared, but the round stopped before their turn: put back as if they had not been picked. */
-    untried?: { messageId: string; subscriberId: string; createdAt: string; retry: CampaignRetryState | null }[];
+    untried?: CampaignUntriedItem[];
     latencyMs?: number;
   },
 ): Promise<void> {
+  const { projectId, campaignId, outcomes, finishedAt } = input;
   const untried = input.untried ?? [];
-  if (!input.outcomes.length && !untried.length) return;
-  const stmts: D1PreparedStatement[] = [];
-  const updMsg = env.DB.prepare(
-    `UPDATE messages
-     SET status = ?, remote_id = COALESCE(?, remote_id), error = ?,
-         handed_at = COALESCE(?, handed_at), updated_at = ?
-     WHERE id = ?`,
-  );
-  const updRec = env.DB.prepare(
-    `UPDATE campaign_recipients SET status = ?
-     WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
-  );
+  if (!outcomes.length && !untried.length) return;
+  const ids = [...outcomes, ...untried].map((x) => x.messageId);
+  const stmts: D1PreparedStatement[] = [statsOfStmt(env.DB, ids, -1)];
 
-  let okCount = 0;
-  const deltas = new StatsDeltas();
-
-  for (const o of input.outcomes) {
-    const handedAt = o.ok ? input.finishedAt : null;
-    stmts.push(updMsg.bind(o.newStatus, o.remoteId ?? null, o.error ?? null, handedAt, input.finishedAt, o.messageId));
-    stmts.push(updRec.bind(o.recipientStatus, input.projectId, input.campaignId, o.subscriberId));
-    deltas.add(o.createdAt, "sending", -1);
-    deltas.add(o.createdAt, o.newStatus, 1);
-    if (o.ok) okCount += 1;
+  if (outcomes.length) {
+    const rows = `(SELECT json_extract(value, '$.messageId') AS id, json_extract(value, '$.subscriberId') AS subscriber_id,
+         json_extract(value, '$.newStatus') AS message_status, json_extract(value, '$.recipientStatus') AS status,
+         json_extract(value, '$.remoteId') AS remote_id, json_extract(value, '$.error') AS error,
+         json_extract(value, '$.ok') AS ok
+       FROM json_each(?)) o`;
+    const list = JSON.stringify(outcomes);
+    stmts.push(
+      env.DB.prepare(
+        `UPDATE messages
+         SET status = o.message_status, remote_id = COALESCE(o.remote_id, messages.remote_id), error = o.error,
+             handed_at = CASE WHEN o.ok THEN ? ELSE messages.handed_at END, updated_at = ?
+         FROM ${rows}
+         WHERE messages.id = o.id AND messages.status IN ('sending', 'unknown')`,
+      ).bind(finishedAt, finishedAt, list),
+      env.DB.prepare(
+        `UPDATE campaign_recipients SET status = o.status
+         FROM ${rows}
+         WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
+           AND campaign_recipients.subscriber_id = o.subscriber_id AND campaign_recipients.message_id = o.id`,
+      ).bind(list, projectId, campaignId),
+    );
   }
 
   if (untried.length) {
-    const unlink = env.DB.prepare(
-      `UPDATE campaign_recipients SET message_id = NULL
-       WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND message_id = ?`,
+    const rows = `(SELECT json_extract(value, '$.messageId') AS id, json_extract(value, '$.subscriberId') AS subscriber_id,
+         json_extract(value, '$.retry.updatedAt') AS updated_at, json_extract(value, '$.retry.error') AS error
+       FROM json_each(?)) u`;
+    const list = JSON.stringify(untried);
+    // A first try leaves no trace; a repeat goes back to how its last try ended.
+    stmts.push(
+      env.DB.prepare(
+        `UPDATE campaign_recipients
+         SET message_id = CASE WHEN u.updated_at IS NULL THEN NULL ELSE campaign_recipients.message_id END,
+             status = CASE campaign_recipients.status WHEN 'unknown' THEN 'queued' ELSE campaign_recipients.status END
+         FROM ${rows}
+         WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
+           AND campaign_recipients.subscriber_id = u.subscriber_id AND campaign_recipients.message_id = u.id`,
+      ).bind(list, projectId, campaignId),
+      env.DB.prepare(
+        `DELETE FROM messages
+         WHERE id IN (SELECT u.id FROM ${rows} WHERE u.updated_at IS NULL) AND status IN ('sending', 'unknown')`,
+      ).bind(list),
+      env.DB.prepare(
+        `UPDATE messages SET status = 'failed', attempts = attempts - 1, error = u.error, updated_at = u.updated_at
+         FROM ${rows}
+         WHERE messages.id = u.id AND u.updated_at IS NOT NULL AND messages.status IN ('sending', 'unknown')`,
+      ).bind(list),
     );
-    const drop = env.DB.prepare(`DELETE FROM messages WHERE id = ? AND status = 'sending'`);
-    const putBack = env.DB.prepare(
-      `UPDATE messages SET status = 'failed', attempts = attempts - 1, error = ?, updated_at = ? WHERE id = ?`,
-    );
-    for (const u of untried) {
-      deltas.add(u.createdAt, "sending", -1);
-      if (u.retry) {
-        deltas.add(u.createdAt, "failed", 1);
-        stmts.push(putBack.bind(u.retry.error, u.retry.updatedAt, u.messageId));
-      } else {
-        stmts.push(unlink.bind(input.projectId, input.campaignId, u.subscriberId, u.messageId), drop.bind(u.messageId));
-      }
-    }
   }
-  stmts.push(...deltas.statements(env.DB, input));
+  stmts.push(statsOfStmt(env.DB, ids, 1));
 
+  const okCount = outcomes.filter((o) => o.ok).length;
   if (okCount > 0) {
-    const day = input.finishedAt.slice(0, 10);
     stmts.push(
       ...sendCountStmts(
         env.DB,
-        day,
-        [`conn:${input.connectionId}`, input.projectId, `${input.projectId}:${input.categoryId}`],
+        finishedAt.slice(0, 10),
+        [`conn:${input.connectionId}`, projectId, `${projectId}:${input.categoryId}`],
         okCount,
       ),
     );
@@ -662,8 +697,8 @@ export async function finishCampaignBatchSend(
       stmts.push(
         latencySampleStmt(
           env.DB,
-          bucketHour(input.finishedAt),
-          input.projectId,
+          bucketHour(finishedAt),
+          projectId,
           input.connectionId,
           "created_to_handed",
           input.latencyMs,
@@ -672,7 +707,7 @@ export async function finishCampaignBatchSend(
     }
   }
 
-  await runBatched(env.DB, stmts);
+  await env.DB.batch(stmts);
 }
 
 /** Stale 'sending' recovery (7.6): find messages stuck in 'sending' older than cutoff. */
@@ -692,44 +727,31 @@ export async function listStaleSendingMessages(
   return (results ?? []) as MessageRow[];
 }
 
-/** Transition stale 'sending' messages to 'unknown' in a single batch (updating message_stats and campaign_recipients). */
+/** Transition stale 'sending' messages, their recipients and the statistics to 'unknown', in one transaction. */
 export async function markMessagesUnknown(
   env: Env,
   messages: MessageRow[],
   at = now(),
 ): Promise<void> {
   if (!messages.length) return;
-  const stmts: D1PreparedStatement[] = [];
-  const updMsg = env.DB.prepare(
-    `UPDATE messages SET status = 'unknown', error = COALESCE(error, 'interrupted_while_sending'), updated_at = ?
-     WHERE id = ? AND status = 'sending'`,
-  );
-  const updRec = env.DB.prepare(
-    `UPDATE campaign_recipients SET status = 'unknown'
-     WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
-  );
-
-  // Aggregate rollup deltas by (bucket, project, category, connection).
-  const deltas = new Map<string, { bucket: string; projectId: string; categoryId: string; connectionId: string; n: number }>();
-
-  for (const m of messages) {
-    stmts.push(updMsg.bind(at, m.id));
-    if (m.campaign_id && m.subscriber_id) {
-      stmts.push(updRec.bind(m.project_id, m.campaign_id, m.subscriber_id));
-    }
-    const bucket = bucketHour(m.created_at);
-    const key = `${bucket}|${m.project_id}|${m.category_id}|${m.connection_id}`;
-    const existing = deltas.get(key);
-    if (existing) existing.n += 1;
-    else deltas.set(key, { bucket, projectId: m.project_id, categoryId: m.category_id, connectionId: m.connection_id, n: 1 });
-  }
-
-  for (const d of deltas.values()) {
-    stmts.push(statsDeltaStmt(env.DB, d.bucket, d.projectId, d.categoryId, d.connectionId, "sending", -d.n));
-    stmts.push(statsDeltaStmt(env.DB, d.bucket, d.projectId, d.categoryId, d.connectionId, "unknown", d.n));
-  }
-
-  await runBatched(env.DB, stmts);
+  const ids = messages.map((m) => m.id);
+  const list = JSON.stringify(ids);
+  await env.DB.batch([
+    statsOfStmt(env.DB, ids, -1),
+    env.DB.prepare(
+      `UPDATE messages SET status = 'unknown', error = COALESCE(error, 'interrupted_while_sending'), updated_at = ?
+       WHERE id IN (SELECT value FROM json_each(?)) AND status = 'sending'`,
+    ).bind(at, list),
+    // Only the recipient that still belongs to this message: somebody may have been mailed again since.
+    env.DB.prepare(
+      `UPDATE campaign_recipients SET status = 'unknown'
+       FROM messages m
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND m.status = 'unknown'
+         AND campaign_recipients.project_id = m.project_id AND campaign_recipients.campaign_id = m.campaign_id
+         AND campaign_recipients.subscriber_id = m.subscriber_id AND campaign_recipients.message_id = m.id`,
+    ).bind(list),
+    statsOfStmt(env.DB, ids, 1),
+  ]);
 }
 
 /**

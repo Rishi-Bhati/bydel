@@ -261,9 +261,40 @@ export function setOutboundFetchHook(hook: OutboundFetchHook | null): void {
   outboundFetchHook = hook;
 }
 
+/** How long a provider may take for one request, up to the end of its answer. */
+export const PROVIDER_TIMEOUT_MS = 30_000;
+
+/**
+ * A fetch that gives up. A provider that takes the connection and never answers would otherwise hold up everything
+ * behind this request. The body is read within the time as well, so nothing is left that can still hang. To the caller
+ * a timeout is a lost reply: the provider may have taken the request.
+ */
+export function withTimeout(doFetch: typeof fetch, ms = PROVIDER_TIMEOUT_MS): typeof fetch {
+  return async (input, init) => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`No answer within ${ms / 1000} seconds.`));
+        abort.abort();
+      }, ms);
+    });
+    const answer = (async () => {
+      const res = await doFetch(input, { ...init, signal: abort.signal });
+      const body = await res.arrayBuffer();
+      return new Response(body.byteLength ? body : null, res);
+    })();
+    try {
+      return await Promise.race([answer, timeout]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  };
+}
+
 /** The fetch to use for a connection: the injected one (tests), the runtime hook, or the global one. */
 export function fetchFor(conn: { fetch?: typeof fetch }): typeof fetch {
-  return conn.fetch ?? outboundFetchHook ?? ((input, init) => fetch(input, init));
+  return withTimeout(conn.fetch ?? outboundFetchHook ?? ((input, init) => fetch(input, init)));
 }
 
 /** Classify an HTTP status for SendResult.retryable. */

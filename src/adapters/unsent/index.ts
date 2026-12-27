@@ -1,4 +1,4 @@
-import { checkOutboundUrl, fetchFor, isRetryableStatus } from "../net";
+import { checkOutboundUrl, fetchFor, isRetryableStatus, withTimeout } from "../net";
 import type {
   Adapter,
   Capabilities,
@@ -172,7 +172,7 @@ function resolveTransport(conn: Connection): { ok: true; transport: ResolvedTran
       ok: true,
       transport: {
         baseUrl: BINDING_BASE_URL,
-        doFetch: (input, init) => conn.binding!.fetch(input, init),
+        doFetch: withTimeout((input, init) => conn.binding!.fetch(input, init)),
       },
     };
   }

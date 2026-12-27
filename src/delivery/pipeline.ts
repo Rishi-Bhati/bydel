@@ -55,6 +55,11 @@ const DEFAULT_STALE_SENDING_MS = 5 * 60_000;
 const CAMPAIGN_RETRY_WINDOW_MS = 23 * 60 * 60_000;
 /** A round stops after this many retryable failures in a row: the provider is down, not the addresses. */
 const MAX_FAILURES_IN_A_ROW = 5;
+/**
+ * A round starts no more requests after this long; the others wait for the next one. With the time limit per request
+ * (`PROVIDER_TIMEOUT_MS`) it ends well before stale recovery would call its messages `unknown`.
+ */
+const MAX_ROUND_SEND_MS = 2 * 60_000;
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
 const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited"]);
 
@@ -959,6 +964,7 @@ export async function sendCampaignBatch(
     let failuresInARow = 0;
 
     for (const { key, items } of requests) {
+      if (Date.now() - startedMs > MAX_ROUND_SEND_MS) break;
       let part: AdapterSendResult[];
       try {
         part = useBatches
@@ -1003,8 +1009,6 @@ export async function sendCampaignBatch(
         outcomes.push({
           messageId: item.messageId,
           subscriberId: item.subscriberId,
-          toAddress: item.to,
-          createdAt: item.newMsg.createdAt,
           ok: true,
           newStatus: isOutbox ? "outbox" : "handed",
           recipientStatus: isOutbox ? "sent" : "handed",
@@ -1035,14 +1039,11 @@ export async function sendCampaignBatch(
         outcomes.push({
           messageId: item.messageId,
           subscriberId: item.subscriberId,
-          toAddress: item.to,
-          createdAt: item.newMsg.createdAt,
           ok: false,
           newStatus: takenBefore ? "unknown" : "failed",
           recipientStatus: takenBefore ? "unknown" : canRetry ? "queued" : "failed",
           remoteId: null,
           error: errStr,
-          permanentFailure: res.permanent_recipient_failure,
         });
         if (res.permanent_recipient_failure) permanentFailEmails.push(item.to);
       }
@@ -1063,7 +1064,6 @@ export async function sendCampaignBatch(
       untried: toSend.slice(results.length).map((item) => ({
         messageId: item.messageId,
         subscriberId: item.subscriberId,
-        createdAt: item.newMsg.createdAt,
         retry: item.retry,
       })),
       latencyMs,

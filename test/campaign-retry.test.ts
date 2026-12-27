@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:test";
 import { clearTestAdapters, registerTestAdapter } from "../src/adapters/registry";
 import { resendAdapter } from "../src/adapters/resend";
 import { mapUnsentError } from "../src/adapters/unsent/map";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
-import { isSuppressed, scope } from "../src/data";
+import { unsentAdapter } from "../src/adapters/unsent";
+import { isSuppressed, scope, setInstanceDefault } from "../src/data";
 import { createValidatedConnection, recoverStaleSending, sendCampaignBatch } from "../src/delivery";
 import { setupTestDb } from "./helpers";
 
@@ -38,7 +39,8 @@ class Provider {
 
 async function connect(
   caps: Partial<Capabilities>,
-  send: (msgs: OutgoingMessage[], key: string | undefined) => SendResult[],
+  send: (msgs: OutgoingMessage[], key: string | undefined) => SendResult[] | Promise<SendResult[]>,
+  maxPerMinute = 60,
 ): Promise<void> {
   const capabilities: Capabilities = {
     replyTo: true, customHeaders: true, idempotency: true, statusLookup: false, webhooks: false, bounces: false,
@@ -49,13 +51,15 @@ async function connect(
     validate: () => [],
     testConnection: async () => ({ ok: true, code: "ok", message: "ok" }),
     checkSender: async () => ({ ok: true, code: "ok", message: "ok" }),
-    send: async (_conn, msg) => send([msg], msg.idempotency_key)[0]!,
+    send: async (_conn, msg) => (await send([msg], msg.idempotency_key))[0]!,
     ...(capabilities.batchSize > 1
       ? { sendBatch: async (_conn, msgs, opts) => send(msgs, opts?.idempotencyKey) } satisfies Partial<Adapter>
       : {}),
   };
   registerTestAdapter(adapter);
-  const made = await createValidatedConnection(env, { id: "conn-retry", adapter: "fake-retry", label: "Fake", isDefault: true });
+  const made = await createValidatedConnection(env, {
+    id: "conn-retry", adapter: "fake-retry", label: "Fake", isDefault: true, maxPerMinute, dailyCap: 100_000,
+  });
   expect(made.ok).toBe(true);
 }
 
@@ -81,11 +85,16 @@ async function seedCampaign(people: number): Promise<void> {
       ).bind(CAMPAIGN, `s-${i}`),
     );
   }
-  await env.DB.batch(stmts);
+  for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
 }
 
 const round = (requested?: number, nowMs?: number) =>
   sendCampaignBatch(env, "default", CAMPAIGN, { requested, ...(nowMs ? { nowMs } : {}) });
+
+/** Rounds until the newsletter is finished, `max` at most. */
+async function rounds(max: number): Promise<void> {
+  for (let i = 0; i < max; i++) if ((await round(undefined, Date.now())).status !== "sending") return;
+}
 
 async function people(): Promise<Record<string, number>> {
   const rows = await scope(env, "default").getCampaignBreakdown(CAMPAIGN);
@@ -114,9 +123,15 @@ describe("campaign retries", () => {
         (table) => env.DB.prepare(`DELETE FROM ${table}`),
       ),
       env.DB.prepare("DELETE FROM connections WHERE id != 'outbox-default'"),
+      env.DB.prepare("UPDATE categories SET daily_share = NULL"),
+      env.DB.prepare("UPDATE projects SET config = json_set(config, '$.daily_share', 100000)"),
     ]);
+    await setInstanceDefault(env, "daily_cap", "100000");
   });
-  afterEach(() => clearTestAdapters());
+  afterEach(() => {
+    clearTestAdapters();
+    vi.useRealTimers();
+  });
 
   it("repeats a mail whose reply got lost under the same key, so nobody gets it twice", async () => {
     const provider = new Provider();
@@ -250,5 +265,75 @@ describe("campaign retries", () => {
     expect((await resendAdapter.sendBatch!(conn, msgs.slice(1), { idempotencyKey: "k1:batch" }))[0]).toMatchObject({ retryable: true });
     expect(keys).toEqual(["k1:batch", "k1:batch"]);
     expect(mapUnsentError(409, { code: "idempotency_key_conflict" })).toMatchObject({ retryable: false, already_accepted: true });
+  });
+
+  it.each([1, 5])("mails everybody once when the provider hangs so long that recovery runs in the middle (request %i)", async (at) => {
+    const provider = new Provider();
+    let request = 0;
+    let up = false;
+    await connect({}, async (msgs, key) => {
+      if (up) return provider.take(key, msgs);
+      if (++request === at) await recoverStaleSending(env, { nowMs: Date.now() + 6 * 60_000 });
+      return msgs.map(() => down);
+    });
+    await seedCampaign(60);
+    expect(await round()).toMatchObject({ attempted: 5, remaining: 60 });
+    expect(await people()).toEqual({ queued: 60 });
+    await expectStatsToMatch();
+    up = true;
+    await rounds(3);
+    expect(provider.mailbox.length).toBe(60);
+    expect(new Set(provider.mailbox).size).toBe(60);
+    expect(await people()).toEqual({ handed: 60 });
+    await expectStatsToMatch();
+  });
+
+  it.each([4, 7, 30])("stops a slow round in time: %i seconds per request", async (seconds) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const provider = new Provider();
+    await connect({}, async (msgs, key) => {
+      vi.setSystemTime(Date.now() + seconds * 1000);
+      expect((await recoverStaleSending(env, { nowMs: Date.now() })).recovered).toEqual([]);
+      return provider.take(key, msgs);
+    });
+    await seedCampaign(60);
+    await rounds(16);
+    expect(provider.mailbox.length).toBe(60);
+    expect(new Set(provider.mailbox).size).toBe(60);
+    expect(await people()).toEqual({ handed: 60 });
+    await expectStatsToMatch();
+  });
+
+  it("recovery leaves somebody alone who has a newer message", async () => {
+    const provider = new Provider();
+    await connect({}, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(1);
+    await expect(sendCampaignBatch(env, "default", CAMPAIGN, { simulateCrashAfterSend: true })).rejects.toThrow();
+    await env.DB.prepare("UPDATE campaign_recipients SET message_id = 'newer', status = 'handed'").run();
+    await recoverStaleSending(env, { staleMs: 0, nowMs: Date.now() + 10_000 });
+    expect(await people()).toEqual({ handed: 1 });
+    await expectStatsToMatch();
+  });
+
+  it.each(["no answer", "no end of the answer", "no answer over a service binding"])("a provider request ends after 30 seconds: %s", async (how) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let asked = 0;
+    const hang = (async () => {
+      asked++;
+      if (how === "no end of the answer") return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("{")) }));
+      return new Promise<Response>(() => {});
+    }) as unknown as typeof fetch;
+    const msg = { to: mail(1), from: "a@example.com", subject: "s", html: "h", text: "t", idempotency_key: "k1" };
+    type Conn = Parameters<Adapter["send"]>[0];
+    let result: SendResult | undefined;
+    const sending = how === "no answer over a service binding"
+      ? unsentAdapter.send({ id: "c", adapter: "unsent", settings: { from: "a@example.com" }, secrets: { shared_secret: "x".repeat(40), api_key: "x".repeat(40) }, binding: { fetch: hang } } as unknown as Conn, msg)
+      : resendAdapter.send({ id: "c", adapter: "resend", settings: {}, secrets: { api_key: "re_test" }, fetch: hang } as unknown as Conn, msg);
+    void sending.then((res) => (result = res));
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(asked).toBe(1);
+    expect(result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(result).toMatchObject({ ok: false, code: "unreachable", retryable: true });
   });
 });
