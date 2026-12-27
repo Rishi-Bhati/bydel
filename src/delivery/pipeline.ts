@@ -7,6 +7,7 @@ import { now, uuid } from "../env";
 import type { Adapter, OutgoingMessage, SendResult as AdapterSendResult } from "../adapters/types";
 import {
   applyBounceOrComplaintForProject,
+  claimCampaignMessages,
   createMessageSending,
   fetchCampaignBatchCandidates,
   finishCampaignBatchSend,
@@ -19,9 +20,9 @@ import {
   markMessageRetrySending,
   markMessagesUnknown,
   normalizeEmail,
-  prepareCampaignBatchSending,
   scope,
   settleCampaignRecipients,
+  skipCampaignRecipients,
   type CampaignBatchCandidate,
   type CampaignRetryState,
   type CampaignRow,
@@ -60,6 +61,8 @@ const MAX_FAILURES_IN_A_ROW = 5;
  * (`PROVIDER_TIMEOUT_MS`) it ends well before stale recovery would call its messages `unknown`.
  */
 const MAX_ROUND_SEND_MS = 2 * 60_000;
+/** Mails sent one by one are claimed and written back in chunks of this many. */
+const SINGLES_PER_CLAIM = 25;
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
 const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited"]);
 
@@ -812,7 +815,6 @@ export async function sendCampaignBatch(
   const instance = await getInstance(env);
   const instanceId = instance?.id ?? "local";
   const emailBase = await resolveProjectEmailBase(env, projectId);
-  const batchCreatedAt = now();
   const startedMs = Date.now();
 
   interface CampaignSendItem {
@@ -910,7 +912,7 @@ export async function sendCampaignBatch(
         idempotencyKey,
         toAddress: email,
         subject: rendered.subject,
-        createdAt: row.retry?.createdAt ?? batchCreatedAt,
+        createdAt: row.retry?.createdAt ?? "",
       },
     });
   }
@@ -923,12 +925,10 @@ export async function sendCampaignBatch(
     const items = [...freshItems, ...retryItems];
     for (let i = 0; i < items.length; i += batchSize) requests.push({ items: items.slice(i, i + batchSize) });
   } else {
-    // At most half a round per batch, so that a repeat fits next to first tries. `created_at` tells batches apart.
+    // At most half a round per batch, so that a repeat fits next to first tries.
     const size = Math.max(1, Math.min(batchSize, Math.floor(limit / 2)));
     for (let i = 0; i < freshItems.length; i += size) {
       const items = freshItems.slice(i, i + size);
-      const createdAt = new Date(Date.parse(batchCreatedAt) + requests.length).toISOString();
-      for (const item of items) item.newMsg.createdAt = createdAt;
       requests.push({ key: `${items[0]!.outgoing.idempotency_key}:batch`, items });
     }
     const repeats = new Map<string, CampaignSendItem[]>();
@@ -942,29 +942,56 @@ export async function sendCampaignBatch(
       requests.push({ key: `${key}:batch`, items });
     }
   }
-  const toSend = requests.flatMap((request) => request.items);
 
-  // Pre-send 7.6 guard write (skipped + 'sending' messages + message_stats delta) in chunked D1 batches.
-  await prepareCampaignBatchSending(env, {
-    projectId,
-    campaignId,
-    categoryId: campaign.category_id,
-    connectionId: target.connectionRow.id,
-    skippedSubscriberIds: skippedIds,
-    messages: toSend.map((x) => x.newMsg),
-    at: batchCreatedAt,
-  });
+  await skipCampaignRecipients(env, projectId, campaignId, skippedIds);
 
   let sent = 0;
   let failed = 0;
   let attempted = 0;
+  let failuresInARow = 0;
+  let stopped = false;
+  let lastClaimMs = 0;
+  const outOfTime = () => Date.now() - startedMs > MAX_ROUND_SEND_MS;
 
-  if (toSend.length) {
+  // Claim, send and write back one chunk at a time: a crash or a database error in between costs at most that chunk.
+  const chunkSize = useBatches ? 1 : SINGLES_PER_CLAIM;
+  for (let start = 0; start < requests.length && !stopped && !outOfTime(); start += chunkSize) {
+    const chunk = requests.slice(start, start + chunkSize);
+    const toSend = chunk.flatMap((request) => request.items);
+    // `created_at` tells batches apart, so no two claims of a round share one.
+    const claimMs = Math.max(Date.now(), lastClaimMs + 1);
+    lastClaimMs = claimMs;
+    const claimedAt = new Date(claimMs).toISOString();
+    for (const item of toSend) if (!item.retry) item.newMsg.createdAt = claimedAt;
+    const asUntried = (item: CampaignSendItem) => ({
+      messageId: item.messageId,
+      subscriberId: item.subscriberId,
+      retry: item.retry,
+    });
+    const finish = (outcomes: CampaignSendOutcomeItem[], untried: CampaignSendItem[], extra: { claimedAt?: string; latencyMs?: number }) =>
+      finishCampaignBatchSend(env, {
+        projectId,
+        campaignId,
+        categoryId: campaign.category_id,
+        connectionId,
+        finishedAt: now(),
+        outcomes,
+        untried: untried.map(asUntried),
+        ...extra,
+      });
+
+    // Pre-send 7.6 guard write.
+    try {
+      await claimCampaignMessages(env, { projectId, campaignId, messages: toSend.map((x) => x.newMsg), at: claimedAt });
+    } catch (err) {
+      // The answer of the database may have got lost after it stored the claim. Nothing was sent: undo it.
+      await finish([], toSend, { claimedAt }).catch(() => undefined);
+      throw err;
+    }
+
     const results: AdapterSendResult[] = [];
-    let failuresInARow = 0;
-
-    for (const { key, items } of requests) {
-      if (Date.now() - startedMs > MAX_ROUND_SEND_MS) break;
+    for (const { key, items } of chunk) {
+      if (outOfTime()) break;
       let part: AdapterSendResult[];
       try {
         part = useBatches
@@ -978,24 +1005,27 @@ export async function sendCampaignBatch(
         const message = err instanceof Error ? err.message : "send threw";
         part = items.map(() => ({ ok: false, code: "adapter_error", message, retryable: true }));
       }
-      for (let j = 0; j < items.length; j++) {
-        const res = part[j] ?? { ok: false, code: "missing_batch_result", message: "No result returned", retryable: true };
-        results.push(res);
-        failuresInARow = !res.ok && res.retryable ? failuresInARow + 1 : 0;
-      }
+      const answers = items.map(
+        (_, j) => part[j] ?? { ok: false, code: "missing_batch_result", message: "No result returned", retryable: true },
+      );
+      results.push(...answers);
+      for (const res of answers) failuresInARow = !res.ok && res.retryable ? failuresInARow + 1 : 0;
       // Provider down, or it refuses the key: the others keep their place instead of failing too.
       const wholeBatchDown = items.length > 1 && failuresInARow >= items.length;
-      const refused = results.slice(-items.length).every((res) => !res.ok && res.code === "bad_credentials");
-      if (refused || wholeBatchDown || failuresInARow >= MAX_FAILURES_IN_A_ROW) break;
+      const refused = answers.every((res) => !res.ok && res.code === "bad_credentials");
+      if (refused || wholeBatchDown || failuresInARow >= MAX_FAILURES_IN_A_ROW) {
+        stopped = true;
+        break;
+      }
     }
-    attempted = results.length;
+    attempted += results.length;
 
     if (opts.simulateCrashAfterSend) {
       throw new Error("simulated_crash_after_send");
     }
 
     const finishedAt = now();
-    const latencyMs = Math.max(0, Date.now() - startedMs);
+    const latencyMs = Math.max(0, Date.now() - claimMs);
     const isOutbox = target.adapter.kind === "outbox";
     const outboxEntries: OutboxInsert[] = [];
     const outcomes: CampaignSendOutcomeItem[] = [];
@@ -1054,20 +1084,9 @@ export async function sendCampaignBatch(
       await persist(env, projectId, outboxEntries);
     }
 
-    await finishCampaignBatchSend(env, {
-      projectId,
-      campaignId,
-      categoryId: campaign.category_id,
-      connectionId: target.connectionRow.id,
-      finishedAt,
-      outcomes,
-      untried: toSend.slice(results.length).map((item) => ({
-        messageId: item.messageId,
-        subscriberId: item.subscriberId,
-        retry: item.retry,
-      })),
-      latencyMs,
-    });
+    // These mails are out: try twice to write that down before giving up on it.
+    const write = () => finish(outcomes, toSend.slice(results.length), { latencyMs });
+    await write().catch(write);
 
     for (const email of permanentFailEmails) {
       await applyBounceOrComplaintForProject(env, email, "bounced", projectId, finishedAt);

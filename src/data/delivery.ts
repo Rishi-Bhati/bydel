@@ -17,7 +17,6 @@ import type {
   StoredDeliveryEventType,
 } from "./types";
 
-const D1_BATCH_CHUNK = 80;
 const LATENCY_SAMPLES_PER_HOUR = 200;
 
 export function bucketHour(iso: string): string {
@@ -27,12 +26,6 @@ export function bucketHour(iso: string): string {
 export function emailDomain(email: string): string {
   const at = email.lastIndexOf("@");
   return at >= 0 ? email.slice(at + 1).trim().toLowerCase() : "";
-}
-
-async function runBatched(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
-  for (let i = 0; i < statements.length; i += D1_BATCH_CHUNK) {
-    await db.batch(statements.slice(i, i + D1_BATCH_CHUNK));
-  }
 }
 
 function statsDeltaStmt(
@@ -69,6 +62,15 @@ function statsOfStmt(db: D1Database, messageIds: string[], sign: 1 | -1): D1Prep
        DO UPDATE SET count = count + excluded.count`,
     )
     .bind(sign, JSON.stringify(messageIds));
+}
+
+/**
+ * `WITH x AS (...)`: a JSON list bound as the first parameter, as a table with these columns. `MATERIALIZED` is needed:
+ * without it SQLite goes through the whole list again for every recipient of the newsletter.
+ */
+function withList(columns: Record<string, string>): string {
+  const cols = Object.entries(columns).map(([name, path]) => `json_extract(value, '$.${path}') AS ${name}`);
+  return `WITH x AS MATERIALIZED (SELECT ${cols.join(", ")} FROM json_each(?))`;
 }
 
 function latencySampleStmt(
@@ -453,11 +455,14 @@ export async function giveUpCampaignRecipients(
   campaignId: string,
   subscriberIds: string[],
 ): Promise<void> {
-  const stmt = env.DB.prepare(
+  if (!subscriberIds.length) return;
+  await env.DB.prepare(
     `UPDATE campaign_recipients SET status = 'failed'
-     WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ? AND status = 'queued'`,
-  );
-  await runBatched(env.DB, subscriberIds.map((id) => stmt.bind(projectId, campaignId, id)));
+     WHERE project_id = ? AND campaign_id = ? AND status = 'queued'
+       AND subscriber_id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(projectId, campaignId, JSON.stringify(subscriberIds))
+    .run();
 }
 
 /** Recipients left `queued` although their message has an outcome (a crash between two writes) take that outcome. */
@@ -475,118 +480,91 @@ export async function settleCampaignRecipients(env: Env, projectId: string, camp
     .run();
 }
 
-/** Pre-send 7.6 batch write: mark skipped, set campaign sending, insert all 'sending' messages + rollup delta. */
-export async function prepareCampaignBatchSending(
+/** Nobody to mail: unsubscribed, suppressed or opted out since the newsletter was queued. */
+export async function skipCampaignRecipients(
+  env: Env,
+  projectId: string,
+  campaignId: string,
+  subscriberIds: string[],
+): Promise<void> {
+  if (!subscriberIds.length) return;
+  await env.DB.prepare(
+    `UPDATE campaign_recipients SET status = 'skipped'
+     WHERE project_id = ? AND campaign_id = ? AND status = 'queued'
+       AND subscriber_id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(projectId, campaignId, JSON.stringify(subscriberIds))
+    .run();
+}
+
+/**
+ * The 7.6 guard, written before the mails of one chunk go out, in one transaction: either all of these people are marked
+ * as being mailed or none of them.
+ */
+export async function claimCampaignMessages(
   env: Env,
   input: {
     projectId: string;
     campaignId: string;
-    categoryId: string;
-    connectionId: string;
-    skippedSubscriberIds: string[];
     messages: (NewSendingMessage & { retry?: boolean })[];
     at: string;
   },
 ): Promise<void> {
-  const stmts: D1PreparedStatement[] = [];
-
-  if (input.skippedSubscriberIds.length) {
-    const skipStmt = env.DB.prepare(
-      `UPDATE campaign_recipients SET status = 'skipped'
-       WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
-    );
-    for (const subId of input.skippedSubscriberIds) {
-      stmts.push(skipStmt.bind(input.projectId, input.campaignId, subId));
-    }
-  }
-
-  if (input.messages.length) {
+  const { projectId, campaignId, at } = input;
+  const rows = input.messages.map((m) => {
+    const to = m.toAddress.trim().toLowerCase();
+    return { ...m, toAddress: to, toDomain: emailDomain(to) };
+  });
+  const ids = rows.map((m) => m.id);
+  const fresh = rows.filter((m) => !m.retry);
+  const repeats = rows.filter((m) => m.retry);
+  const stmts: D1PreparedStatement[] = [
+    statsOfStmt(env.DB, ids, -1),
+    env.DB.prepare(
+      `UPDATE campaigns SET status = 'sending', updated_at = ?
+       WHERE project_id = ? AND id = ? AND status = 'queued'`,
+    ).bind(at, projectId, campaignId),
+  ];
+  if (fresh.length) {
+    const list = JSON.stringify(fresh);
     stmts.push(
       env.DB.prepare(
-        `UPDATE campaigns SET status = 'sending', updated_at = ?
-         WHERE project_id = ? AND id = ? AND status = 'queued'`,
-      ).bind(input.at, input.projectId, input.campaignId),
+        `${withList({
+          id: "id", project_id: "projectId", category_id: "categoryId", campaign_id: "campaignId",
+          subscriber_id: "subscriberId", sender_id: "senderId", connection_id: "connectionId",
+          idempotency_key: "idempotencyKey", to_address: "toAddress", to_domain: "toDomain", subject: "subject",
+          created_at: "createdAt",
+        })}
+         INSERT INTO messages
+           (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id, idempotency_key,
+            status, attempts, to_address, to_domain, subject, created_at, updated_at)
+         SELECT id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id, idempotency_key,
+            'sending', 1, to_address, to_domain, subject, created_at, ?
+         FROM x`,
+      ).bind(list, at),
+      env.DB.prepare(
+        `${withList({ id: "id", subscriber_id: "subscriberId" })}
+         UPDATE campaign_recipients SET message_id = x.id FROM x
+         WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
+           AND campaign_recipients.subscriber_id = x.subscriber_id`,
+      ).bind(list, projectId, campaignId),
     );
-
-    const insMsg = env.DB.prepare(
-      `INSERT INTO messages
-         (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
-          idempotency_key, remote_id, status, error, attempts,
-          to_address, subject, to_domain, handed_at, delivered_at, last_event_at,
-          created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'sending', NULL, 1, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
-    );
-    const linkRec = env.DB.prepare(
-      `UPDATE campaign_recipients SET message_id = ?
-       WHERE project_id = ? AND campaign_id = ? AND subscriber_id = ?`,
-    );
-
-    // A retry keeps its row, id and idempotency key (and its `created_at`, which times the retries).
-    const retryMsg = env.DB.prepare(
-      `UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL,
-         sender_id = ?, to_address = ?, to_domain = ?, subject = ?, updated_at = ?
-       WHERE id = ?`,
-    );
-
-    const deltas = new StatsDeltas();
-    for (const m of input.messages) {
-      const to = m.toAddress.trim().toLowerCase();
-      deltas.add(m.createdAt, "sending", 1);
-      if (m.retry) {
-        deltas.add(m.createdAt, "failed", -1);
-        stmts.push(retryMsg.bind(m.senderId, to, emailDomain(to), m.subject, input.at, m.id));
-        continue;
-      }
-      stmts.push(
-        insMsg.bind(
-          m.id,
-          m.projectId,
-          m.categoryId,
-          m.campaignId,
-          m.subscriberId,
-          m.senderId,
-          m.connectionId,
-          m.idempotencyKey,
-          to,
-          m.subject,
-          emailDomain(to),
-          m.createdAt,
-          m.createdAt,
-        ),
-      );
-      if (m.subscriberId) {
-        stmts.push(linkRec.bind(m.id, input.projectId, input.campaignId, m.subscriberId));
-      }
-    }
-
-    stmts.push(...deltas.statements(env.DB, input));
   }
-
-  await runBatched(env.DB, stmts);
-}
-
-/** Adds up `message_stats` changes per hour and status, so a batch writes one row for each. */
-class StatsDeltas {
-  private readonly sums = new Map<string, { bucket: string; status: MessageStatus; n: number }>();
-
-  add(createdAt: string, status: MessageStatus, n: number): void {
-    const bucket = bucketHour(createdAt);
-    const key = `${bucket}|${status}`;
-    const sum = this.sums.get(key);
-    if (sum) sum.n += n;
-    else this.sums.set(key, { bucket, status, n });
+  if (repeats.length) {
+    // A repeat keeps its row, id and idempotency key (and its `created_at`, which times the repeats).
+    stmts.push(
+      env.DB.prepare(
+        `${withList({
+          id: "id", sender_id: "senderId", to_address: "toAddress", to_domain: "toDomain", subject: "subject",
+        })}
+         UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, sender_id = x.sender_id,
+           to_address = x.to_address, to_domain = x.to_domain, subject = x.subject, updated_at = ?
+         FROM x WHERE messages.id = x.id`,
+      ).bind(JSON.stringify(repeats), at),
+    );
   }
-
-  statements(
-    db: D1Database,
-    scope: { projectId: string; categoryId: string; connectionId: string },
-  ): D1PreparedStatement[] {
-    return [...this.sums.values()]
-      .filter((sum) => sum.n !== 0)
-      .map((sum) =>
-        statsDeltaStmt(db, sum.bucket, scope.projectId, scope.categoryId, scope.connectionId, sum.status, sum.n),
-      );
-  }
+  stmts.push(statsOfStmt(env.DB, ids, 1));
+  await env.DB.batch(stmts);
 }
 
 export interface CampaignSendOutcomeItem {
@@ -622,6 +600,8 @@ export async function finishCampaignBatchSend(
     finishedAt: string;
     outcomes: CampaignSendOutcomeItem[];
     untried?: CampaignUntriedItem[];
+    /** The claim itself failed and may or may not be stored: put a repeat back only if it carries this time. */
+    claimedAt?: string;
     latencyMs?: number;
   },
 ): Promise<void> {
@@ -632,53 +612,52 @@ export async function finishCampaignBatchSend(
   const stmts: D1PreparedStatement[] = [statsOfStmt(env.DB, ids, -1)];
 
   if (outcomes.length) {
-    const rows = `(SELECT json_extract(value, '$.messageId') AS id, json_extract(value, '$.subscriberId') AS subscriber_id,
-         json_extract(value, '$.newStatus') AS message_status, json_extract(value, '$.recipientStatus') AS status,
-         json_extract(value, '$.remoteId') AS remote_id, json_extract(value, '$.error') AS error,
-         json_extract(value, '$.ok') AS ok
-       FROM json_each(?)) o`;
     const list = JSON.stringify(outcomes);
     stmts.push(
       env.DB.prepare(
-        `UPDATE messages
-         SET status = o.message_status, remote_id = COALESCE(o.remote_id, messages.remote_id), error = o.error,
-             handed_at = CASE WHEN o.ok THEN ? ELSE messages.handed_at END, updated_at = ?
-         FROM ${rows}
-         WHERE messages.id = o.id AND messages.status IN ('sending', 'unknown')`,
-      ).bind(finishedAt, finishedAt, list),
+        `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok" })}
+         UPDATE messages
+         SET status = x.status, remote_id = COALESCE(x.remote_id, messages.remote_id), error = x.error,
+             handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?
+         FROM x WHERE messages.id = x.id AND messages.status IN ('sending', 'unknown')`,
+      ).bind(list, finishedAt, finishedAt),
       env.DB.prepare(
-        `UPDATE campaign_recipients SET status = o.status
-         FROM ${rows}
+        `${withList({ id: "messageId", subscriber_id: "subscriberId", status: "recipientStatus" })}
+         UPDATE campaign_recipients SET status = x.status FROM x
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
-           AND campaign_recipients.subscriber_id = o.subscriber_id AND campaign_recipients.message_id = o.id`,
+           AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id`,
       ).bind(list, projectId, campaignId),
     );
   }
 
   if (untried.length) {
-    const rows = `(SELECT json_extract(value, '$.messageId') AS id, json_extract(value, '$.subscriberId') AS subscriber_id,
-         json_extract(value, '$.retry.updatedAt') AS updated_at, json_extract(value, '$.retry.error') AS error
-       FROM json_each(?)) u`;
-    const list = JSON.stringify(untried);
     // A first try leaves no trace; a repeat goes back to how its last try ended.
+    const rows = withList({
+      id: "messageId", subscriber_id: "subscriberId", updated_at: "retry.updatedAt", error: "retry.error",
+    });
+    const list = JSON.stringify(untried);
     stmts.push(
       env.DB.prepare(
-        `UPDATE campaign_recipients
-         SET message_id = CASE WHEN u.updated_at IS NULL THEN NULL ELSE campaign_recipients.message_id END,
+        `${rows}
+         UPDATE campaign_recipients
+         SET message_id = CASE WHEN x.updated_at IS NULL THEN NULL ELSE campaign_recipients.message_id END,
              status = CASE campaign_recipients.status WHEN 'unknown' THEN 'queued' ELSE campaign_recipients.status END
-         FROM ${rows}
+         FROM x
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
-           AND campaign_recipients.subscriber_id = u.subscriber_id AND campaign_recipients.message_id = u.id`,
+           AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id`,
       ).bind(list, projectId, campaignId),
       env.DB.prepare(
-        `DELETE FROM messages
-         WHERE id IN (SELECT u.id FROM ${rows} WHERE u.updated_at IS NULL) AND status IN ('sending', 'unknown')`,
+        `${rows}
+         DELETE FROM messages
+         WHERE id IN (SELECT id FROM x WHERE updated_at IS NULL) AND status IN ('sending', 'unknown')`,
       ).bind(list),
       env.DB.prepare(
-        `UPDATE messages SET status = 'failed', attempts = attempts - 1, error = u.error, updated_at = u.updated_at
-         FROM ${rows}
-         WHERE messages.id = u.id AND u.updated_at IS NOT NULL AND messages.status IN ('sending', 'unknown')`,
-      ).bind(list),
+        `${rows}
+         UPDATE messages SET status = 'failed', attempts = attempts - 1, error = x.error, updated_at = x.updated_at
+         FROM x
+         WHERE messages.id = x.id AND x.updated_at IS NOT NULL AND messages.status IN ('sending', 'unknown')
+           AND messages.updated_at = COALESCE(?, messages.updated_at)`,
+      ).bind(list, input.claimedAt ?? null),
     );
   }
   stmts.push(statsOfStmt(env.DB, ids, 1));
@@ -746,7 +725,7 @@ export async function markMessagesUnknown(
     env.DB.prepare(
       `UPDATE campaign_recipients SET status = 'unknown'
        FROM messages m
-       WHERE m.id IN (SELECT value FROM json_each(?)) AND m.status = 'unknown'
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND +m.status = 'unknown'
          AND campaign_recipients.project_id = m.project_id AND campaign_recipients.campaign_id = m.campaign_id
          AND campaign_recipients.subscriber_id = m.subscriber_id AND campaign_recipients.message_id = m.id`,
     ).bind(list),

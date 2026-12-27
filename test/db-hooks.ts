@@ -6,12 +6,12 @@ import type { Env } from "../src/env";
 import { jsonPost, type ClashContext } from "./clash-helpers";
 import { freshIp, type SignUpReply } from "./public-signups";
 
-/** Gets the SQL of the statement, or of the first one of a batch. */
-type Hook = (sql: string) => Promise<void>;
+/** Gets the SQL of the statement, or of the first one of a batch, and then the SQL of the whole batch. */
+type Hook = (sql: string, batch?: string) => Promise<void>;
 const INNER = Symbol("statement");
 const SQL = Symbol("sql");
 
-export function hookedDb(before: Hook): D1Database {
+export function hookedDb(before: Hook, afterBatch: (batch: string) => Promise<void> = async () => {}): D1Database {
   const wrap = (sql: string, statement: D1PreparedStatement): D1PreparedStatement => {
     const run =
       (name: "first" | "run" | "all" | "raw") =>
@@ -33,8 +33,11 @@ export function hookedDb(before: Hook): D1Database {
     prepare: (sql: string) => wrap(sql, env.DB.prepare(sql)),
     batch: async (statements: D1PreparedStatement[]) => {
       const wrapped = statements as unknown as { [INNER]: D1PreparedStatement; [SQL]: string }[];
-      await before(wrapped[0]?.[SQL] ?? "");
-      return env.DB.batch(wrapped.map((s) => s[INNER]));
+      const all = wrapped.map((s) => s[SQL]).join(";\n");
+      await before(wrapped[0]?.[SQL] ?? "", all);
+      const results = await env.DB.batch(wrapped.map((s) => s[INNER]));
+      await afterBatch(all);
+      return results;
     },
     exec: (sql: string) => env.DB.exec(sql),
   } as unknown as D1Database;

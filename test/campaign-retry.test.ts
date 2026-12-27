@@ -7,6 +7,7 @@ import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/
 import { unsentAdapter } from "../src/adapters/unsent";
 import { isSuppressed, scope, setInstanceDefault } from "../src/data";
 import { createValidatedConnection, recoverStaleSending, sendCampaignBatch } from "../src/delivery";
+import { hookedDb } from "./db-hooks";
 import { setupTestDb } from "./helpers";
 
 /** What happens to a newsletter when the mail provider fails, loses replies or refuses the key. */
@@ -301,6 +302,40 @@ describe("campaign retries", () => {
     expect(provider.mailbox.length).toBe(60);
     expect(new Set(provider.mailbox).size).toBe(60);
     expect(await people()).toEqual({ handed: 60 });
+    await expectStatsToMatch();
+  });
+
+  // The round marks people as being mailed before it sends, and writes the results down afterwards.
+  const CLAIM = /INSERT INTO messages/;
+  const RESULTS = /handed_at = CASE/;
+  const lost = () => new Error("D1_ERROR: network connection lost");
+  it.each([
+    { what: "refuses a claim", batchSize: 1, sql: CLAIM, nth: 2, stored: false },
+    { what: "refuses a claim", batchSize: 20, sql: CLAIM, nth: 2, stored: false },
+    { what: "stores a claim but reports an error", batchSize: 1, sql: CLAIM, nth: 2, stored: true },
+    { what: "stores a claim but reports an error", batchSize: 20, sql: CLAIM, nth: 1, stored: true },
+    { what: "fails once after the sending", batchSize: 1, sql: RESULTS, nth: 1, stored: false },
+    { what: "fails once after the sending", batchSize: 20, sql: RESULTS, nth: 1, stored: false },
+  ])("a database that $what costs nobody the newsletter (batches of $batchSize, number $nth)", async (fault) => {
+    const provider = new Provider();
+    await connect({ batchSize: fault.batchSize }, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(60);
+    let seen = 0;
+    const DB = hookedDb(
+      async (_sql, batch = "") => {
+        if (!fault.stored && fault.sql.test(batch) && ++seen === fault.nth) throw lost();
+      },
+      async (batch) => {
+        if (fault.stored && fault.sql.test(batch) && ++seen === fault.nth) throw lost();
+      },
+    );
+    await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN).catch((err) => expect(err).toEqual(lost()));
+    expect(seen).toBeGreaterThanOrEqual(fault.nth);
+    await recoverStaleSending(env, { staleMs: 0, nowMs: Date.now() + 1000 });
+    if ((await people()).queued) await rounds(3);
+    expect(await people()).toEqual({ handed: 60 });
+    expect(provider.mailbox).toHaveLength(60);
+    expect(new Set(provider.mailbox).size).toBe(60);
     await expectStatsToMatch();
   });
 
