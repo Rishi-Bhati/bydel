@@ -44,7 +44,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - A database error in the middle of a round no longer leaves people without the mail. If the results of a request cannot be saved even at the second try, its people are shown as `unknown`.
 - Two rounds at the same moment, for example the background job and **Send batch**, no longer mail the same people twice.
 - Cancelling a newsletter during a round now holds. Before, the end of the round could set it back to sending. Queueing it again mails nobody twice.
-- With SMTP, a full or busy mailbox (`421` or `452` for that person) no longer fails at once. It is tried again about every half hour for up to 23 hours, after the others.
+- With SMTP, a full or busy mailbox (`421` or `452` for that person) no longer fails at once. It is tried again about every half hour for up to 23 hours, after the others. SMTP servers give the same answer when their quota is used up, so a newsletter larger than what is left of the day's quota can still end as failed for some people ([what to do](guide/10-campaigns.md#when-the-provider-has-a-problem)).
 - A database error while the results of a round are saved no longer counts its mails twice towards the daily limits.
 - A newsletter no longer hangs in `sending` because a batch has to be repeated that is larger than the pace allows now.
 - While the provider refuses the key or its quota is used up, people wait as long as it takes, not 23 hours. And a mail that may have arrived before such a refusal is no longer sent again as a new one.

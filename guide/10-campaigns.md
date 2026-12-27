@@ -70,9 +70,9 @@ When a limit stops a campaign, it carries on as soon as the limit allows again.
 ### When the provider has a problem
 
 - **It is down, or does not answer.** That run stops, and those not reached yet stay in line. With Resend and Unsent, Bydel repeats the mails that got no clear answer for up to 23 hours, in a way that lets the service recognise a mail it already has. After that they count as `failed`. The other services cannot recognise a repeat, so the people tried in that run count as `failed` at once: five at most, or one batch with Postmark and SMTP.
-- **It refuses the key, or your quota there is used up.** Nobody is lost. The campaign stays `sending` and carries on when the key or the quota is in order again.
+- **It refuses the key, or your quota there is used up.** Nobody is lost. The campaign stays `sending` and carries on when the key or the quota is in order again. An SMTP server may report a used up quota differently, see the next points.
 - **It refuses a whole batch**, which Resend and Postmark can do because of one bad address. Bydel then mails those people one by one, up to 25 per run, and only the bad address counts as `failed`.
-- **One mailbox is full or busy** (SMTP). Bydel tries that person again about every half hour, for up to 23 hours, and mails the others meanwhile. After that they count as `failed`.
+- **An SMTP server refuses somebody for now** (`421` or `452`). Bydel tries that person again about every half hour, for up to 23 hours, and mails the others meanwhile. After that they count as `failed`. SMTP servers give the same answer for one full mailbox and for a used up quota. **So over SMTP, a used up daily quota can cost people the newsletter after 23 hours.** Keep a newsletter smaller than what is left of the day's quota, or use a provider with an API key. A daily cap for the connection below the server's quota helps too: people Bydel has not tried yet keep their place. Afterwards, look for `failed` under **Email → Messages**.
 
 Somebody who counts as `failed` or `unknown` may have got the mail after all. You can [resend it](14-email-dashboard.md#resending-a-failed-message) person by person.
 
