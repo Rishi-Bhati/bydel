@@ -47,6 +47,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Two rounds at the same moment, for example the background job and **Send batch**, no longer mail the same people twice.
 - Cancelling a newsletter during a round now holds. Before, the end of the round could set it back to sending. Queueing it again mails nobody twice.
 - With SMTP, a full or busy mailbox (`421` or `452` for that person) no longer fails at once. It is tried again about every half hour, after the others, until the server takes the mail, because a used up quota gives the same answer. One mailbox that stays full keeps its campaign in `sending`; cancel the campaign to end it.
+- Newsletters that only wait for a full mailbox no longer hold up new ones.
 - A newsletter no longer ends as sent while somebody still waits after a very slow request, and a mail that went out is written down even if another run touched it meanwhile, so that person is not mailed again.
 - A database error while the results of a round are saved no longer counts its mails twice towards the daily limits.
 - A newsletter no longer hangs in `sending` because a batch has to be repeated that is larger than the pace allows now.

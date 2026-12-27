@@ -56,6 +56,8 @@ import { getSequencePreset, type CopyPresetOptions } from "./presets";
 const DEFAULT_DAILY_CAP_PER_SUBSCRIBER = 1;
 const DEFAULT_MAX_CRON_ENROLLMENTS = 50;
 const MAX_CRON_ENROLLMENTS_CEILING = 200;
+/** Stop starting new sequence enrollments above this many D1 queries so later cron steps still have room. */
+const MAX_QUERIES_BEFORE_ENROLLMENT = 850;
 
 function nextUtcDayStartIso(nowMs: number): string {
   const d = new Date(nowMs);
@@ -946,7 +948,13 @@ export async function runSequencesCron(
 
   // Defer closed-window enrollments first so open-window projects are not starved within bounded batches.
   const openRows: DueSequenceEnrollmentRow[] = [];
+  const enough = () => Boolean(opts.run && opts.run.queries() > MAX_QUERIES_BEFORE_ENROLLMENT);
+  let stoppedByLimit = false;
   for (const row of dueRows) {
+    if (enough()) {
+      stoppedByLimit = true;
+      break;
+    }
     const projCfg = await getConfigForProject(row.project_id);
     const sendWindow = projCfg?.send_window;
     if (sendWindow?.enabled && !isInsideSendWindow(nowMs, sendWindow)) {
@@ -971,9 +979,16 @@ export async function runSequencesCron(
   }
 
   const ordered = orderDueRoundRobin(openRows).slice(0, limit);
-  if (!ordered.length) return result;
+  if (!ordered.length) {
+    if (stoppedByLimit) result.deferredByLimit = dueRows.length - result.processed;
+    return result;
+  }
 
   for (const row of ordered) {
+    if (enough()) {
+      result.deferredByLimit += 1;
+      continue;
+    }
     result.processed += 1;
     const seqDb = sequenceScope(env, row.project_id);
 

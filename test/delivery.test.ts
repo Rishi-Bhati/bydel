@@ -41,7 +41,7 @@ import {
   testSavedConnection,
 } from "../src/delivery";
 import { queueCampaign } from "../src/campaigns";
-import { orderCampaignsRoundRobin, runCron } from "../src/cron";
+import { orderCampaignsRoundRobin, planCampaignVisits, runCron } from "../src/cron";
 import { DEFAULT_PROJECT_CONFIG } from "../src/config";
 import { seedClashProjects, setupTestDb } from "./helpers";
 
@@ -1021,5 +1021,72 @@ describe("H3 delivery core", () => {
     const byStatus = Object.fromEntries(breakdown.map((b) => [b.status, b.n]));
     expect(byStatus.sent).toBe(1);
     expect(byStatus.skipped).toBe(1);
+  });
+
+  // T15
+  it("planCampaignVisits orders waiting first (8), oldest fresh (4), priority round-robin, and remaining waiting without duplicates", () => {
+    const nowIso = "2026-12-16T12:00:00.000Z";
+    const oldVisit = "2026-12-16T10:00:00.000Z";
+    const recentVisit = "2026-12-16T11:50:00.000Z";
+    const mk = (
+      id: string,
+      project_id: string,
+      priority: "immediate" | "normal" | "bulk",
+      due: "fresh" | "waiting",
+      updated_at: string,
+      queued_at: string,
+    ) => ({ id, project_id, category_id: "updates", priority, due, updated_at, queued_at });
+
+    const due = [
+      // 10 waiting campaigns (supplied out of order to verify sorting by updated_at)
+      ...Array.from({ length: 10 }, (_, i) =>
+        mk(`w-${String(i).padStart(2, "0")}`, "p1", "normal", "waiting", `2026-12-16T09:${String(59 - i).padStart(2, "0")}:00.000Z`, oldVisit),
+      ),
+      // 5 old bulk fresh campaigns (> 30 min unvisited)
+      ...Array.from({ length: 5 }, (_, i) =>
+        mk(`old-bulk-${i}`, "p1", "bulk", "fresh", `2026-12-16T08:${String(10 + i).padStart(2, "0")}:00.000Z`, `2026-12-16T08:${String(10 + i).padStart(2, "0")}:00.000Z`),
+      ),
+      // Recent normal campaigns across two projects (round-robin) + one bulk
+      mk("p1-n2", "p1", "normal", "fresh", recentVisit, "2026-12-16T11:02:00.000Z"),
+      mk("p1-n1", "p1", "normal", "fresh", recentVisit, "2026-12-16T11:01:00.000Z"),
+      mk("p2-n1", "p2", "normal", "fresh", recentVisit, "2026-12-16T11:00:00.000Z"),
+      mk("p2-b1", "p2", "bulk", "fresh", recentVisit, "2026-12-16T11:05:00.000Z"),
+    ];
+
+    const plan = planCampaignVisits(due, nowIso);
+    const ids = plan.map((p) => p.item.id);
+    // No duplicates.
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBe(due.length);
+
+    // First 8: waiting longest-unvisited first, marked early.
+    expect(plan.slice(0, 8).map((p) => [p.item.id, p.early])).toEqual([
+      ["w-09", true],
+      ["w-08", true],
+      ["w-07", true],
+      ["w-06", true],
+      ["w-05", true],
+      ["w-04", true],
+      ["w-03", true],
+      ["w-02", true],
+    ]);
+
+    // Next 4: oldest fresh unvisited for > 30 min, not early.
+    expect(plan.slice(8, 12).map((p) => [p.item.id, p.early])).toEqual([
+      ["old-bulk-0", false],
+      ["old-bulk-1", false],
+      ["old-bulk-2", false],
+      ["old-bulk-3", false],
+    ]);
+
+    // Next: remaining fresh in priority round-robin (normal across projects oldest queued_at first, then remaining bulk).
+    // p1 already got the first bulk slot via old-bulk-0, so p2-b1 precedes old-bulk-4.
+    expect(ids.slice(12, 17)).toEqual(["p2-n1", "p1-n1", "p1-n2", "p2-b1", "old-bulk-4"]);
+
+    // Last 2: remaining waiting campaigns.
+    expect(plan.slice(17).map((p) => [p.item.id, p.early])).toEqual([
+      ["w-01", false],
+      ["w-00", false],
+    ]);
   });
 });

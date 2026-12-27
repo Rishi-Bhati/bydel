@@ -60,6 +60,8 @@ const DEFAULT_STALE_SENDING_MS = 5 * 60_000;
 const CAMPAIGN_RETRY_WINDOW_MS = 23 * 60 * 60_000;
 /** A round stops after this many retryable failures in a row: the provider is down, not the addresses. */
 const MAX_FAILURES_IN_A_ROW = 5;
+/** Stop starting new chunks above this many D1 queries so later cron steps still have room. */
+const MAX_QUERIES_BEFORE_CHUNK = 800;
 /**
  * A round starts no more requests after this long; the others wait for the next one. With the time limit per request
  * (`PROVIDER_TIMEOUT_MS`) it ends well before stale recovery would call its messages `unknown`.
@@ -78,7 +80,7 @@ const BATCH_REFUSED = "batch_refused";
 const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited", BATCH_REFUSED]);
 const LAST_TRY = "; last try: ";
 /** How long somebody whose mailbox is full or busy is left alone between two tries. */
-const BUSY_WAIT_MS = 30 * 60_000;
+export const BUSY_WAIT_MS = 30 * 60_000;
 
 /**
  * From the error of a failed message: the provider certainly never took it. It can go out in another batch, under a new
@@ -121,6 +123,8 @@ export interface PipelineOptions {
   simulateCrashAfterSend?: boolean;
   /** Deterministic clock override for schedule and send-window checks. */
   nowMs?: number;
+  /** Per-cron-run state for D1 query budgeting and outbound call-limit detection. */
+  run?: { queries: () => number; callsUsedUp: boolean };
 }
 
 export function buildIdempotencyKey(
@@ -1050,7 +1054,7 @@ export async function sendCampaignBatch(
     else chunks.push([request]);
   }
   for (const planned of chunks) {
-    if (stopped || outOfTime()) break;
+    if (stopped || outOfTime() || (opts.run && opts.run.queries() > MAX_QUERIES_BEFORE_CHUNK)) break;
     const claimMs = Date.now();
     const claimedAt = new Date(claimMs).toISOString();
     const wanted = planned.flatMap((request) => request.items);

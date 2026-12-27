@@ -1111,6 +1111,7 @@ export interface PendingCampaignItem {
   project_id: string;
   id: string;
   category_id: string;
+  layout_id?: string | null;
   priority: Priority;
   queued_at: string | null;
   scheduled_at?: string | null;
@@ -1118,43 +1119,63 @@ export interface PendingCampaignItem {
   total?: number;
   sent_count?: number;
   failed_count?: number;
-  project_config?: string;
+  updated_at?: string;
+  due?: "fresh" | "waiting";
 }
 
-/** List pending campaigns across active projects with category priority for cron scheduling (section 9). */
-export async function listPendingCampaignsPrioritized(
-  env: Env,
-  limit = 50,
-  nowIso = now(),
-): Promise<PendingCampaignItem[]> {
+/** Active projects that have at least one open campaign, used to evaluate send windows before listing due campaigns. */
+export async function listProjectsWithOpenCampaigns(env: Env): Promise<{ id: string; config: string }[]> {
   const { results } = await env.DB.prepare(
-    `SELECT
-       c.project_id,
-       c.id,
-       c.category_id,
-       COALESCE(cat.priority, 'normal') AS priority,
-       c.queued_at,
-       c.scheduled_at,
-       c.status,
-       c.total,
-       c.sent_count,
-       c.failed_count,
-       p.config AS project_config
-     FROM campaigns c
-     JOIN projects p ON p.id = c.project_id
-     LEFT JOIN categories cat ON cat.project_id = c.project_id AND cat.id = c.category_id
-     WHERE p.status = 'active'
-       AND c.status IN ('queued', 'sending')
-       AND (c.scheduled_at IS NULL OR c.scheduled_at <= ?)
-     ORDER BY
-       CASE COALESCE(cat.priority, 'normal') WHEN 'immediate' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
-       c.queued_at ASC,
-       c.id ASC
-     LIMIT ?`,
+    `SELECT p.id, p.config FROM projects p WHERE p.status = 'active' AND EXISTS (
+       SELECT 1 FROM campaigns c WHERE c.project_id = p.id AND c.status IN ('queued', 'sending'))`,
+  ).all<{ id: string; config: string }>();
+  return results ?? [];
+}
+
+/**
+ * List campaigns that have work to do right now: untried recipients (`fresh`), retries that are due or closing work
+ * (`waiting`), excluding recipients currently `sending` or `recipient_busy` within the cooldown window.
+ */
+export async function listDueCampaigns(
+  env: Env,
+  opts: { nowIso: string; busySince: string; closedProjects?: string[]; onlyClosed?: boolean; limit?: number },
+): Promise<PendingCampaignItem[]> {
+  const waiting = `FROM campaign_recipients r LEFT JOIN messages m ON m.id = r.message_id
+        WHERE r.project_id = c.project_id AND r.campaign_id = c.id AND r.status = 'queued'`;
+  const closed = JSON.stringify(opts.closedProjects ?? []);
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (
+       SELECT c.project_id, c.id, c.category_id, c.layout_id, COALESCE(cat.priority, 'normal') AS priority, c.queued_at, c.scheduled_at,
+         c.status, c.total, c.sent_count, c.failed_count, c.updated_at,
+         CASE WHEN EXISTS (SELECT 1 ${waiting} AND m.id IS NULL) THEN 'fresh'
+           WHEN EXISTS (SELECT 1 ${waiting} AND m.status <> 'sending'
+             AND NOT (m.status = 'failed' AND m.updated_at > ?2
+               AND (COALESCE(m.error, '') = 'recipient_busy' OR COALESCE(m.error, '') LIKE 'recipient_busy:%')))
+           THEN 'waiting'
+           WHEN NOT EXISTS (SELECT 1 FROM campaign_recipients r
+             WHERE r.project_id = c.project_id AND r.campaign_id = c.id AND r.status = 'queued') THEN 'waiting'
+         END AS due
+       FROM campaigns c
+       JOIN projects p ON p.id = c.project_id
+       LEFT JOIN categories cat ON cat.project_id = c.project_id AND cat.id = c.category_id
+       WHERE p.status = 'active' AND c.status IN ('queued', 'sending')
+         AND (c.scheduled_at IS NULL OR c.scheduled_at <= ?1)
+         AND c.project_id ${opts.onlyClosed ? "IN" : "NOT IN"} (SELECT value FROM json_each(?3))
+     ) WHERE due IS NOT NULL
+     ORDER BY updated_at, queued_at, id LIMIT ?4`,
   )
-    .bind(nowIso, limit)
+    .bind(opts.nowIso, opts.busySince, closed, opts.limit ?? 500)
     .all<PendingCampaignItem>();
-  return (results ?? []) as PendingCampaignItem[];
+  return results ?? [];
+}
+
+/** Record that the timer visited an open campaign so campaigns that throw or time out still move to the back. */
+export async function markCampaignVisited(env: Env, projectId: string, campaignId: string, at: string): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE campaigns SET updated_at = ? WHERE project_id = ? AND id = ? AND status IN ('queued', 'sending')",
+  )
+    .bind(at, projectId, campaignId)
+    .run();
 }
 
 // --- Email dashboard data & API (H17, design/21.9/21.10) ------------------

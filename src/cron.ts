@@ -3,10 +3,13 @@ import {
   cleanupAllTurnstileUsedTokens,
   cleanupExpiredInstallSignups,
   cleanupPublicRequestHourly,
+  countQueries,
   finalizeProjectPersonErasure,
   listDueAutoUnsubscribeReconfirmCampaigns,
-  listPendingCampaignsPrioritized,
+  listDueCampaigns,
   listProjectsWithExpiredPending,
+  listProjectsWithOpenCampaigns,
+  markCampaignVisited,
   pruneAdminSessions,
   pruneAdminTokens,
   pruneCliAuthCodes,
@@ -19,6 +22,7 @@ import {
 } from "./data";
 import { TOKEN_REUSE_TTL_SEC } from "./turnstile";
 import {
+  BUSY_WAIT_MS,
   pollPendingStatuses,
   recoverStaleSending,
   resolveDeliveryTarget,
@@ -72,6 +76,46 @@ export function orderCampaignsRoundRobin(items: PendingCampaignItem[]): PendingC
   return ordered;
 }
 
+/** Stop starting new campaign visits above this many D1 queries so later cron steps still have room. */
+const MAX_QUERIES_BEFORE_CAMPAIGN = 600;
+/** How many waiting campaigns get an early slot each run so uncertain retries cannot expire unseen. */
+const WAITING_FIRST = 8;
+/** How many fresh campaigns unvisited for over 30 minutes jump ahead so bulk tiers cannot starve forever. */
+const OLDEST_FIRST = 4;
+/** A visit taking this long with nothing sent blocks other campaigns of the same due kind on that connection for this run. */
+const SLOW_VISIT_MS = 60_000;
+/** Age after which an unvisited fresh campaign qualifies for an `OLDEST_FIRST` slot. */
+const OLDEST_AFTER_MS = 30 * 60_000;
+
+/**
+ * Order due campaigns for one cron run: up to 8 waiting longest-unvisited first (`early`), up to 4 fresh unvisited
+ * for over 30 min, then all fresh round-robin by priority and project (oldest `queued_at` first), then remaining waiting.
+ */
+export function planCampaignVisits(
+  due: PendingCampaignItem[],
+  nowIso: string,
+): { item: PendingCampaignItem; early: boolean }[] {
+  const byVisitOrder = (a: PendingCampaignItem, b: PendingCampaignItem) =>
+    (a.updated_at ?? "").localeCompare(b.updated_at ?? "") ||
+    (a.queued_at ?? "").localeCompare(b.queued_at ?? "") ||
+    a.id.localeCompare(b.id);
+  const waiting = due.filter((item) => item.due === "waiting").sort(byVisitOrder);
+  const byPriority = orderCampaignsRoundRobin(
+    due
+      .filter((item) => item.due === "fresh")
+      .sort((a, b) => (a.queued_at ?? "").localeCompare(b.queued_at ?? "") || a.id.localeCompare(b.id)),
+  );
+  const since = new Date(Date.parse(nowIso) - OLDEST_AFTER_MS).toISOString();
+  const oldest = byPriority
+    .filter((item) => (item.updated_at ?? "") < since)
+    .sort(byVisitOrder)
+    .slice(0, OLDEST_FIRST);
+  return [
+    ...waiting.slice(0, WAITING_FIRST).map((item) => ({ item, early: true })),
+    ...[...new Set([...oldest, ...byPriority, ...waiting.slice(WAITING_FIRST)])].map((item) => ({ item, early: false })),
+  ];
+}
+
 export interface CronRunResult {
   recoveredUnknown: number;
   deletedPending: number;
@@ -121,8 +165,8 @@ const EMPTY_SEQUENCES_RESULT: SequencesCronResult = {
 };
 
 export async function runCron(
-  env: Env,
-  opts: PipelineOptions & {
+  realEnv: Env,
+  givenOpts: PipelineOptions & {
     staleMs?: number;
     maxCampaigns?: number;
     maxSequenceEnrollments?: number;
@@ -130,6 +174,9 @@ export async function runCron(
     simulateCrashBeforeAdvance?: boolean;
   } = {},
 ): Promise<CronRunResult> {
+  const { env, used } = countQueries(realEnv);
+  const run = { queries: used, callsUsedUp: false };
+  const opts = { ...givenOpts, run };
   // 1. Stale sending recovery (7.6)
   const { recovered } = await isolateCronStep("stale sending recovery", { recovered: [] as unknown[] }, () =>
     recoverStaleSending(env, { staleMs: opts.staleMs, nowMs: opts.nowMs }),
@@ -158,68 +205,70 @@ export async function runCron(
     cleanupExpiredInstallSignups(env, new Date(effectiveNowMs - SIGNUP_PENDING_MS).toISOString()),
   );
 
-  // 3. Campaign batches: normal before bulk, round-robin over projects (respecting scheduled_at & send windows)
+  // 3. Campaign batches: skip projects with closed send windows, visit only due campaigns in planned order.
   const maxCampaigns = Math.min(Math.max(opts.maxCampaigns ?? 50, 1), 200);
-  const fetchLimit = Math.min(Math.max(maxCampaigns * 4, maxCampaigns), 200);
-  const pending = await isolateCronStep("list pending campaigns", [] as PendingCampaignItem[], () =>
-    listPendingCampaignsPrioritized(env, fetchLimit, nowIso),
-  );
-
-  const projectConfigCache = new Map<string, ProjectConfig | null>();
   const outcomes: CampaignBatchOutcome[] = [];
-  const openCampaigns: PendingCampaignItem[] = [];
-
-  for (const item of pending) {
-    let cfg = projectConfigCache.get(item.project_id);
-    if (cfg === undefined) {
-      cfg = item.project_config ? parseProjectConfig(item.project_config) : null;
-      projectConfigCache.set(item.project_id, cfg);
-    }
-    const sendWindow = cfg?.send_window;
-    if (sendWindow?.enabled && !isInsideSendWindow(effectiveNowMs, sendWindow)) {
-      outcomes.push({
-        campaignId: item.id,
-        projectId: item.project_id,
-        connectionId: cfg?.defaults.connection_id ?? "",
-        attempted: 0,
-        sent: 0,
-        failed: 0,
-        skipped: 0,
-        remaining: Math.max(0, (item.total ?? 0) - (item.sent_count ?? 0) - (item.failed_count ?? 0)),
-        status: item.status ?? "queued",
-        cappedByDailyLimit: false,
-        deferredByWindow: true,
-        nextWindowAt: nextWindowOpenIso(effectiveNowMs, sendWindow),
-      });
-      continue;
-    }
-    openCampaigns.push(item);
+  const projects = await isolateCronStep("list projects with campaigns", [], () => listProjectsWithOpenCampaigns(env));
+  const closed = new Map<string, ProjectConfig>();
+  for (const project of projects) {
+    const cfg = parseProjectConfig(project.config);
+    if (cfg.send_window?.enabled && !isInsideSendWindow(effectiveNowMs, cfg.send_window)) closed.set(project.id, cfg);
   }
-
-  const scheduled = orderCampaignsRoundRobin(openCampaigns).slice(0, maxCampaigns);
-
+  const busySince = new Date(effectiveNowMs - BUSY_WAIT_MS).toISOString();
+  const list = (onlyClosed: boolean) =>
+    isolateCronStep("list pending campaigns", [] as PendingCampaignItem[], () =>
+      listDueCampaigns(env, { nowIso, busySince, closedProjects: [...closed.keys()], onlyClosed, limit: onlyClosed ? 50 : 500 }),
+    );
+  for (const item of closed.size ? await list(true) : []) {
+    const cfg = closed.get(item.project_id)!;
+    outcomes.push({
+      campaignId: item.id,
+      projectId: item.project_id,
+      connectionId: cfg.defaults.connection_id ?? "",
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: Math.max(0, (item.total ?? 0) - (item.sent_count ?? 0) - (item.failed_count ?? 0)),
+      status: item.status ?? "queued",
+      cappedByDailyLimit: false,
+      deferredByWindow: true,
+      nextWindowAt: nextWindowOpenIso(effectiveNowMs, cfg.send_window!),
+    });
+  }
+  const due = projects.length > closed.size ? await list(false) : [];
   const usedPerConnection = new Map<string, number>();
-  const connMaxPerMinute = new Map<string, number>();
+  const targets = new Map<string, { id: string; pace: number }>();
+  const hasFresh = due.some((item) => item.due === "fresh");
+  const blocked = new Set<string>();
+  let visits = 0;
 
-  for (const item of scheduled) {
+  for (const { item, early } of planCampaignVisits(due, nowIso)) {
+    if (visits >= maxCampaigns || run.queries() > MAX_QUERIES_BEFORE_CAMPAIGN) break;
     try {
-      const target = await resolveDeliveryTarget(env, item.project_id, item.category_id);
-      const connId = target.connectionRow.id;
-      const maxPerMin = target.connectionRow.max_per_minute;
-      connMaxPerMinute.set(connId, maxPerMin);
-      const alreadyUsed = usedPerConnection.get(connId) ?? 0;
-      const remainingBudget = Math.max(0, maxPerMin - alreadyUsed);
-      if (remainingBudget <= 0) continue;
-
-      const outcome = await sendCampaignBatch(env, item.project_id, item.id, {
-        ...opts,
-        maxForConnection: remainingBudget,
-      });
-      outcomes.push(outcome);
-
-      if (outcome.attempted > 0) {
-        usedPerConnection.set(connId, alreadyUsed + outcome.attempted);
+      const key = `${item.project_id}/${item.category_id}`;
+      let conn = targets.get(key);
+      if (!conn) {
+        const { connectionRow } = await resolveDeliveryTarget(env, item.project_id, item.category_id);
+        conn = { id: connectionRow.id, pace: connectionRow.max_per_minute };
+        targets.set(key, conn);
       }
+      const lane = `${key}/${item.layout_id ?? ""}`;
+      const slow = `${conn.id}/${item.due}`;
+      if ([lane, conn.id, slow].some((name) => blocked.has(name))) continue;
+      const alreadyUsed = usedPerConnection.get(conn.id) ?? 0;
+      const room = (early && hasFresh ? Math.max(1, Math.floor(conn.pace / 2)) : conn.pace) - alreadyUsed;
+      if (room <= 0) continue;
+
+      visits += 1;
+      await markCampaignVisited(env, item.project_id, item.id, nowIso);
+      const startedMs = Date.now();
+      const outcome = await sendCampaignBatch(env, item.project_id, item.id, { ...opts, maxForConnection: room });
+      if (outcome.refusedCode || outcome.cappedByDailyLimit) blocked.add(lane);
+      if (outcome.deferredByQueueDepth) blocked.add(conn.id);
+      if (!outcome.sent && Date.now() - startedMs > SLOW_VISIT_MS) blocked.add(slow);
+      outcomes.push(outcome);
+      if (outcome.attempted > 0) usedPerConnection.set(conn.id, alreadyUsed + outcome.attempted);
     } catch (error) {
       console.error("cron: campaign batch failed", item.project_id, item.id, error);
     }
