@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:test";
 import { clearTestAdapters, registerTestAdapter } from "../src/adapters/registry";
 import { postmarkAdapter } from "../src/adapters/postmark";
-import { resendAdapter } from "../src/adapters/resend";
+import { batchKeyFromMessageKeys, resendAdapter } from "../src/adapters/resend";
+import { createSmtpAdapter } from "../src/adapters/smtp";
 import { mapUnsentError } from "../src/adapters/unsent/map";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
 import { unsentAdapter } from "../src/adapters/unsent";
@@ -171,6 +172,56 @@ function postmarkInFrontOf(provider: Provider, answer: (to: string[]) => Respons
     ...postmarkAdapter,
     kind: "fake-retry",
     sendBatch: (conn, msgs) => postmarkAdapter.sendBatch!({ ...conn, secrets: { server_token: "t" }, fetch }, msgs),
+  });
+}
+
+/** The real SMTP adapter in front of a mail server that gives `answer` for some people instead of taking their mail. */
+async function smtpInFrontOf(mailbox: string[], answer: (to: string) => string | undefined): Promise<void> {
+  await connect({ idempotency: false, batchSize: 20 }, () => []);
+  const smtp = createSmtpAdapter(async () => {
+    const replies = ["220 ready"];
+    let to = "";
+    let inData = false;
+    let hungUp = false;
+    return {
+      readLine: async () => {
+        const line = replies.shift();
+        if (line === undefined) throw new Error("connection closed");
+        return line;
+      },
+      write: async (text: string) => {
+        if (hungUp) return;
+        if (inData) mailbox.push(to);
+        const wasData = inData;
+        inData = !wasData && text.startsWith("DATA");
+        if (wasData) replies.push("250 taken");
+        else if (inData) replies.push("354 go on");
+        else if (text.startsWith("EHLO")) replies.push("250-mail.example.com", "250 AUTH PLAIN");
+        else if (text.startsWith("AUTH")) replies.push("235 welcome");
+        else if (text.startsWith("RCPT")) {
+          to = /<(.*)>/.exec(text)![1]!;
+          const reply = answer(to) ?? "250 ok";
+          replies.push(reply);
+          hungUp = reply.startsWith("421");
+        } else replies.push("250 ok");
+      },
+      startTls: async () => {},
+      close: async () => {},
+    };
+  });
+  clearTestAdapters();
+  registerTestAdapter({
+    ...smtp,
+    kind: "fake-retry",
+    sendBatch: (conn, msgs) =>
+      smtp.sendBatch!(
+        {
+          ...conn,
+          settings: { host: "mail.example.com", port: 465, tls_mode: "implicit", username: "user" },
+          secrets: { username: "user", password: "test" },
+        },
+        msgs,
+      ),
   });
 }
 
@@ -888,6 +939,141 @@ describe("campaign retries", () => {
     expect(new Set(provider.mailbox).size).toBe(19);
     expect(await people()).toEqual({ handed: 19, failed: 1 });
     await expectStatsToMatch();
+  });
+
+  it.each(["452 4.2.2 mailbox full", "421 4.7.0 try again later"])("SMTP: a mailbox that answers %s holds up nobody else and is given up after 23 hours", async (reply) => {
+    const mailbox: string[] = [];
+    let asked = 0;
+    await smtpInFrontOf(mailbox, (to) => {
+      if (to !== mail(5)) return undefined;
+      asked++;
+      return reply;
+    });
+    await seedCampaign(30);
+    const start = Date.now();
+    const at = async (ms: number) => {
+      vi.setSystemTime(start + ms);
+      return round(undefined, start + ms);
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let minutes = 0; minutes < 60; minutes += 5) await at(minutes * 60_000);
+    expect(mailbox).toHaveLength(29);
+    expect(new Set(mailbox).size).toBe(29);
+    expect(await people()).toEqual({ handed: 29, queued: 1 });
+    expect(asked).toBeLessThanOrEqual(3);
+    expect(await at(24 * HOUR)).toMatchObject({ remaining: 0, status: "sent" });
+    expect(await people()).toEqual({ handed: 29, failed: 1 });
+    expect(await isSuppressed(env, mail(5), "default")).toBeFalsy();
+    await expectStatsToMatch();
+  });
+
+  it("SMTP: people behind a server that takes nobody for hours all wait", async () => {
+    const mailbox: string[] = [];
+    let limited = true;
+    await smtpInFrontOf(mailbox, () => (limited ? "421 4.7.0 too much mail" : undefined));
+    await seedCampaign(30);
+    const start = Date.now();
+    for (let hour = 0; hour < 10; hour++) await round(undefined, start + hour * HOUR);
+    limited = false;
+    for (let i = 0; i < 4; i++) if ((await round(undefined, start + 11 * HOUR)).status !== "sending") break;
+    expect(new Set(mailbox).size).toBe(30);
+    expect(mailbox).toHaveLength(30);
+    expect(await people()).toEqual({ handed: 30 });
+  });
+
+  it("a result saved a second time changes nothing for somebody whom another round has by then", async () => {
+    const provider = new Provider();
+    let requests = 0;
+    await connect({ idempotency: false }, (msgs) => (++requests === 1 ? [quotaUsedUp] : provider.take(undefined, msgs)));
+    await seedCampaign(1);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const slow = { ...env, DB: hookedDb(async (_sql, batch = "") => { if (RESULTS.test(batch)) await held; }) };
+    let other: Promise<unknown> | undefined;
+    const DB = hookedDb(
+      async () => {},
+      async (batch) => {
+        if (other || !RESULTS.test(batch)) return;
+        other = sendCampaignBatch(slow, "default", CAMPAIGN);
+        await vi.waitFor(() => expect(provider.mailbox).toHaveLength(1));
+        throw lost();
+      },
+    );
+    await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN);
+    await round();
+    release();
+    await other;
+    expect(provider.mailbox).toEqual([mail(0)]);
+    expect(await people()).toEqual({ handed: 1 });
+    await expectStatsToMatch();
+  });
+
+  it("a round whose claim failed leaves people alone whom another round has, even after stale recovery", async () => {
+    const provider = new Provider();
+    let requests = 0;
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await connect({ idempotency: false }, async (msgs) => {
+      if (++requests === 1) return [quotaUsedUp];
+      const taken = provider.take(undefined, msgs);
+      if (requests === 2) await held;
+      return taken;
+    });
+    await seedCampaign(1);
+    await round();
+    let other: Promise<unknown> | undefined;
+    const DB = hookedDb(async (_sql, batch = "") => {
+      if (other || !/attempts = attempts \+ 1/.test(batch)) return;
+      other = round();
+      await vi.waitFor(() => expect(provider.mailbox).toHaveLength(1));
+      await recoverStaleSending(env, { staleMs: 0, nowMs: Date.now() + 1000 });
+      throw new Error("D1 failed");
+    });
+    await expect(sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN)).rejects.toThrow("D1 failed");
+    answer();
+    await other;
+    await rounds(3).catch(() => undefined);
+    expect(provider.mailbox).toEqual([mail(0)]);
+    expect(await people()).toEqual({ handed: 1 });
+    await expectStatsToMatch();
+  });
+
+  it("a result saved a second time counts once for the daily limits", async () => {
+    const provider = new Provider();
+    await connect({}, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(3);
+    let saves = 0;
+    const DB = hookedDb(
+      async () => {},
+      async (batch) => {
+        if (RESULTS.test(batch) && ++saves === 1) throw lost();
+      },
+    );
+    await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN);
+    expect(saves).toBe(2);
+    const { results } = await env.DB.prepare("SELECT scope, sent FROM send_counts ORDER BY scope").all();
+    expect(results).toEqual(["*", "conn:conn-retry", "default", "default:updates"].map((scope) => ({ scope, sent: 3 })));
+    expect(await people()).toEqual({ handed: 3 });
+  });
+
+  it("the batches of an old round are told apart by project", async () => {
+    await connect({ batchSize: 100 }, () => [], 300);
+    await seedCampaign(3);
+    await oldRound(3, new Date(Date.now() - 60_000).toISOString());
+    // Another project with the same newsletter id, connection and time. Its rows come first.
+    await env.DB.prepare(
+      `INSERT INTO messages (rowid, id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+         idempotency_key, status, error, attempts, to_address, to_domain, subject, created_at, updated_at)
+       SELECT -rowid, 'other-' || id, 'other', category_id, campaign_id, subscriber_id, sender_id, connection_id,
+         'other-' || idempotency_key, status, error, attempts, to_address, to_domain, subject, created_at, updated_at
+       FROM messages`,
+    ).run();
+    const provider = new Provider();
+    resendInFrontOf(provider);
+    await round();
+    expect(provider.requests[0]!.key).toBe(await batchKeyFromMessageKeys(["k:old-0", "k:old-1", "k:old-2"]));
+    const other = await env.DB.prepare("SELECT idempotency_key FROM messages WHERE project_id = 'other'").all();
+    expect(JSON.stringify(other.results)).not.toContain("#");
   });
 
   it("recovery leaves somebody alone who has a newer message", async () => {

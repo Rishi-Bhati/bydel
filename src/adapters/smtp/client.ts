@@ -2,7 +2,7 @@
 // Supports EHLO (with HELO fallback), multi-line replies, STARTTLS + re-EHLO,
 // AUTH PLAIN and AUTH LOGIN, MAIL FROM / RCPT TO / DATA with dot-stuffing, RSET, and QUIT.
 
-import type { SendResult } from "../types";
+import { RECIPIENT_BUSY, type SendResult } from "../types";
 import { type MappedSmtpMessage, utf8ToBase64 } from "./map";
 import {
   type SmtpTransport,
@@ -95,8 +95,10 @@ function classifyReplyError(stage: SmtpStage, reply: SmtpReply): SmtpProtocolErr
   }
 
   if (code >= 400 && code < 500) {
+    // At this stage the answer may be about this one person, a full mailbox for example, and not about the server.
+    const busy = stage === "rcpt_to" ? RECIPIENT_BUSY : "rate_limited";
     return new SmtpProtocolError({
-      code: code === 421 || code === 452 ? "rate_limited" : "temp_failure",
+      code: code === 421 || code === 452 ? busy : "temp_failure",
       smtpCode: code,
       stage,
       message: `SMTP temporary failure at ${stage}${summary}.`,

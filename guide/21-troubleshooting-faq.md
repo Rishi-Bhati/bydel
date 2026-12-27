@@ -13,7 +13,7 @@ Quick fixes for the most common problems when running Bydel, followed by answers
 
 ### A campaign stays `sending`
 
-Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. Other errors are tried again for up to 23 hours ([details](10-campaigns.md#when-the-provider-has-a-problem)).
+Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. Other errors, and with SMTP a mailbox that is full, are tried again for up to 23 hours ([details](10-campaigns.md#when-the-provider-has-a-problem)).
 
 ### Mail goes to Outbox instead of real inboxes
 

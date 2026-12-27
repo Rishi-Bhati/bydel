@@ -2,17 +2,18 @@
 // Uses Cloudflare Workers TCP sockets (`cloudflare:sockets`, lazily imported) behind `SmtpTransport`.
 
 import { checkOutboundHost, isNonCanonicalIpv4, isOutboundHostAllowListed, isPrivateAddress } from "../net";
-import type {
-  Adapter,
-  Capabilities,
-  CheckResult,
-  Connection,
-  ConnectionSecrets,
-  ConnectionSettings,
-  FieldSpec,
-  OutgoingMessage,
-  Problem,
-  SendResult,
+import {
+  RECIPIENT_BUSY,
+  type Adapter,
+  type Capabilities,
+  type CheckResult,
+  type Connection,
+  type ConnectionSecrets,
+  type ConnectionSettings,
+  type FieldSpec,
+  type OutgoingMessage,
+  type Problem,
+  type SendResult,
 } from "../types";
 import { errorToSendResult, type SmtpConfig, SmtpProtocolError, SmtpSession } from "./client";
 import { mapOutgoingMessage, parseAddress } from "./map";
@@ -444,8 +445,10 @@ export function createSmtpAdapter(
           const isFatalConnection =
             !(err instanceof SmtpProtocolError) || err.smtpCode === 421 || err.code === "protocol_error";
           if (isFatalConnection) {
+            // Their turn never came, so what the server said about this person does not hold for them.
+            const others = failure.code === RECIPIENT_BUSY ? { ...failure, code: "rate_limited" } : failure;
             for (let j = i + 1; j < msgs.length; j++) {
-              results.push({ ...failure });
+              results.push({ ...others });
             }
             break;
           }

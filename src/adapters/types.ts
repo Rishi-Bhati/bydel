@@ -106,6 +106,9 @@ export interface SendResult {
   whole_request?: boolean;
 }
 
+/** `code` of a passing refusal that may concern only this one person: a full mailbox, for example. Nothing was taken. */
+export const RECIPIENT_BUSY = "recipient_busy";
+
 export type MessageState = "handed" | "sent" | "delivered" | "bounced" | "complained" | "failed" | "deferred";
 
 export interface StatusUpdate {

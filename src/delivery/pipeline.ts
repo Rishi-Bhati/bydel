@@ -4,7 +4,7 @@
  */
 import type { Env } from "../env";
 import { now, uuid } from "../env";
-import type { Adapter, OutgoingMessage, SendResult as AdapterSendResult } from "../adapters/types";
+import { RECIPIENT_BUSY, type Adapter, type OutgoingMessage, type SendResult as AdapterSendResult } from "../adapters/types";
 import { batchKeyFromMessageKeys } from "../adapters/resend";
 import {
   adoptOldBatches,
@@ -77,6 +77,8 @@ const BATCH_REFUSED = "batch_refused";
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
 const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited", BATCH_REFUSED]);
 const LAST_TRY = "; last try: ";
+/** How long somebody whose mailbox is full or busy is left alone between two tries. */
+const BUSY_WAIT_MS = 30 * 60_000;
 
 /**
  * From the error of a failed message: the provider certainly never took it. It can go out in another batch, under a new
@@ -88,6 +90,9 @@ function neverTaken(error: string | null): boolean {
 }
 
 const goesAlone = (retry: CampaignRetryState | null) => Boolean(retry?.error?.startsWith(BATCH_REFUSED));
+
+/** Not taken either, but it may be this person's mailbox and not the provider: repeated now and then, and given up in time. */
+const isBusy = (retry: CampaignRetryState | null) => retry?.error?.split(":")[0] === RECIPIENT_BUSY;
 
 /** The error to keep. A refusal does not make an earlier try certain, so that one stays in front (see `neverTaken`). */
 function errorAfter(before: CampaignRetryState | null, error: string, certain: boolean): string {
@@ -836,18 +841,22 @@ export async function sendCampaignBatch(
     const old = found.retries.filter((row) => !row.retry!.batchKey && !neverTaken(row.retry!.error));
     const oldRounds = new Set(old.map((row) => row.retry!.createdAt));
     for (const at of oldRounds) {
-      await adoptOldBatches(env, campaignId, connectionId, at, batchSize, batchKeyFromMessageKeys);
+      await adoptOldBatches(env, projectId, campaignId, connectionId, at, batchSize, batchKeyFromMessageKeys);
     }
     if (oldRounds.size) found = await readCandidates();
   }
   // What the provider never took does not run out: it can wait until the key or the quota is in order again.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
+  const busySince = new Date(effectiveNowMs - BUSY_WAIT_MS).toISOString();
   const isOver = (row: CampaignBatchCandidate) => row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error);
   await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
   // The query may have cut the last batch in two. (Those who are over are given up all the same, in parts if need be.)
   const cut = wholeBatches && found.retries.length === retryLimit ? found.retries[retryLimit - 1]!.retry!.batchKey : null;
   found.retries = found.retries.filter(
-    (row) => !isOver(row) && (!cut || row.retry!.batchKey !== cut || neverTaken(row.retry!.error)),
+    (row) =>
+      !isOver(row) &&
+      !(isBusy(row.retry) && row.retry!.updatedAt > busySince) &&
+      (!cut || row.retry!.batchKey !== cut || neverTaken(row.retry!.error)),
   );
   const round = pickCampaignRound(found.fresh, found.retries, limit, {
     wholeBatches,
@@ -980,6 +989,9 @@ export async function sendCampaignBatch(
     });
   }
 
+  // A mail server may hang up at somebody whose mailbox is busy: they go last.
+  retryItems.sort((a, b) => Number(isBusy(a.retry)) - Number(isBusy(b.retry)));
+
   // One request each. First tries go first, so repeats that keep failing cannot stop the round before them.
   const requests: { key?: string; repeat?: boolean; items: CampaignSendItem[] }[] = [];
   if (!useBatches) {
@@ -1043,7 +1055,7 @@ export async function sendCampaignBatch(
       subscriberId: item.subscriberId,
       retry: item.retry,
     });
-    const finish = (outcomes: CampaignSendOutcomeItem[], untried: CampaignSendItem[], extra: { claimedAt?: string; latencyMs?: number }) =>
+    const finish = (outcomes: CampaignSendOutcomeItem[], untried: CampaignSendItem[], more: { latencyMs?: number; undoClaim?: boolean }) =>
       finishCampaignBatchSend(env, {
         projectId,
         campaignId,
@@ -1052,7 +1064,8 @@ export async function sendCampaignBatch(
         finishedAt: now(),
         outcomes,
         untried: untried.map(asUntried),
-        ...extra,
+        claimedAt,
+        ...more,
       });
 
     // Pre-send 7.6 guard write.
@@ -1068,7 +1081,7 @@ export async function sendCampaignBatch(
       });
     } catch (err) {
       // The answer of the database may have got lost after it stored the claim. Nothing was sent: undo it.
-      await finish([], wanted, { claimedAt }).catch(() => undefined);
+      await finish([], wanted, { undoClaim: true }).catch(() => undefined);
       throw err;
     }
     // Another round has these people, or the newsletter was cancelled: leave the rest to the next round.
@@ -1162,7 +1175,10 @@ export async function sendCampaignBatch(
         if (nowAlone) errStr = `${BATCH_REFUSED}: ${errStr}`;
         // The first try went through after all, its reply got lost. Do not send again (7.6).
         const takenBefore = Boolean(res.already_accepted && item.retry);
-        const canRetry = neverTaken(errStr) || (Boolean(res.retryable) && target.adapter.capabilities.idempotency);
+        const canRetry =
+          neverTaken(errStr) ||
+          res.code === RECIPIENT_BUSY ||
+          (Boolean(res.retryable) && target.adapter.capabilities.idempotency);
         outcomes.push({
           messageId: item.messageId,
           subscriberId: item.subscriberId,

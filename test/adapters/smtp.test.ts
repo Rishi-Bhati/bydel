@@ -671,6 +671,16 @@ describe("smtpAdapter error mapping at each stage", () => {
     expect(res.permanent_recipient_failure).toBe(true);
   });
 
+  it.each(["421 4.7.0 Try again later", "452 4.2.2 Mailbox full"])("tells one busy mailbox from a limit of the server: %s", async (reply) => {
+    const { factory } = createFakeSmtpFactory({ rcptToReplies: [[reply], ["250 2.1.5 OK"]] });
+    const results = await createSmtpAdapter(factory).sendBatch!(makeConn(), [makeMsg(), makeMsg()]);
+    expect(results[0]).toMatchObject({ ok: false, code: "recipient_busy", retryable: true });
+    expect(results[1]).toMatchObject(reply.startsWith("421") ? { ok: false, code: "rate_limited" } : { ok: true });
+
+    const early = createFakeSmtpFactory({ mailFromReplies: [[reply]] });
+    expect(await createSmtpAdapter(early.factory).send(makeConn(), makeMsg())).toMatchObject({ code: "rate_limited" });
+  });
+
   it("maps 535 on AUTH to bad_credentials", async () => {
     const { factory } = createFakeSmtpFactory({
       authPlainReply: ["535 5.7.8 Bad credentials"],

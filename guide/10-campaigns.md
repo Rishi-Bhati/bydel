@@ -72,8 +72,11 @@ When a limit stops a campaign, it carries on as soon as the limit allows again.
 - **It is down, or does not answer.** That run stops, and those not reached yet stay in line. With Resend and Unsent, Bydel repeats the mails that got no clear answer for up to 23 hours, in a way that lets the service recognise a mail it already has. After that they count as `failed`. The other services cannot recognise a repeat, so the people tried in that run count as `failed` at once: five at most, or one batch with Postmark and SMTP.
 - **It refuses the key, or your quota there is used up.** Nobody is lost. The campaign stays `sending` and carries on when the key or the quota is in order again.
 - **It refuses a whole batch**, which Resend and Postmark can do because of one bad address. Bydel then mails those people one by one, up to 25 per run, and only the bad address counts as `failed`.
+- **One mailbox is full or busy** (SMTP). Bydel tries that person again about every half hour, for up to 23 hours, and mails the others meanwhile. After that they count as `failed`.
 
 Somebody who counts as `failed` or `unknown` may have got the mail after all. You can [resend it](14-email-dashboard.md#resending-a-failed-message) person by person.
+
+Do not change the project's delivery connection while a campaign is `sending`. The new service cannot know what the old one already took, so people whose last try got no clear answer may get the mail twice.
 
 > **Note:** The default daily cap of 90 is a deliberately cautious starting point. If you have a list of a few thousand people, raise **Instance → daily cap** and the connection's own daily cap first, and warm up gradually with your provider.
 

@@ -19,6 +19,8 @@ import type {
 } from "./types";
 
 const LATENCY_SAMPLES_PER_HOUR = 200;
+/** The error of a message that stale recovery (7.6) gave up. */
+const INTERRUPTED = "interrupted_while_sending";
 
 export function bucketHour(iso: string): string {
   return `${iso.slice(0, 13)}:00:00Z`;
@@ -649,6 +651,7 @@ export async function claimCampaignMessages(
  */
 export async function adoptOldBatches(
   env: Env,
+  projectId: string,
   campaignId: string,
   connectionId: string,
   createdAt: string,
@@ -657,9 +660,9 @@ export async function adoptOldBatches(
 ): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT id, idempotency_key AS key FROM messages
-     WHERE campaign_id = ? AND created_at = ? AND +connection_id = ? ORDER BY rowid`,
+     WHERE campaign_id = ? AND created_at = ? AND +project_id = ? AND +connection_id = ? ORDER BY rowid`,
   )
-    .bind(campaignId, createdAt, connectionId)
+    .bind(campaignId, createdAt, projectId, connectionId)
     .all<{ id: string; key: string }>();
   const rows = (results ?? []).filter((row) => !row.key.includes("#"));
   const list: { id: string; key: string }[] = [];
@@ -702,7 +705,8 @@ const QUEUED_UNLESS_CANCELLED = `(SELECT CASE c.status WHEN 'cancelled' THEN 'sk
  * Post-send write, in one transaction: messages, recipients, statistics, latency and send counts. Stale recovery (7.6)
  * may have called these messages `unknown` in the meantime; what the provider answered counts for more. The untried are
  * put back as if they had not been picked. Every change to a recipient is tied to the message of this round, so nobody
- * is touched whom another round or the operator has handled since.
+ * is touched whom another round or the operator has handled since. It can be repeated when the answer of the database got
+ * lost: only messages that still are as this round claimed them (`claimedAt`) are changed and counted.
  */
 export async function finishCampaignBatchSend(
   env: Env,
@@ -714,34 +718,51 @@ export async function finishCampaignBatchSend(
     finishedAt: string;
     outcomes: CampaignSendOutcomeItem[];
     untried?: CampaignUntriedItem[];
-    /** The claim itself failed and may or may not be stored: put a repeat back only if it carries this time. */
-    claimedAt?: string;
+    claimedAt: string;
+    /** The claim itself failed and may or may not be stored. */
+    undoClaim?: boolean;
     latencyMs?: number;
   },
 ): Promise<void> {
-  const { projectId, campaignId, outcomes, finishedAt } = input;
+  const { projectId, campaignId, outcomes, claimedAt, finishedAt } = input;
   const untried = input.untried ?? [];
   if (!outcomes.length && !untried.length) return;
   const ids = [...outcomes, ...untried].map((x) => x.messageId);
   const stmts: D1PreparedStatement[] = [statsOfStmt(env.DB, ids, -1)];
+  // As claimed, or given up by stale recovery in the meantime (a claim clears `error`, so that is its own mark). After a
+  // failed claim, somebody given up may just as well be another round's.
+  const givenUp = input.undoClaim ? "" : ` OR (%.status = 'unknown' AND %.error = '${INTERRUPTED}')`;
+  const ours = (m: string) => `((%.status = 'sending' AND %.updated_at = ?)${givenUp})`.replaceAll("%", m);
 
   if (outcomes.length) {
     const list = JSON.stringify(outcomes);
+    const scopes = ["*", `conn:${input.connectionId}`, projectId, `${projectId}:${input.categoryId}`];
+    // The messages change last: what comes before them looks at how they still are.
     stmts.push(
+      env.DB.prepare(
+        `${withList({ id: "messageId", ok: "ok" })}
+         INSERT INTO send_counts (day, scope, sent)
+         SELECT ?, s.value, COUNT(*) FROM x CROSS JOIN messages m ON m.id = x.id CROSS JOIN json_each(?) s
+         WHERE x.ok AND ${ours("m")}
+         GROUP BY s.value
+         ON CONFLICT(day, scope) DO UPDATE SET sent = sent + excluded.sent`,
+      ).bind(list, finishedAt.slice(0, 10), JSON.stringify([...new Set(scopes)]), claimedAt),
+      env.DB.prepare(
+        `${withList({ id: "messageId", subscriber_id: "subscriberId", status: "recipientStatus" })}
+         UPDATE campaign_recipients
+         SET status = CASE x.status WHEN 'queued' THEN ${QUEUED_UNLESS_CANCELLED} ELSE x.status END
+         FROM x CROSS JOIN messages m ON m.id = x.id
+         WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
+           AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id
+           AND ${ours("m")}`,
+      ).bind(list, projectId, campaignId, claimedAt),
       env.DB.prepare(
         `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok" })}
          UPDATE messages
          SET status = x.status, remote_id = COALESCE(x.remote_id, messages.remote_id), error = x.error,
              handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?
-         FROM x WHERE messages.id = x.id AND messages.status IN ('sending', 'unknown')`,
-      ).bind(list, finishedAt, finishedAt),
-      env.DB.prepare(
-        `${withList({ id: "messageId", subscriber_id: "subscriberId", status: "recipientStatus" })}
-         UPDATE campaign_recipients
-         SET status = CASE x.status WHEN 'queued' THEN ${QUEUED_UNLESS_CANCELLED} ELSE x.status END FROM x
-         WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
-           AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id`,
-      ).bind(list, projectId, campaignId),
+         FROM x WHERE messages.id = x.id AND ${ours("messages")}`,
+      ).bind(list, finishedAt, finishedAt, claimedAt),
     );
   }
 
@@ -757,48 +778,37 @@ export async function finishCampaignBatchSend(
          UPDATE campaign_recipients
          SET message_id = CASE WHEN x.updated_at IS NULL THEN NULL ELSE campaign_recipients.message_id END,
              status = CASE campaign_recipients.status WHEN 'unknown' THEN ${QUEUED_UNLESS_CANCELLED} ELSE campaign_recipients.status END
-         FROM x
+         FROM x CROSS JOIN messages m ON m.id = x.id
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
-           AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id`,
-      ).bind(list, projectId, campaignId),
+           AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id
+           AND ${ours("m")}`,
+      ).bind(list, projectId, campaignId, claimedAt),
       env.DB.prepare(
         `${rows}
          DELETE FROM messages
-         WHERE id IN (SELECT id FROM x WHERE updated_at IS NULL) AND status IN ('sending', 'unknown')`,
-      ).bind(list),
+         WHERE id IN (SELECT id FROM x WHERE updated_at IS NULL) AND ${ours("messages")}`,
+      ).bind(list, claimedAt),
       env.DB.prepare(
         `${rows}
          UPDATE messages SET status = 'failed', attempts = attempts - 1, error = x.error, updated_at = x.updated_at
          FROM x
-         WHERE messages.id = x.id AND x.updated_at IS NOT NULL AND messages.status IN ('sending', 'unknown')
-           AND messages.updated_at = COALESCE(?, messages.updated_at)`,
-      ).bind(list, input.claimedAt ?? null),
+         WHERE messages.id = x.id AND x.updated_at IS NOT NULL AND ${ours("messages")}`,
+      ).bind(list, claimedAt),
     );
   }
   stmts.push(statsOfStmt(env.DB, ids, 1));
 
-  const okCount = outcomes.filter((o) => o.ok).length;
-  if (okCount > 0) {
+  if (input.latencyMs !== undefined && outcomes.some((o) => o.ok)) {
     stmts.push(
-      ...sendCountStmts(
+      latencySampleStmt(
         env.DB,
-        finishedAt.slice(0, 10),
-        [`conn:${input.connectionId}`, projectId, `${projectId}:${input.categoryId}`],
-        okCount,
+        bucketHour(finishedAt),
+        projectId,
+        input.connectionId,
+        "created_to_handed",
+        input.latencyMs,
       ),
     );
-    if (input.latencyMs !== undefined) {
-      stmts.push(
-        latencySampleStmt(
-          env.DB,
-          bucketHour(finishedAt),
-          projectId,
-          input.connectionId,
-          "created_to_handed",
-          input.latencyMs,
-        ),
-      );
-    }
   }
 
   await env.DB.batch(stmts);
@@ -833,7 +843,7 @@ export async function markMessagesUnknown(
   await env.DB.batch([
     statsOfStmt(env.DB, ids, -1),
     env.DB.prepare(
-      `UPDATE messages SET status = 'unknown', error = COALESCE(error, 'interrupted_while_sending'), updated_at = ?
+      `UPDATE messages SET status = 'unknown', error = COALESCE(error, '${INTERRUPTED}'), updated_at = ?
        WHERE id IN (SELECT value FROM json_each(?)) AND status = 'sending'`,
     ).bind(at, list),
     // Only the recipient that still belongs to this message: somebody may have been mailed again since.
