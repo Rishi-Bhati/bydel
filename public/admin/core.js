@@ -46,7 +46,8 @@ export const fmtWhen = (iso) => {
   return s.slice(0, 10) === new Date().toISOString().slice(0, 10) && s.length >= 16 ? `${s.slice(11, 16)} UTC` : s.slice(0, 10);
 };
 export const fmtDateTime = (iso) => (!iso ? "—" : String(iso).length >= 16 ? `${String(iso).slice(0, 10)} ${String(iso).slice(11, 16)} UTC` : String(iso));
-export const pct = (part, whole) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—");
+/** Whole percent; "100%" only when nothing is missing. */
+export const pct = (part, whole) => (whole > 0 ? `${part < whole ? Math.min(99, Math.round((part / whole) * 100)) : 100}%` : "—");
 export const fmtRate = (r) => (r === null || r === undefined ? "—" : `${Math.round(r * 100)}%`);
 
 export function debounce(fn, ms) {
