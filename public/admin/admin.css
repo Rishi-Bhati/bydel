@@ -1215,6 +1215,11 @@ textarea.mono-area {
   font-size: 13px;
 }
 .kv-key { color: var(--muted); }
+/* A value of several lines: the key stays level with the first one. */
+.kv-text { display: grid; gap: var(--s-2); }
+.kv-text > p { margin: 0; }
+.kv-row:has(> .kv-text) { align-items: baseline; }
+.kv-row:has(> .kv-text) > .kv-key { flex: none; }
 .kv-tight { margin-top: 14px; }
 .kv-spaced { margin-top: 18px; }
 .kv-val { font-family: var(--font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }

@@ -254,7 +254,7 @@ async function connectionDrawer(conn, rowEl) {
       fieldWrap("cx-label", "Label", el("input", { id: "cx-label", type: "text", maxlength: 120, value: conn?.label || "", placeholder: ad?.label || "" })),
       fields,
       el("div", { class: "form-grid-2" },
-        fieldWrap("cx-rate", "Most per minute", el("input", { id: "cx-rate", type: "number", min: 1, value: conn?.max_per_minute ?? 40 }), "On Cloudflare's free plan, more than 40 can lose mails with services that take one mail per call: SES, Mailgun and SendGrid."),
+        fieldWrap("cx-rate", "Most per minute", el("input", { id: "cx-rate", type: "number", min: 1, value: conn?.max_per_minute ?? 40 }), "On Cloudflare's free plan, one run can send about 50 mails with services that take one mail per call: SES, Mailgun and SendGrid. Above 40, other mail that is due may have to wait for the next run."),
         fieldWrap("cx-cap", "Daily cap (optional)", el("input", { id: "cx-cap", type: "number", min: 0, value: conn?.daily_cap ?? "", placeholder: "No cap" })),
       ),
       // Adapters that verify webhooks themselves declare that secret in their own schema; show the generic one only otherwise.

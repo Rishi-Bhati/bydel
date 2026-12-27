@@ -1724,7 +1724,7 @@ export interface DashboardProblems {
   connections: { id: string; label: string; state: string }[];
   high_bounce_rate: { scope: string; key: string; bounce_rate: number; handed: number }[];
   high_complaint_rate: { scope: string; key: string; complaint_rate: number; handed: number }[];
-  stalled_campaigns: { project_id: string; campaign_id: string; status: string; updated_at: string; open_since: string }[];
+  stalled_campaigns: { project_id: string; project_name: string; campaign_id: string; subject: string; status: string; updated_at: string; open_since: string }[];
 }
 
 /** Problems list (21.8). Webhook signature rejections are not persisted anywhere, so they are not counted here. */
@@ -1775,8 +1775,9 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
   const stallProjectFilter = opts.projectId ? " AND c.project_id = ?" : "";
   if (opts.projectId) stallArgs.push(opts.projectId);
   const { results: stalled } = await env.DB.prepare(
-    `SELECT c.project_id, c.id AS campaign_id, c.status, c.updated_at, COALESCE(c.scheduled_at, c.queued_at) AS open_since
-     FROM campaigns c
+    `SELECT c.project_id, p.name AS project_name, c.id AS campaign_id, c.subject, c.status, c.updated_at,
+       COALESCE(c.scheduled_at, c.queued_at) AS open_since
+     FROM campaigns c JOIN projects p ON p.id = c.project_id
      WHERE c.status IN ('queued','sending')
        AND COALESCE(c.scheduled_at, c.queued_at) < ?1
        AND NOT EXISTS (
@@ -1787,7 +1788,7 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
      ORDER BY open_since LIMIT 50`,
   )
     .bind(...stallArgs)
-    .all<{ project_id: string; campaign_id: string; status: string; updated_at: string; open_since: string }>();
+    .all<{ project_id: string; project_name: string; campaign_id: string; subject: string; status: string; updated_at: string; open_since: string }>();
 
   return {
     unknown_stuck: { count: unknownRow?.n ?? 0, oldest_at: unknownRow?.oldest ?? null },

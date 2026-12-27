@@ -1556,8 +1556,8 @@ function renderProblemsTab(canvas, f) {
           sectionHead("Stalled campaigns", el("span", { class: "section-meta" }, `${p.stalled_campaigns.length}`)),
           dataTable(
             [
-              ["Project", false, (c) => el("span", { class: "cell-mono" }, c.project_id)],
-              ["Campaign", false, (c) => el("a", { class: "cell-primary mono", href: href("campaigns", c.campaign_id, c.project_id) }, c.campaign_id)],
+              ["Project", false, (c) => c.project_name],
+              ["Campaign", false, (c) => el("a", { class: "cell-primary", href: href("campaigns", c.campaign_id, c.project_id) }, c.subject || c.campaign_id)],
               ["Status", false, (c) => tag(c.status, "wait")],
               ["Open since", true, (c) => fmtDateTime(c.open_since)],
             ],

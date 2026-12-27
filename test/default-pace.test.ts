@@ -76,6 +76,6 @@ describe("default pace of a new connection", () => {
     const src = await readAdminAsset("screens-instance.js");
     expect(src).toContain(`value: conn?.max_per_minute ?? ${DEFAULT_MAX_PER_MINUTE} }`);
     expect(src).toContain(`#cx-rate").value) || ${DEFAULT_MAX_PER_MINUTE},`);
-    expect(src).toContain("On Cloudflare's free plan, more than 40 can lose mails");
+    expect(src).toContain("Above 40, other mail that is due may have to wait for the next run.");
   });
 });

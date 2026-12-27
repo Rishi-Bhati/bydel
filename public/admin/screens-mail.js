@@ -753,10 +753,10 @@ export function renderCampaignComposer(canvas) {
     const waitingSummary = () => {
       const onlyLeft = w.not_tried + w.sending === 0;
       const head = onlyLeft
-        ? (waitingTotal === 1 ? "Only 1 person is left." : `Only ${fmtNum(waitingTotal)} people are left.`)
+        ? (waitingTotal === 1 ? "1 person has not got it yet." : `${fmtNum(waitingTotal)} people have not got it yet.`)
         : (waitingTotal === 1 ? "1 person will be tried again." : `${fmtNum(waitingTotal)} people will be tried again.`);
       const reasons = [
-        w.busy ? [w.busy, "The mail server refuses them for now: the mailbox is full, or the server's quota is used up. Tried again about every half hour."] : null,
+        w.busy ? [w.busy, `The mail server refuses ${w.busy === 1 ? "this mail" : "these mails"} for now: the mailbox is full, or the server's quota is used up. Tried again about every half hour.`] : null,
         w.limited ? [w.limited, "The mail service took nothing: it refuses the key, its quota is used up, or it cannot be reached. Tried again in every run."] : null,
         w.uncertain ? [w.uncertain, "The mail service gave no clear answer. Tried again for up to 23 hours, then counted as failed."] : null,
       ].filter(Boolean);
@@ -765,11 +765,12 @@ export function renderCampaignComposer(canvas) {
       const periodQs = ageDays > 30 ? "&period=90d" : ageDays > 7 ? "&period=30d" : "";
       const seeWhoHref = href("email", "messages", state.projectId, `?campaign=${encodeURIComponent(c.id)}&state=failed${periodQs}`);
       const showConn = w.limited > 0 && state.instanceNav?.includes("connections");
-      return el("div", { class: "stack-sm" },
+      return el("div", { class: "kv-text" },
         el("p", {}, head),
         ...reasons.map(([n, text]) => el("p", { class: "prose-note" }, multi ? `${fmtNum(n)}: ${text}` : text)),
         el("p", { class: "prose-note" }, `First tried ${fmtWhen(w.since)}, last tried ${fmtWhen(w.last_try)}.`),
-        onlyLeft ? el("p", { class: "prose-note" }, "If you do not want to wait, cancel the campaign. They then do not get it.") : null,
+        onlyLeft ? el("p", { class: "prose-note" }, "If you do not want to wait, cancel the campaign. Whoever still waits then does not get it.") : null,
+        el("p", { class: "prose-note" }, "The list under See who shows their last try as failed. They have not been given up."),
         el("div", { class: "btn-group" },
           el("a", { class: "btn-link", href: seeWhoHref }, "See who"),
           showConn ? el("a", { class: "btn-link", href: ihref("connections") }, "Connections") : null,

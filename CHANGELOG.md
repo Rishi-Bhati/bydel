@@ -51,7 +51,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Newsletters that only wait for a full mailbox no longer hold up new ones.
 - A run that reaches Cloudflare's limit of 50 outside calls no longer marks people as failed.
 - Cancelled campaigns that had already been queued now show their sent / total counts instead of an estimate in the campaign list.
-- Stalled campaigns in **Email → Problems** now list campaigns open for over a week from which no mail went out in the last 7 days, since the timer now updates `updated_at` on every visit.
+- Stalled campaigns in **Email → Problems** now list campaigns open for over a week from which no mail went out in the last 7 days, with their subject and project name, since the timer now updates `updated_at` on every visit.
 - Removed duplicate "(optional)" and "(required for webhooks)" wording from Amazon SES connection field labels.
 - A newsletter no longer ends as sent while somebody still waits after a very slow request, and a mail that went out is written down even if another run touched it meanwhile, so that person is not mailed again.
 - A database error while the results of a round are saved no longer counts its mails twice towards the daily limits.

@@ -631,6 +631,9 @@ describe("9.1 Send windows & scheduled campaigns", () => {
     expect(ids).toContain("stalled-8d");
     expect(ids).not.toContain("active-8d");
     expect(ids).not.toContain("future-sched");
-    expect(probs.stalled_campaigns.find((s) => s.campaign_id === "stalled-8d")?.open_since).toBe(eightDaysAgo);
+    const stalled = probs.stalled_campaigns.find((s) => s.campaign_id === "stalled-8d");
+    expect(stalled).toMatchObject({ open_since: eightDaysAgo, subject: "Stalled" });
+    const project = await env.DB.prepare("SELECT name FROM projects WHERE id = ?").bind(pid).first<{ name: string }>();
+    expect(stalled?.project_name).toBe(project?.name);
   });
 });
