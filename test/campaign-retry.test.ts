@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:test";
 import { clearTestAdapters, registerTestAdapter } from "../src/adapters/registry";
+import { postmarkAdapter } from "../src/adapters/postmark";
 import { resendAdapter } from "../src/adapters/resend";
 import { mapUnsentError } from "../src/adapters/unsent/map";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
@@ -134,11 +135,11 @@ async function oldRound(people: number, at: string, error = "unreachable: x"): P
 }
 
 /** The real Resend adapter in front of `provider`. `answer` may reply in its place. */
-function resendInFrontOf(provider: Provider, answer: () => Response | undefined = () => undefined): void {
+function resendInFrontOf(provider: Provider, answer: (to: string[]) => Response | undefined = () => undefined): void {
   const fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
-    const instead = answer();
-    if (instead) return instead;
     const mails = [JSON.parse(String(init!.body))].flat() as { to: string | string[] }[];
+    const instead = answer(mails.map((m) => [m.to].flat()[0]!));
+    if (instead) return instead;
     const res = provider.take(
       new Headers(init!.headers).get("Idempotency-Key") ?? undefined,
       mails.map((m) => ({ to: [m.to].flat()[0]!, idempotency_key: "x" }) as OutgoingMessage),
@@ -153,6 +154,23 @@ function resendInFrontOf(provider: Provider, answer: () => Response | undefined 
     kind: "fake-retry",
     sendBatch: (conn, msgs, opts) =>
       resendAdapter.sendBatch!({ ...conn, secrets: { api_key: "re_test" }, fetch }, msgs, opts),
+  });
+}
+
+/** The real Postmark adapter in front of `provider`, which knows no keys. `answer` may reply in its place. */
+function postmarkInFrontOf(provider: Provider, answer: (to: string[]) => Response | undefined): void {
+  const fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const to = (JSON.parse(String(init!.body)) as { To: string }[]).map((m) => m.To);
+    const instead = answer(to);
+    if (instead) return instead;
+    provider.take(undefined, to.map((address) => ({ to: address }) as OutgoingMessage));
+    return Response.json(to.map((address) => ({ ErrorCode: 0, MessageID: `p-${address}` })));
+  }) as typeof globalThis.fetch;
+  clearTestAdapters();
+  registerTestAdapter({
+    ...postmarkAdapter,
+    kind: "fake-retry",
+    sendBatch: (conn, msgs) => postmarkAdapter.sendBatch!({ ...conn, secrets: { server_token: "t" }, fetch }, msgs),
   });
 }
 
@@ -737,6 +755,139 @@ describe("campaign retries", () => {
     expect(provider.mailbox).toHaveLength(60);
     expect(new Set(provider.mailbox).size).toBe(60);
     expect(await people()).toEqual({ handed: 60 });
+  });
+
+  // One bad address is enough for a provider to refuse a whole batch, and its answer does not say which.
+  const badAddress = (name: string) =>
+    name === "Resend"
+      ? Response.json({ name: "validation_error", message: "Invalid `to` field." }, { status: 422 })
+      : Response.json({ ErrorCode: 300, Message: "Invalid 'To' address: 'x'." }, { status: 422 });
+  const inFrontOf = { Resend: resendInFrontOf, Postmark: postmarkInFrontOf };
+  const suppressed = async () =>
+    (await env.DB.prepare("SELECT email FROM suppressions ORDER BY email").all<{ email: string }>()).results.map((r) => r.email);
+
+  it.each(["Resend", "Postmark"] as const)("one bad address in a batch costs only that address the mail: %s", async (name) => {
+    const provider = new Provider();
+    await connect({ batchSize: 100 }, () => []);
+    inFrontOf[name](provider, (to) => (to.includes(mail(7)) ? badAddress(name) : undefined));
+    await seedCampaign(50);
+    await rounds(8);
+    expect([...provider.mailbox].sort()).toEqual(
+      Array.from({ length: 50 }, (_, i) => mail(i)).filter((address) => address !== mail(7)).sort(),
+    );
+    expect(await people()).toEqual({ handed: 49, failed: 1 });
+    expect(await suppressed()).toEqual([mail(7)]);
+    expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("sent");
+    await expectStatsToMatch();
+  });
+
+  it.each(["Resend", "Postmark"] as const)("a provider that refuses everybody blocks nobody, and the newsletter ends: %s", async (name) => {
+    const provider = new Provider();
+    await connect({ batchSize: 100 }, () => [], 200);
+    let asked: number[] = [];
+    inFrontOf[name](provider, (to) => {
+      asked.push(to.length);
+      return Response.json({ name: "validation_error", message: "Invalid `from` field.", ErrorCode: 300, Message: "Invalid 'From' address." }, { status: 422 });
+    });
+    await seedCampaign(60);
+    let last = "";
+    for (let i = 0; i < 8 && last !== "sent"; i++) {
+      asked = [];
+      last = (await round()).status;
+      // Cloudflare's free plan allows a run 50 requests, those to the database aside.
+      expect(asked.filter((n) => n === 1).length).toBeLessThanOrEqual(25);
+    }
+    expect(last).toBe("sent");
+    expect(await people()).toEqual({ failed: 60 });
+    expect(await suppressed()).toEqual([]);
+    expect(provider.mailbox).toEqual([]);
+    await expectStatsToMatch();
+  });
+
+  it("a batch refused after a lost reply is not split, and nobody in it is blocked", async () => {
+    const provider = new Provider();
+    let mode: "lose" | "refuse" = "lose";
+    await connect({ batchSize: 100 }, () => []);
+    resendInFrontOf(provider, (to) => {
+      if (mode === "refuse") return badAddress("Resend");
+      provider.take(undefined, to.map((address) => ({ to: address }) as OutgoingMessage));
+      return new Response("", { status: 502 });
+    });
+    await seedCampaign(20);
+    await round();
+    mode = "refuse";
+    await rounds(4);
+    expect(provider.mailbox).toHaveLength(20);
+    expect(await people()).toEqual({ failed: 20 });
+    expect(await suppressed()).toEqual([]);
+    await expectStatsToMatch();
+  });
+
+  it("people of a refused batch stay on their own while the quota is used up, and a lost reply is repeated under its key", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const provider = new Provider();
+    let mode: "work" | "quota" | "lose" = "work";
+    await connect({ batchSize: 100 }, (msgs, key) => {
+      if (mode === "quota") return msgs.map(() => quotaUsedUp);
+      if (msgs.some((m) => m.to === mail(3))) {
+        return msgs.map(() => ({ ok: false, code: "validation_error", retryable: false, permanent_recipient_failure: true, whole_request: true }));
+      }
+      const res = provider.take(key, msgs);
+      return mode === "lose" ? msgs.map(() => down) : res;
+    });
+    await seedCampaign(10);
+    await round();
+    mode = "quota";
+    for (let hour = 1; hour < 60; hour += 10) {
+      vi.setSystemTime(start + hour * HOUR);
+      await round();
+    }
+    mode = "lose";
+    vi.setSystemTime(start + 61 * HOUR);
+    await round();
+    mode = "work";
+    for (let i = 0; i < 4 && (await people()).queued; i++) {
+      vi.setSystemTime(start + 62 * HOUR + i * 60_000);
+      await round();
+    }
+    expect(provider.requests.every((r) => r.to.length === 1)).toBe(true);
+    expect(provider.mailbox).toHaveLength(9);
+    expect(new Set(provider.mailbox).size).toBe(9);
+    expect(await people()).toEqual({ handed: 9, failed: 1 });
+    expect(await suppressed()).toEqual([mail(3)]);
+    await expectStatsToMatch();
+  });
+
+  it("mailing one by one after a refused batch keeps to the time of a round and to the daily cap", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T06:00:00Z"));
+    const provider = new Provider();
+    await connect({ batchSize: 100 }, () => []);
+    resendInFrontOf(provider, (to) => {
+      vi.setSystemTime(Date.now() + 20_000);
+      return to.includes(mail(0)) ? badAddress("Resend") : undefined;
+    });
+    await seedCampaign(20);
+    expect(await round()).toMatchObject({ attempted: 20, sent: 0, remaining: 20, status: "sending" });
+    // 20 of these are kept for urgent mail, so 12 are left for the newsletter.
+    await setInstanceDefault(env, "daily_cap", "32");
+    const perRound: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const before = provider.mailbox.length;
+      const began = Date.now();
+      await round();
+      perRound.push(provider.mailbox.length - before);
+      expect(Date.now() - began).toBeLessThan(150_000);
+    }
+    expect(perRound[0]).toBeGreaterThan(3);
+    expect(provider.mailbox).toHaveLength(12);
+    vi.setSystemTime(new Date("2026-12-21T06:00:00Z"));
+    for (let i = 0; i < 6 && (await people()).queued; i++) await round();
+    expect(provider.mailbox).toHaveLength(19);
+    expect(new Set(provider.mailbox).size).toBe(19);
+    expect(await people()).toEqual({ handed: 19, failed: 1 });
+    await expectStatsToMatch();
   });
 
   it("recovery leaves somebody alone who has a newer message", async () => {

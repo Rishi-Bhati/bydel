@@ -351,7 +351,7 @@ async function sendBatch(
 
     if (!res.ok) {
       const errBody = await readJson<ResendErrorBody>(res);
-      const failure = mapResendError(res.status, errBody);
+      const failure: SendResult = { ...mapResendError(res.status, errBody), whole_request: true };
       for (let j = 0; j < chunk.length; j++) results.push({ ...failure });
       continue;
     }

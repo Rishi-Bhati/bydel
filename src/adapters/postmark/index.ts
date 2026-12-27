@@ -425,7 +425,7 @@ async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<Sen
 
     if (!res.ok) {
       const errBody = await readJson<PostmarkSendResponse>(res);
-      const failure = mapPostmarkSendResponse(res.status, errBody);
+      const failure: SendResult = { ...mapPostmarkSendResponse(res.status, errBody), whole_request: true };
       for (let j = 0; j < chunk.length; j++) results.push({ ...failure });
       continue;
     }

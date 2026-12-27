@@ -102,6 +102,8 @@ export interface SendResult {
   permanent_recipient_failure?: boolean;
   /** True when the service already took other content under this idempotency key: this mail must not go out again. */
   already_accepted?: boolean;
+  /** From `sendBatch`: the service refused the request as a whole, so this says nothing about this one mail. */
+  whole_request?: boolean;
 }
 
 export type MessageState = "handed" | "sent" | "delivered" | "bounced" | "complained" | "failed" | "deferred";

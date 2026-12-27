@@ -69,8 +69,13 @@ const MAX_ROUND_SEND_MS = 2 * 60_000;
 const SINGLES_PER_CLAIM = 25;
 /** How long a repeated batch that needs a round of its own waits while others can be mailed. */
 const BIG_BATCH_WAIT_MS = 10 * 60_000;
+/**
+ * The provider refused a batch as a whole. One bad address is enough for that, and the answer does not say which, so these
+ * people are mailed one by one from then on.
+ */
+const BATCH_REFUSED = "batch_refused";
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
-const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited"]);
+const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited", BATCH_REFUSED]);
 const LAST_TRY = "; last try: ";
 
 /**
@@ -82,9 +87,13 @@ function neverTaken(error: string | null): boolean {
   return NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
 }
 
+const goesAlone = (retry: CampaignRetryState | null) => Boolean(retry?.error?.startsWith(BATCH_REFUSED));
+
 /** The error to keep. A refusal does not make an earlier try certain, so that one stays in front (see `neverTaken`). */
 function errorAfter(before: CampaignRetryState | null, error: string, certain: boolean): string {
-  if (!before || !certain || neverTaken(before.error)) return error;
+  if (!before || !certain) return error;
+  // Who has to be mailed alone stays so until the provider says yes or no to this one mail.
+  if (neverTaken(before.error) && !(goesAlone(before) && neverTaken(error))) return error;
   return `${(before.error ?? "unknown").split(LAST_TRY)[0]}${LAST_TRY}${error}`;
 }
 
@@ -626,8 +635,11 @@ export function pickCampaignRound(
   const share = Math.max(Math.floor(limit / 2), limit - fresh.length);
   let room = share;
   const retryBatches: CampaignBatchCandidate[][] = [];
+  let alone = 0;
   for (const batch of batches) {
     if (batch.length > room) continue;
+    // A request each: not more than a run may make on the smallest plan.
+    if (goesAlone(batch[0]!.retry) && ++alone > SINGLES_PER_CLAIM) continue;
     retryBatches.push(batch);
     room -= batch.length;
   }
@@ -973,13 +985,19 @@ export async function sendCampaignBatch(
   if (!useBatches) {
     for (const item of [...freshItems, ...retryItems]) requests.push({ items: [item] });
   } else if (!wholeBatches) {
-    const items = [...freshItems, ...retryItems];
+    const items = [...freshItems, ...retryItems.filter((item) => !goesAlone(item.retry))];
     for (let i = 0; i < items.length; i += batchSize) requests.push({ items: items.slice(i, i + batchSize) });
+    for (const item of retryItems) if (goesAlone(item.retry)) requests.push({ items: [item] });
   } else {
     // At most half a round per batch, so that a repeat fits next to first tries.
     const size = Math.max(1, Math.min(batchSize, Math.floor(limit / 2)));
     const refusedItems = retryItems.filter((item) => neverTaken(item.retry!.error));
-    for (const free of [freshItems, refusedItems]) {
+    const parts = [
+      { free: freshItems, size },
+      { free: refusedItems.filter((item) => !goesAlone(item.retry)), size },
+      { free: refusedItems.filter((item) => goesAlone(item.retry)), size: 1 },
+    ];
+    for (const { free, size } of parts) {
       for (let i = 0; i < free.length; i += size) {
         const items = free.slice(i, i + size);
         const key = `${buildIdempotencyKey(instanceId, projectId, campaign.category_id, uuid())}:batch`;
@@ -1061,7 +1079,9 @@ export async function sendCampaignBatch(
     const toSend = chunk.flatMap((request) => request.items);
 
     const results: AdapterSendResult[] = [];
-    for (const { key, items } of chunk) {
+    /** Per result: how a batch of more than one person was refused as a whole. */
+    const refusedBatch: ("new" | "repeat" | null)[] = [];
+    for (const { key, items, repeat } of chunk) {
       if (outOfTime()) break;
       let part: AdapterSendResult[];
       try {
@@ -1080,6 +1100,9 @@ export async function sendCampaignBatch(
         (_, j) => part[j] ?? { ok: false, code: "missing_batch_result", message: "No result returned", retryable: true },
       );
       results.push(...answers);
+      for (const res of answers) {
+        refusedBatch.push(items.length > 1 && !res.ok && res.whole_request ? (repeat ? "repeat" : "new") : null);
+      }
       for (const res of answers) failuresInARow = !res.ok && res.retryable ? failuresInARow + 1 : 0;
       // Provider down, or it refuses the key: the others keep their place instead of failing too.
       const wholeBatchDown = items.length > 1 && failuresInARow >= items.length;
@@ -1132,11 +1155,14 @@ export async function sendCampaignBatch(
         }
       } else {
         failed += 1;
-        const errStr = [res.code, res.message].filter(Boolean).join(": ") || "send_failed";
+        let errStr = [res.code, res.message].filter(Boolean).join(": ") || "send_failed";
+        // A repeated batch cannot be split: an earlier try may have arrived. Those people become `failed`.
+        const nowAlone =
+          refusedBatch[i] === "new" && !res.retryable && !res.already_accepted && !neverTaken(res.code ?? null);
+        if (nowAlone) errStr = `${BATCH_REFUSED}: ${errStr}`;
         // The first try went through after all, its reply got lost. Do not send again (7.6).
         const takenBefore = Boolean(res.already_accepted && item.retry);
-        const canRetry =
-          NOT_TAKEN_CODES.has(res.code ?? "") || (Boolean(res.retryable) && target.adapter.capabilities.idempotency);
+        const canRetry = neverTaken(errStr) || (Boolean(res.retryable) && target.adapter.capabilities.idempotency);
         outcomes.push({
           messageId: item.messageId,
           subscriberId: item.subscriberId,
@@ -1146,7 +1172,7 @@ export async function sendCampaignBatch(
           remoteId: null,
           error: errorAfter(item.retry, errStr, !res.retryable || neverTaken(errStr)),
         });
-        if (res.permanent_recipient_failure) permanentFailEmails.push(item.to);
+        if (res.permanent_recipient_failure && !refusedBatch[i]) permanentFailEmails.push(item.to);
       }
     }
 
