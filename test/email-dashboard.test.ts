@@ -434,4 +434,164 @@ describe("H17 email dashboard API", () => {
     expect(figures.failed).toBeGreaterThan(40_000);
     expect(elapsed).toBeLessThan(200);
   }, 300_000);
+
+  // T17
+  it("T17: campaign waiting counts busy, limited, uncertain, mixed, returns null for draft/sent, and leaks no PII or raw codes", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const a = ctx.fixture.projectA;
+    const mkCamp = async (id: string, status: string) => {
+      const at = iso(10);
+      await env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES (?, ?, 'updates', 'Wait test', '', 'Hi', 'all', ?, 8, ?, ?, ?)`,
+      ).bind(a, id, status, at, at, at).run();
+    };
+    const mkRec = async (campId: string, subId: string, msgId: string | null, status: string, error: string | null, createdH: number, updatedH: number) => {
+      const email = `secret-${subId}@example.com`;
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method, consent_source, confirmed_at, consent_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'subscribed', 'stable', 'website', 'website', 'double_opt_in', 'website', ?, ?, ?, ?)`,
+      ).bind(a, subId, email, iso(48), iso(48), iso(48), iso(48)).run();
+      if (msgId) {
+        await env.DB.prepare(
+          `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+             idempotency_key, status, error, attempts, to_address, to_domain, subject, created_at, updated_at)
+           VALUES (?, ?, 'updates', ?, ?, 'news', 'outbox-default', ?, ?, ?, 1, ?, 'example.com', 'Wait test', ?, ?)`,
+        ).bind(msgId, a, campId, subId, `k-${msgId}`, status, error, email, iso(createdH), iso(updatedH)).run();
+      }
+      await env.DB.prepare(
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status, message_id)
+         VALUES (?, ?, ?, 'queued', ?)`,
+      ).bind(a, campId, subId, msgId).run();
+    };
+
+    const mixedId = "77777777-1111-4111-8111-111111111111";
+    await mkCamp(mixedId, "sending");
+    await mkRec(mixedId, "w-untried", null, "queued", null, 0, 0);
+    await mkRec(mixedId, "w-sending", "m-sending", "sending", null, 1, 1);
+    await mkRec(mixedId, "w-busy", "m-busy", "failed", "recipient_busy: 452 mailbox full at mail.secret.example.com", 20, 2);
+    await mkRec(mixedId, "w-rate", "m-rate", "failed", "rate_limited: quota used up", 10, 3);
+    await mkRec(mixedId, "w-cred", "m-cred", "failed", "bad_credentials: invalid key", 9, 4);
+    await mkRec(mixedId, "w-batch", "m-batch", "failed", "batch_refused: rejected", 8, 5);
+    await mkRec(mixedId, "w-conn", "m-conn", "failed", "not_connected: dropped", 7, 1);
+    await mkRec(mixedId, "w-unc", "m-unc", "failed", "timeout: no reply from server", 15, 6);
+
+    const draftId = "77777777-2222-4222-8222-222222222222";
+    const sentId = "77777777-3333-4333-8333-333333333333";
+    await mkCamp(draftId, "draft");
+    await mkCamp(sentId, "sent");
+
+    const res = await ctx.adminFetch(`/api/admin/projects/${a}/campaigns/${mixedId}`);
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    const body = JSON.parse(raw) as { waiting: Record<string, unknown> };
+    expect(body.waiting).toEqual({
+      not_tried: 1,
+      sending: 1,
+      busy: 1,
+      limited: 4,
+      uncertain: 1,
+      since: iso(20),
+      last_try: iso(1),
+    });
+    expect(raw).not.toContain("secret-w-");
+    expect(raw).not.toContain("mailbox full");
+    expect(raw).not.toContain("recipient_busy");
+    expect(raw).not.toContain("not_connected");
+
+    // Both draft and sent return waiting: null.
+    for (const id of [draftId, sentId]) {
+      const r = await ctx.adminFetch(`/api/admin/projects/${a}/campaigns/${id}`);
+      expect(r.status).toBe(200);
+      expect(((await r.json()) as { waiting: unknown }).waiting).toBeNull();
+    }
+
+    // Legacy detail endpoint operates on project 'default'; verify it returns the same waiting summary.
+    const legId = "77777777-9999-4999-8999-999999999999";
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES ('default', ?, 'updates', 'Legacy wait', '', 'Hi', 'all', 'sending', 1, ?, ?, ?)`,
+      ).bind(legId, iso(10), iso(10), iso(10)),
+      env.DB.prepare(
+        `INSERT INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method, consent_source, confirmed_at, consent_at, created_at, updated_at)
+         VALUES ('default', 'leg-sub', 'leg-secret@example.com', 'subscribed', 'stable', 'website', 'website', 'double_opt_in', 'website', ?, ?, ?, ?)`,
+      ).bind(iso(48), iso(48), iso(48), iso(48)),
+      env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+           idempotency_key, status, error, attempts, to_address, to_domain, subject, created_at, updated_at)
+         VALUES ('leg-msg', 'default', 'updates', ?, 'leg-sub', 'default', 'outbox-default', 'k-leg-msg', 'failed', 'recipient_busy: full', 1, 'leg-secret@example.com', 'example.com', 'Legacy wait', ?, ?)`,
+      ).bind(legId, iso(10), iso(1)),
+      env.DB.prepare(
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status, message_id)
+         VALUES ('default', ?, 'leg-sub', 'queued', 'leg-msg')`,
+      ).bind(legId),
+    ]);
+    const legacy = await ctx.adminFetch(`/api/admin/campaigns/${legId}`);
+    expect(legacy.status).toBe(200);
+    const legRaw = await legacy.text();
+    expect(JSON.parse(legRaw).waiting).toEqual({
+      not_tried: 0,
+      sending: 0,
+      busy: 1,
+      limited: 0,
+      uncertain: 0,
+      since: iso(10),
+      last_try: iso(1),
+    });
+    expect(legRaw).not.toContain("leg-secret");
+    expect(legRaw).not.toContain("recipient_busy");
+  });
+
+  // T19
+  it("T19: cancelled campaign keeps its real total when queued before cancel, and estimates when cancelled as draft", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const a = ctx.fixture.projectA;
+    const at = iso(2);
+    const afterQueue = "77777777-4444-4444-8444-444444444444";
+    const beforeQueue = "77777777-5555-4555-8555-555555555555";
+    const legAfter = "77777777-6666-4666-8666-666666666666";
+    const legBefore = "77777777-7777-4777-8777-777777777777";
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, sent_count, created_at, updated_at)
+         VALUES (?, ?, 'updates', 'Cancelled after 9/10', '', 'Hi', 'all', 'cancelled', 10, 9, ?, ?)`,
+      ).bind(a, afterQueue, at, at),
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, sent_count, created_at, updated_at)
+         VALUES (?, ?, 'updates', 'Cancelled before queue', '', 'Hi', 'all', 'cancelled', 0, 0, ?, ?)`,
+      ).bind(a, beforeQueue, at, at),
+      env.DB.prepare(
+        `INSERT INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method, consent_source, confirmed_at, consent_at, created_at, updated_at)
+         VALUES ('default', 'leg-est-sub', 'leg-est@example.com', 'subscribed', 'stable', 'website', 'website', 'double_opt_in', 'website', ?, ?, ?, ?)`,
+      ).bind(at, at, at, at),
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, sent_count, created_at, updated_at)
+         VALUES ('default', ?, 'updates', 'Legacy cancelled after 9/10', '', 'Hi', 'all', 'cancelled', 10, 9, ?, ?)`,
+      ).bind(legAfter, at, at),
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, sent_count, created_at, updated_at)
+         VALUES ('default', ?, 'updates', 'Legacy cancelled before queue', '', 'Hi', 'all', 'cancelled', 0, 0, ?, ?)`,
+      ).bind(legBefore, at, at),
+    ]);
+
+    const res = await ctx.adminFetch(`/api/admin/projects/${a}/campaigns`);
+    expect(res.status).toBe(200);
+    const rows = ((await res.json()) as { rows: { id: string; estimated: number; total: number; sent_count: number }[] }).rows;
+    const rowAfter = rows.find((r) => r.id === afterQueue)!;
+    const rowBefore = rows.find((r) => r.id === beforeQueue)!;
+    expect(rowAfter.estimated).toBe(10);
+    expect(rowAfter.sent_count).toBe(9);
+    expect(rowAfter.total).toBe(10);
+    // Project A has 1 seeded confirmed subscriber -> estimate is 1, not 0.
+    expect(rowBefore.total).toBe(0);
+    expect(rowBefore.estimated).toBeGreaterThan(0);
+
+    // Same on legacy list endpoint (project 'default').
+    const leg = await ctx.adminFetch(`/api/admin/campaigns`);
+    expect(leg.status).toBe(200);
+    const legRows = ((await leg.json()) as { rows: { id: string; estimated: number }[] }).rows;
+    expect(legRows.find((r) => r.id === legAfter)!.estimated).toBe(10);
+    expect(legRows.find((r) => r.id === legBefore)!.estimated).toBeGreaterThan(0);
+  });
 });

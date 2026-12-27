@@ -101,6 +101,55 @@ export interface OutboxInsert {
 const CAMPAIGN_SELECT = `project_id, id, category_id, layout_id, subject, preview, body_md, audience, platform,
   status, total, sent_count, failed_count, queued_at, sent_at, scheduled_at, source_url, idempotency_key, created_at, updated_at`;
 
+export interface CampaignWaitingRow {
+  code: string;
+  n: number;
+  since: string | null;
+  last_try: string | null;
+}
+
+export interface CampaignWaitingSummary {
+  not_tried: number;
+  sending: number;
+  busy: number;
+  limited: number;
+  uncertain: number;
+  since: string | null;
+  last_try: string | null;
+}
+
+const LIMITED_WAITING_CODES = new Set(["rate_limited", "bad_credentials", "batch_refused", "not_connected"]);
+
+/**
+ * Group raw waiting recipient codes into user-facing buckets without exposing raw error codes, server answers,
+ * names, or email addresses. `since` and `last_try` cover only busy, limited, and uncertain recipients.
+ */
+export function summarizeCampaignWaiting(rows: CampaignWaitingRow[]): CampaignWaitingSummary {
+  const summary: CampaignWaitingSummary = {
+    not_tried: 0,
+    sending: 0,
+    busy: 0,
+    limited: 0,
+    uncertain: 0,
+    since: null,
+    last_try: null,
+  };
+  for (const row of rows) {
+    if (row.code === "not_tried") {
+      summary.not_tried += row.n;
+    } else if (row.code === "sending") {
+      summary.sending += row.n;
+    } else {
+      if (row.code === "recipient_busy") summary.busy += row.n;
+      else if (LIMITED_WAITING_CODES.has(row.code)) summary.limited += row.n;
+      else summary.uncertain += row.n;
+      if (row.since && (summary.since === null || row.since < summary.since)) summary.since = row.since;
+      if (row.last_try && (summary.last_try === null || row.last_try > summary.last_try)) summary.last_try = row.last_try;
+    }
+  }
+  return summary;
+}
+
 export function scope(env: Env, projectId: string) {
   const db = env.DB;
 
@@ -1959,6 +2008,19 @@ export function scope(env: Env, projectId: string) {
       return all<{ status: string; n: number }>(
         `SELECT status, COUNT(*) AS n FROM campaign_recipients
          WHERE project_id = ? AND campaign_id = ? GROUP BY status`,
+        projectId,
+        campaignId,
+      );
+    },
+
+    getCampaignWaiting(campaignId: string): Promise<CampaignWaitingRow[]> {
+      return all<CampaignWaitingRow>(
+        `SELECT CASE WHEN m.id IS NULL THEN 'not_tried' WHEN m.status = 'sending' THEN 'sending'
+             WHEN instr(m.error, ':') > 0 THEN substr(m.error, 1, instr(m.error, ':') - 1)
+             ELSE COALESCE(m.error, 'unknown') END AS code,
+           COUNT(*) AS n, MIN(m.created_at) AS since, MAX(m.updated_at) AS last_try
+         FROM campaign_recipients r LEFT JOIN messages m ON m.id = r.message_id
+         WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued' GROUP BY 1`,
         projectId,
         campaignId,
       );

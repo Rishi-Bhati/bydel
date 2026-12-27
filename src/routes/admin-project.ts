@@ -26,6 +26,7 @@ import {
   removeProjectHost,
   replaceProjectHosts,
   scope,
+  summarizeCampaignWaiting,
   updateProject,
   type CampaignRow,
   type CategoryType,
@@ -1623,7 +1624,7 @@ async function projectCampaignList(env: Env, db: ProjectScope, url: URL): Promis
     out.push({
       ...r,
       estimated:
-        r.status === "draft" || r.status === "cancelled"
+        r.status === "draft" || (r.status === "cancelled" && r.total === 0)
           ? await estimate(env, r.audience, r.platform, db.projectId)
           : r.total,
     });
@@ -1688,8 +1689,10 @@ async function createProjectCampaign(request: Request, db: ProjectScope): Promis
 async function getProjectCampaign(env: Env, db: ProjectScope, id: string): Promise<Response> {
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
-  const [breakdown, estimated, resolved] = await Promise.all([
+  const open = row.status === "queued" || row.status === "sending";
+  const [breakdown, waitingRows, estimated, resolved] = await Promise.all([
     db.getCampaignBreakdown(id),
+    open ? db.getCampaignWaiting(id) : Promise.resolve(null),
     estimate(env, row.audience, row.platform, db.projectId),
     resolveEmailConfig(env, db.projectId, row.category_id, { campaignLayoutId: row.layout_id }),
   ]);
@@ -1697,6 +1700,7 @@ async function getProjectCampaign(env: Env, db: ProjectScope, id: string): Promi
     ok: true,
     campaign: { ...row, estimated },
     breakdown,
+    waiting: waitingRows ? summarizeCampaignWaiting(waitingRows) : null,
     resolved: summarizeResolvedConfig(resolved),
     ...(resolved.categoryType === "important" ? { warning: IMPORTANT_WARNING_TEXT } : {}),
   });

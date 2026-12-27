@@ -13,6 +13,7 @@ import {
   fmtWhen,
   hasReleaseCategories,
   href,
+  ihref,
   markDirty,
   clearDirty,
   navigate,
@@ -524,7 +525,7 @@ export function renderCampaignsList(canvas) {
     ["Category", false, (c) => el("span", { class: "cell-mono" }, catLabel(c.category_id))],
     ...(releaseMode ? [["Audience", false, (c) => el("span", { class: "cell-mono" }, `${audienceLabel(c.audience)}${c.platform ? ` · ${c.platform}` : ""}`)]] : []),
     ["Status", false, (c) => tag(c.status, c.status)],
-    ["Sent / total", true, (c) => (c.status === "draft" || c.status === "cancelled" ? `~${fmtNum(c.estimated)} est.` : `${fmtNum(c.sent_count)} / ${fmtNum(c.total)}${c.failed_count ? ` (${c.failed_count} failed)` : ""}`)],
+    ["Sent / total", true, (c) => (c.status === "draft" || (c.status === "cancelled" && !c.total) ? `~${fmtNum(c.estimated)} est.` : `${fmtNum(c.sent_count)} / ${fmtNum(c.total)}${c.failed_count ? ` (${c.failed_count} failed)` : ""}`)],
     ["Created", true, (c) => fmtWhen(c.created_at)],
     ["Sent", true, (c) => (c.sent_at ? fmtWhen(c.sent_at) : c.scheduled_at ? `sched. ${fmtWhen(c.scheduled_at)}` : el("span", { class: "cell-muted" }, "not sent"))],
   ];
@@ -747,6 +748,34 @@ export function renderCampaignComposer(canvas) {
     const rt = state.instance?.runtime;
     const capNote = rt ? `${rt.sentToday} / ${rt.dailyLimit} sent today${rt.sentToday >= rt.dailyLimit ? ". Next batch tomorrow." : ""}` : "Batches obey the daily send limit.";
     const bk = (comp.breakdown || []).map((b) => `${b.status} ${fmtNum(b.n)}`).join(" · ");
+    const w = comp.waiting;
+    const waitingTotal = w ? w.busy + w.limited + w.uncertain : 0;
+    const waitingSummary = () => {
+      const onlyLeft = w.not_tried + w.sending === 0;
+      const head = onlyLeft
+        ? (waitingTotal === 1 ? "Only 1 person is left." : `Only ${fmtNum(waitingTotal)} people are left.`)
+        : (waitingTotal === 1 ? "1 person will be tried again." : `${fmtNum(waitingTotal)} people will be tried again.`);
+      const reasons = [
+        w.busy ? [w.busy, "The mail server refuses them for now: the mailbox is full, or the server's quota is used up. Tried again about every half hour."] : null,
+        w.limited ? [w.limited, "The mail service took nothing: it refuses the key, its quota is used up, or it cannot be reached. Tried again in every run."] : null,
+        w.uncertain ? [w.uncertain, "The mail service gave no clear answer. Tried again for up to 23 hours, then counted as failed."] : null,
+      ].filter(Boolean);
+      const multi = reasons.length > 1;
+      const ageDays = w.since ? (Date.now() - Date.parse(w.since)) / 86_400_000 : 0;
+      const periodQs = ageDays > 30 ? "&period=90d" : ageDays > 7 ? "&period=30d" : "";
+      const seeWhoHref = href("email", "messages", state.projectId, `?campaign=${encodeURIComponent(c.id)}&state=failed${periodQs}`);
+      const showConn = w.limited > 0 && state.instanceNav?.includes("connections");
+      return el("div", { class: "stack-sm" },
+        el("p", {}, head),
+        ...reasons.map(([n, text]) => el("p", { class: "prose-note" }, multi ? `${fmtNum(n)}: ${text}` : text)),
+        el("p", { class: "prose-note" }, `First tried ${fmtWhen(w.since)}, last tried ${fmtWhen(w.last_try)}.`),
+        onlyLeft ? el("p", { class: "prose-note" }, "If you do not want to wait, cancel the campaign. They then do not get it.") : null,
+        el("div", { class: "btn-group" },
+          el("a", { class: "btn-link", href: seeWhoHref }, "See who"),
+          showConn ? el("a", { class: "btn-link", href: ihref("connections") }, "Connections") : null,
+        ),
+      );
+    };
     canvas.appendChild(row("STATE", el("div", { class: "measure" },
       c.total ? barRows([{ label: "Sent", value: c.sent_count, tone: "ok", note: pct(c.sent_count, c.total) }, { label: "Failed", value: c.failed_count, tone: c.failed_count ? "wait" : "", note: pct(c.failed_count, c.total) }], { max: c.total, animate: false, label: "Progress" }) : null,
       kvList([
@@ -754,6 +783,7 @@ export function renderCampaignComposer(canvas) {
         c.scheduled_at ? ["Scheduled", fmtDateTime(c.scheduled_at)] : null,
         ["Progress", `${fmtNum(c.sent_count)} / ${fmtNum(c.total)} sent · ${fmtNum(c.failed_count)} failed`],
         bk ? ["Recipients", bk] : null,
+        waitingTotal > 0 ? ["Waiting for", waitingSummary()] : null,
         ["Daily cap", capNote],
       ], c.total ? "kv-spaced" : ""),
     ), { node: sendingNow ? "live" : "idle" }));
@@ -875,7 +905,7 @@ async function loadComposerLists() {
 export async function loadCampaignDetail(id) {
   await loadComposerLists();
   if (id === "new") {
-    local.composer = { data: { id: null, subject: "", preview: "", body_md: "", audience: "all", platform: null, status: "draft", category_id: "updates", layout_id: null, scheduled_at: null }, dirty: false, preview: null, breakdown: [], testResult: "", batchResult: "" };
+    local.composer = { data: { id: null, subject: "", preview: "", body_md: "", audience: "all", platform: null, status: "draft", category_id: "updates", layout_id: null, scheduled_at: null }, dirty: false, preview: null, breakdown: [], waiting: null, testResult: "", batchResult: "" };
     render();
     return;
   }
@@ -884,7 +914,7 @@ export async function loadCampaignDetail(id) {
   render();
   try {
     const res = await papi(`/campaigns/${id}`);
-    local.composer = { data: res.campaign, dirty: false, preview: samePreview, breakdown: res.breakdown || [], testResult: "", batchResult: "" };
+    local.composer = { data: res.campaign, dirty: false, preview: samePreview, breakdown: res.breakdown || [], waiting: res.waiting || null, testResult: "", batchResult: "" };
     render();
   } catch (err) { if (err.status !== 401) { local.composer = { error: err.code }; render(); } }
 }

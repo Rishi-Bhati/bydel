@@ -909,6 +909,16 @@ const SCOPE_CASES: Record<ScopeMethodName, (ctx: ClashContext) => Promise<void>>
     expect(await scopeB.getCampaignBreakdown(fixture.sharedCampaignId)).toEqual([{ status: "queued", n: 1 }]);
   },
 
+  async getCampaignWaiting({ fixture, scopeA, scopeB }) {
+    await scopeA.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeB.queueCampaignRecipients(fixture.sharedCampaignId, "all", null, T1);
+    await scopeA.markRecipientsSkipped(fixture.sharedCampaignId, [fixture.sharedSubscriberId]);
+    expect(await scopeA.getCampaignWaiting(fixture.sharedCampaignId)).toEqual([]);
+    expect(await scopeB.getCampaignWaiting(fixture.sharedCampaignId)).toEqual([
+      { code: "not_tried", n: 1, since: null, last_try: null },
+    ]);
+  },
+
   async insertOutbox({ fixture, scopeA, scopeB }) {
     await scopeA.insertOutbox([
       {
@@ -4656,5 +4666,71 @@ describe("9.1 clash suite: scheduled campaigns and send windows", () => {
     });
     expect(repeatDel.status).toBe(404);
     expect(((await repeatDel.json()) as { error: string }).error).toBe("not_found");
+  });
+
+  // T18
+  it("T18: two projects with the same campaign id keep waiting counts and stalled Problems isolated", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const { projectA, projectB } = ctx.fixture;
+    const sharedCamp = "66666666-6666-4666-8666-666666666666";
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES (?, ?, 'updates', 'Shared A', '', 'Hi', 'all', 'sending', 1, ?, ?, ?)`,
+      ).bind(projectA, sharedCamp, tenDaysAgo, tenDaysAgo, yesterday),
+      env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+           idempotency_key, status, error, attempts, to_address, to_domain, subject, created_at, updated_at)
+         VALUES ('m-clash-a', ?, 'updates', ?, NULL, 'news', 'outbox-default', 'k-clash-a', 'failed', 'recipient_busy: full', 1, 'a@example.com', 'example.com', 'Shared A', ?, ?)`,
+      ).bind(projectA, sharedCamp, tenDaysAgo, yesterday),
+      env.DB.prepare(
+        `INSERT INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method, consent_source, confirmed_at, consent_at, created_at, updated_at)
+         VALUES (?, 'clash-wait-a', 'a@example.com', 'subscribed', 'stable', 'website', 'website', 'double_opt_in', 'website', ?, ?, ?, ?)`,
+      ).bind(projectA, tenDaysAgo, tenDaysAgo, tenDaysAgo, tenDaysAgo),
+      env.DB.prepare(
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status, message_id)
+         VALUES (?, ?, 'clash-wait-a', 'queued', 'm-clash-a')`,
+      ).bind(projectA, sharedCamp),
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES (?, ?, 'updates', 'Shared B', '', 'Hi', 'all', 'sending', 1, ?, ?, ?)`,
+      ).bind(projectB, sharedCamp, tenDaysAgo, tenDaysAgo, yesterday),
+      env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+           idempotency_key, status, error, attempts, to_address, to_domain, subject, handed_at, created_at, updated_at)
+         VALUES ('m-clash-b', ?, 'updates', ?, NULL, 'news', 'outbox-default', 'k-clash-b', 'failed', 'rate_limited: quota', 1, 'b@example.com', 'example.com', 'Shared B', ?, ?, ?)`,
+      ).bind(projectB, sharedCamp, yesterday, yesterday, yesterday),
+      env.DB.prepare(
+        `INSERT INTO subscribers (project_id, id, email, status, channel, signup_build_channel, source, consent_method, consent_source, confirmed_at, consent_at, created_at, updated_at)
+         VALUES (?, 'clash-wait-b', 'b@example.com', 'subscribed', 'stable', 'website', 'website', 'double_opt_in', 'website', ?, ?, ?, ?)`,
+      ).bind(projectB, tenDaysAgo, tenDaysAgo, tenDaysAgo, tenDaysAgo),
+      env.DB.prepare(
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status, message_id)
+         VALUES (?, ?, 'clash-wait-b', 'queued', 'm-clash-b')`,
+      ).bind(projectB, sharedCamp),
+    ]);
+
+    const resA = await ctx.adminFetch(`/api/admin/projects/${projectA}/campaigns/${sharedCamp}`);
+    const resB = await ctx.adminFetch(`/api/admin/projects/${projectB}/campaigns/${sharedCamp}`);
+    const waitA = ((await resA.json()) as { waiting: { busy: number; limited: number } }).waiting;
+    const waitB = ((await resB.json()) as { waiting: { busy: number; limited: number } }).waiting;
+    expect(waitA.busy).toBe(1);
+    expect(waitA.limited).toBe(0);
+    expect(waitB.busy).toBe(0);
+    expect(waitB.limited).toBe(1);
+
+    // Problems: A is stalled (nothing handed in last 7 days); B handed a mail yesterday so B is not stalled.
+    const probsA = ((await (await ctx.adminFetch(`/api/admin/projects/${projectA}/email/problems`)).json()) as {
+      problems: { stalled_campaigns: { project_id: string; campaign_id: string; open_since: string }[] };
+    }).problems.stalled_campaigns;
+    const probsB = ((await (await ctx.adminFetch(`/api/admin/projects/${projectB}/email/problems`)).json()) as {
+      problems: { stalled_campaigns: { project_id: string; campaign_id: string }[] };
+    }).problems.stalled_campaigns;
+    expect(probsA.map((s) => `${s.project_id}:${s.campaign_id}`)).toContain(`${projectA}:${sharedCamp}`);
+    expect(probsA.map((s) => s.project_id)).not.toContain(projectB);
+    expect(probsB.map((s) => s.campaign_id)).not.toContain(sharedCamp);
   });
 });

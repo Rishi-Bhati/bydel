@@ -7,6 +7,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 
 ### Added
 - **Unsubscribe from inside an app**: `POST {p}/v1/unsubscribe` ends a sign-up with the `signup_token` that `/v1/subscribe` now returns to apps that send an `install_id`. It unsubscribes a confirmed address and withdraws an unconfirmed one, and cannot touch a subscription somebody else started. `@bydel/client` gets `unsubscribe()` and `canUnsubscribe()` (after 0.2.0, not on npm yet). Migration `0023_install_signups.sql`.
+- **Waiting reason on campaigns**: open campaigns now show how many recipients are waiting and why (`busy`, `limited`, `uncertain`) without exposing raw error codes, server answers, names, or addresses, with links to **See who** and (when relevant) **Connections**.
 - `elapsed_ms` on `/v1/subscribe`: how long a form was open, measured in the browser. The embed script sends it.
 - **Newsletter checkbox for products with their own sign-up and login**: a server-side API under `{p}/v1/subscribers` lets your backend subscribe the people who ticked the box, look up and change their choice from your account settings, move a subscription to a new address, and erase someone who deletes their account. Bydel still keeps no users or passwords. The per-IP limits and bot checks for public forms do not apply; each key may make 600 calls a minute.
 - **API key permissions**: project API keys now list what they may do, `send` or `subscribers`. Existing keys keep working for sending. Migration `0022_api_key_permissions.sql`.
@@ -49,6 +50,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - With SMTP, a full or busy mailbox (`421` or `452` for that person) no longer fails at once. It is tried again about every half hour, after the others, until the server takes the mail, because a used up quota gives the same answer. One mailbox that stays full keeps its campaign in `sending`; cancel the campaign to end it.
 - Newsletters that only wait for a full mailbox no longer hold up new ones.
 - A run that reaches Cloudflare's limit of 50 outside calls no longer marks people as failed.
+- Cancelled campaigns that had already been queued now show their sent / total counts instead of an estimate in the campaign list.
+- Stalled campaigns in **Email → Problems** now list campaigns open for over a week from which no mail went out in the last 7 days, since the timer now updates `updated_at` on every visit.
 - A newsletter no longer ends as sent while somebody still waits after a very slow request, and a mail that went out is written down even if another run touched it meanwhile, so that person is not mailed again.
 - A database error while the results of a round are saved no longer counts its mails twice towards the daily limits.
 - A newsletter no longer hangs in `sending` because a batch has to be repeated that is larger than the pace allows now.

@@ -77,6 +77,7 @@ const NAV_PROJECT = [
   ["Records", ["email", "outbox", "history"]],
 ];
 const NAV_INSTANCE = ["all", "email", "connections", "tokens", "signin", "people", "history", "instance"];
+state.instanceNav = NAV_INSTANCE;
 
 function screenFor(route = state.route) {
   return (route.scope === "instance" ? INSTANCE_SCREENS : PROJECT_SCREENS)[route.section] || PROJECT_SCREENS.overview;

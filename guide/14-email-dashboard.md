@@ -46,7 +46,7 @@ The **Problems** tab (`GET /api/admin/email/problems`) highlights issues that ne
 - **Unhealthy connections**: connections that are failing or degraded.
 - **High bounce rate**: projects or categories whose bounce rate is climbing.
 - **High complaint rate**: projects or categories approaching or over the complaint threshold.
-- **Stalled campaigns**: campaigns stuck in `queued` or `sending` without making progress.
+- **Stalled campaigns**: campaigns open for over a week from which no mail went out in the last 7 days.
 
 ## Connections health
 

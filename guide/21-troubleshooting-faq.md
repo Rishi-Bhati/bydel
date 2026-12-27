@@ -13,7 +13,7 @@ Quick fixes for the most common problems when running Bydel, followed by answers
 
 ### A campaign stays `sending`
 
-Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. With `recipient_busy` (SMTP), either one mailbox is full or the server's quota is used up. Bydel tries again about every half hour until the server takes the mail. **Email → Messages** shows whose mail it is (state `failed`). Cancel the campaign if you do not want to wait. Other errors that may pass are tried again for up to 23 hours if the service can recognise a repeat ([details](10-campaigns.md#when-the-provider-has-a-problem)).
+Open the campaign: **Waiting for** says why. Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. With `recipient_busy` (SMTP), either one mailbox is full or the server's quota is used up. Bydel tries again about every half hour until the server takes the mail. **Email → Messages** shows whose mail it is (state `failed`). Cancel the campaign if you do not want to wait. Other errors that may pass are tried again for up to 23 hours if the service can recognise a repeat ([details](10-campaigns.md#when-the-provider-has-a-problem)).
 
 ### `No Unsent at this address (HTTP 404)`
 

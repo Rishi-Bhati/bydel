@@ -1559,7 +1559,7 @@ function renderProblemsTab(canvas, f) {
               ["Project", false, (c) => el("span", { class: "cell-mono" }, c.project_id)],
               ["Campaign", false, (c) => el("a", { class: "cell-primary mono", href: href("campaigns", c.campaign_id, c.project_id) }, c.campaign_id)],
               ["Status", false, (c) => tag(c.status, "wait")],
-              ["Last updated", true, (c) => fmtDateTime(c.updated_at)],
+              ["Open since", true, (c) => fmtDateTime(c.open_since)],
             ],
             p.stalled_campaigns,
             { caption: "Stalled campaigns" },

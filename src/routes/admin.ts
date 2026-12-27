@@ -41,6 +41,7 @@ import {
   revokeAdminToken,
   scope,
   setInstanceDefault,
+  summarizeCampaignWaiting,
   updateInstance,
   updateProject,
   writeLegacySettings,
@@ -934,7 +935,7 @@ async function campaignList(env: Env, db: ProjectScope): Promise<Response> {
     out.push({
       ...row,
       estimated:
-        row.status === "draft" || row.status === "cancelled"
+        row.status === "draft" || (row.status === "cancelled" && row.total === 0)
           ? await estimate(env, row.audience, row.platform, db.projectId)
           : row.total,
     });
@@ -1006,11 +1007,17 @@ async function createCampaign(request: Request, db: ProjectScope): Promise<Respo
 async function getCampaign(env: Env, db: ProjectScope, id: string): Promise<Response> {
   const row = await db.getCampaign(id);
   if (!row) return fail("not_found", 404);
-  const breakdown = await db.getCampaignBreakdown(id);
+  const open = row.status === "queued" || row.status === "sending";
+  const [breakdown, waitingRows, estimated] = await Promise.all([
+    db.getCampaignBreakdown(id),
+    open ? db.getCampaignWaiting(id) : Promise.resolve(null),
+    estimate(env, row.audience, row.platform, db.projectId),
+  ]);
   return json({
     ok: true,
-    campaign: { ...row, estimated: await estimate(env, row.audience, row.platform, db.projectId) },
+    campaign: { ...row, estimated },
     breakdown,
+    waiting: waitingRows ? summarizeCampaignWaiting(waitingRows) : null,
   });
 }
 

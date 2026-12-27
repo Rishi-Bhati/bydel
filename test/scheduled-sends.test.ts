@@ -595,4 +595,42 @@ describe("9.1 Send windows & scheduled campaigns", () => {
     expect(cfgText).not.toMatch(/<script|style\s*=/i);
     expect(mailText).not.toMatch(/<script|style\s*=/i);
   });
+
+  // T20
+  it("T20: Problems lists campaigns open over a week with no mail handed over in 7 days, ignores recent handoffs and future schedules", async () => {
+    const ctx = await createClashContext({ withAdmin: true });
+    const pid = ctx.fixture.projectA;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const eightDaysAgo = new Date(nowMs - 8 * 86_400_000).toISOString();
+    const yesterday = new Date(nowMs - 86_400_000).toISOString();
+    const nextWeek = new Date(nowMs + 7 * 86_400_000).toISOString();
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES (?, 'stalled-8d', 'updates', 'Stalled', '', 'Hi', 'all', 'sending', 1, ?, ?, ?)`,
+      ).bind(pid, eightDaysAgo, eightDaysAgo, nowIso),
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES (?, 'active-8d', 'updates', 'Active', '', 'Hi', 'all', 'sending', 1, ?, ?, ?)`,
+      ).bind(pid, eightDaysAgo, eightDaysAgo, nowIso),
+      env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, campaign_id, subscriber_id, sender_id, connection_id,
+           idempotency_key, status, attempts, to_address, to_domain, subject, handed_at, created_at, updated_at)
+         VALUES ('m-active-yest', ?, 'updates', 'active-8d', NULL, 'news', 'outbox-default', 'k-active-yest', 'handed', 1, 'ok@example.com', 'example.com', 'Active', ?, ?, ?)`,
+      ).bind(pid, yesterday, yesterday, yesterday),
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, scheduled_at, created_at, updated_at)
+         VALUES (?, 'future-sched', 'updates', 'Future', '', 'Hi', 'all', 'queued', 1, ?, ?, ?, ?)`,
+      ).bind(pid, eightDaysAgo, nextWeek, eightDaysAgo, nowIso),
+    ]);
+
+    const probs = await getDashboardProblems(env, { projectId: pid, nowIso });
+    const ids = probs.stalled_campaigns.map((s) => s.campaign_id);
+    expect(ids).toContain("stalled-8d");
+    expect(ids).not.toContain("active-8d");
+    expect(ids).not.toContain("future-sched");
+    expect(probs.stalled_campaigns.find((s) => s.campaign_id === "stalled-8d")?.open_since).toBe(eightDaysAgo);
+  });
 });

@@ -1724,7 +1724,7 @@ export interface DashboardProblems {
   connections: { id: string; label: string; state: string }[];
   high_bounce_rate: { scope: string; key: string; bounce_rate: number; handed: number }[];
   high_complaint_rate: { scope: string; key: string; complaint_rate: number; handed: number }[];
-  stalled_campaigns: { project_id: string; campaign_id: string; status: string; updated_at: string }[];
+  stalled_campaigns: { project_id: string; campaign_id: string; status: string; updated_at: string; open_since: string }[];
 }
 
 /** Problems list (21.8). Webhook signature rejections are not persisted anywhere, so they are not counted here. */
@@ -1771,12 +1771,23 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
   const byProject = await rateProblems("s.project_id", "project");
   const byConn = await rateProblems("s.connection_id", "connection");
 
-  const stallClauses = ["status IN ('queued','sending')", "updated_at < ?", "(scheduled_at IS NULL OR scheduled_at <= ?)"];
-  const stallArgs: unknown[] = [weekAgo, nowIso];
-  if (opts.projectId) { stallClauses.push("project_id = ?"); stallArgs.push(opts.projectId); }
+  const stallArgs: unknown[] = [weekAgo];
+  const stallProjectFilter = opts.projectId ? " AND c.project_id = ?" : "";
+  if (opts.projectId) stallArgs.push(opts.projectId);
   const { results: stalled } = await env.DB.prepare(
-    `SELECT project_id, id AS campaign_id, status, updated_at FROM campaigns WHERE ${stallClauses.join(" AND ")} ORDER BY updated_at ASC LIMIT 50`,
-  ).bind(...stallArgs).all<{ project_id: string; campaign_id: string; status: string; updated_at: string }>();
+    `SELECT c.project_id, c.id AS campaign_id, c.status, c.updated_at, COALESCE(c.scheduled_at, c.queued_at) AS open_since
+     FROM campaigns c
+     WHERE c.status IN ('queued','sending')
+       AND COALESCE(c.scheduled_at, c.queued_at) < ?1
+       AND NOT EXISTS (
+         SELECT 1 FROM messages m
+         WHERE m.campaign_id = c.id AND m.project_id = c.project_id
+           AND m.created_at >= ?1 AND m.handed_at IS NOT NULL
+       )${stallProjectFilter}
+     ORDER BY open_since LIMIT 50`,
+  )
+    .bind(...stallArgs)
+    .all<{ project_id: string; campaign_id: string; status: string; updated_at: string; open_since: string }>();
 
   return {
     unknown_stuck: { count: unknownRow?.n ?? 0, oldest_at: unknownRow?.oldest ?? null },
