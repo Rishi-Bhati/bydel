@@ -945,6 +945,7 @@ describe("campaign retries", () => {
     const mailbox: string[] = [];
     let asked = 0;
     await smtpInFrontOf(mailbox, (to) => {
+      vi.setSystemTime(Date.now() + 100);
       if (to !== mail(5)) return undefined;
       asked++;
       return reply;
@@ -965,6 +966,70 @@ describe("campaign retries", () => {
     expect(await people()).toEqual({ handed: 29, failed: 1 });
     expect(await isSuppressed(env, mail(5), "default")).toBeFalsy();
     await expectStatsToMatch();
+  });
+
+  it.each([
+    { what: "a server that takes nobody for 24 hours", people: 90, taken: (_now: number, hours: number) => hours >= 24 },
+    { what: "20 mails a day", people: 90, taken: (today: number) => today < 20 },
+    { what: "30 mails a day, used up in the middle of a request", people: 90, taken: (today: number) => today < 30 },
+  ])("SMTP: everybody gets the newsletter in the end from $what", async ({ people: n, taken }) => {
+    const mailbox: string[] = [];
+    const start = Date.now();
+    let day = 0;
+    let today = 0;
+    await smtpInFrontOf(mailbox, () => {
+      vi.setSystemTime(Date.now() + 100);
+      const hours = (Date.now() - start) / HOUR;
+      if (Math.floor(hours / 24) !== day) [day, today] = [Math.floor(hours / 24), 0];
+      if (!taken(today, hours)) return "452 4.5.3 too many recipients";
+      today++;
+      return undefined;
+    });
+    await seedCampaign(n);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let minutes = 0; minutes < 6 * 24 * 60 && ((await people()).queued ?? 0) > 0; minutes += minutes % 1440 < 30 ? 2 : 47) {
+      vi.setSystemTime(start + minutes * 60_000);
+      await round(undefined, Date.now());
+    }
+    expect(await people()).toEqual({ handed: n });
+    expect(mailbox).toHaveLength(n);
+    expect(new Set(mailbox).size).toBe(n);
+    await expectStatsToMatch();
+  });
+
+  it("SMTP: a full mailbox is given up after 23 hours, also in a newsletter of one request", async () => {
+    const mailbox: string[] = [];
+    await smtpInFrontOf(mailbox, (to) => {
+      vi.setSystemTime(Date.now() + 100);
+      return to === mail(1) ? "452 4.2.2 mailbox full" : undefined;
+    });
+    await seedCampaign(4);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const hour of [0, 1, 12, 22, 24]) {
+      vi.setSystemTime(start + hour * HOUR);
+      await round(undefined, Date.now());
+      expect(await people()).toEqual(hour < 23 ? { handed: 3, queued: 1 } : { handed: 3, failed: 1 });
+    }
+    expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("sent");
+  });
+
+  it("SMTP: nobody is given up after whom the server took no other mail", async () => {
+    const mailbox: string[] = [];
+    let full = true;
+    await smtpInFrontOf(mailbox, (to) => {
+      vi.setSystemTime(Date.now() + 100);
+      return full && to === mail(3) ? "452 4.2.2 mailbox full" : undefined;
+    });
+    await seedCampaign(4);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const hour of [0, 12, 24, 48]) {
+      full = hour < 48;
+      vi.setSystemTime(start + hour * HOUR);
+      await round(undefined, Date.now());
+    }
+    expect(await people()).toEqual({ handed: 4 });
   });
 
   it("SMTP: people behind a server that takes nobody for hours all wait", async () => {

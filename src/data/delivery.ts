@@ -456,6 +456,29 @@ export async function fetchCampaignBatchCandidates(
   return { fresh, retries };
 }
 
+/**
+ * Of these failed messages, those after whose first try (`from`) the connection handed over another mail by `until`:
+ * the server worked and refused only them.
+ */
+export async function listRefusedAlone(
+  env: Env,
+  connectionId: string,
+  tries: { id: string; from: string; until: string }[],
+): Promise<Set<string>> {
+  if (!tries.length) return new Set();
+  const { results } = await env.DB.prepare(
+    `${withList({ id: "id", since: "from", until: "until" })}
+     SELECT x.id FROM x WHERE EXISTS (
+       SELECT 1 FROM messages o
+       WHERE o.status IN ('handed', 'queued', 'sent', 'delivered', 'bounced', 'complained')
+         AND o.created_at BETWEEN x.since AND x.until AND o.handed_at > x.since AND o.handed_at <= x.until
+         AND +o.connection_id = ?)`,
+  )
+    .bind(JSON.stringify(tries), connectionId)
+    .all<{ id: string }>();
+  return new Set((results ?? []).map((row) => row.id));
+}
+
 /** Give up on recipients whose tries went on for too long: they become `failed`, nobody is suppressed. */
 export async function giveUpCampaignRecipients(
   env: Env,
@@ -688,6 +711,8 @@ export interface CampaignSendOutcomeItem {
   recipientStatus: "handed" | "sent" | "failed" | "queued" | "unknown";
   remoteId: string | null;
   error: string | null;
+  /** A first try after which this chunk handed over nothing more: `created_at` moves behind the mails before it. */
+  nothingAfter?: boolean;
 }
 
 /** Prepared, but the round stopped before the request with this message in it was started. */
@@ -762,12 +787,13 @@ export async function finishCampaignBatchSend(
            AND ${oursOrOut("m")}`,
       ).bind(list, projectId, campaignId, claimedAt),
       env.DB.prepare(
-        `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok" })}
+        `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok", nothing_after: "nothingAfter" })}
          UPDATE messages
          SET status = x.status, remote_id = COALESCE(x.remote_id, messages.remote_id), error = x.error,
-             handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?
+             handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?,
+             created_at = CASE WHEN x.nothing_after THEN ? ELSE messages.created_at END
          FROM x WHERE messages.id = x.id AND ${oursOrOut("messages")}`,
-      ).bind(list, finishedAt, finishedAt, claimedAt),
+      ).bind(list, finishedAt, finishedAt, finishedAt, claimedAt),
     );
   }
 
