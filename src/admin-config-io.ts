@@ -17,6 +17,7 @@ import {
 } from "./config";
 import {
   createConnection,
+  DEFAULT_MAX_PER_MINUTE,
   createProject,
   deleteInstanceDefault,
   getConfigHistoryById,
@@ -791,7 +792,7 @@ export async function importConfig(
     const maxPerMinute =
       typeof rawConn.max_per_minute === "number" && rawConn.max_per_minute > 0
         ? Math.floor(rawConn.max_per_minute)
-        : 60;
+        : undefined;
     const dailyCap =
       typeof rawConn.daily_cap === "number" && rawConn.daily_cap > 0 ? Math.floor(rawConn.daily_cap) : null;
     const queueHighWater =
@@ -820,7 +821,7 @@ export async function importConfig(
         label,
         settings: JSON.stringify(settingsObj),
         secretsEnc: null,
-        maxPerMinute,
+        maxPerMinute: maxPerMinute ?? DEFAULT_MAX_PER_MINUTE,
         dailyCap,
         queueHighWater,
         webhookSecretEnc: null,

@@ -6,6 +6,7 @@ import {
 } from "../home-page";
 import { effectivePublicOrigin, normalizePublicOrigin, now, uuid, siteOrigin } from "../env";
 import {
+  DEFAULT_MAX_PER_MINUTE,
   addProjectHost,
   addSuppression,
   allProjectsOverviewStats,
@@ -1258,7 +1259,7 @@ async function createConnectionRoute(request: Request, env: Env): Promise<Respon
     settings: asRecord(body.settings) as ConnectionSettings,
     secrets: asRecord(body.secrets) as ConnectionSecrets,
     webhookSecret: typeof body.webhook_secret === "string" ? body.webhook_secret : null,
-    maxPerMinute: body.max_per_minute !== undefined ? int(body.max_per_minute, 60) : 60,
+    maxPerMinute: body.max_per_minute !== undefined ? int(body.max_per_minute, DEFAULT_MAX_PER_MINUTE) : undefined,
     dailyCap: body.daily_cap === null || body.daily_cap === undefined ? null : int(body.daily_cap, 0),
     queueHighWater:
       body.queue_high_water === null || body.queue_high_water === undefined
@@ -1291,7 +1292,7 @@ async function updateConnectionRoute(request: Request, env: Env, id: string): Pr
           ? body.webhook_secret
           : null
         : undefined,
-    maxPerMinute: body.max_per_minute !== undefined ? int(body.max_per_minute, 60) : undefined,
+    maxPerMinute: body.max_per_minute !== undefined ? int(body.max_per_minute, DEFAULT_MAX_PER_MINUTE) : undefined,
     dailyCap:
       body.daily_cap !== undefined
         ? body.daily_cap === null

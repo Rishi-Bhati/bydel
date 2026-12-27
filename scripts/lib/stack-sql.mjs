@@ -102,7 +102,7 @@ INSERT INTO connections (
   ${sqlString(connectionLabel)},
   ${sqlString(JSON.stringify(settings))},
   ${sqlString(secretsEnc)},
-  60,
+  40,
   NULL,
   NULL,
   ${sqlString(webhookSecretEnc)},

@@ -61,7 +61,7 @@ You can **cancel** a campaign that has not finished. Messages already handed to 
 
 Bydel does not send everything at once. A background job runs and sends a batch each time it runs. How much goes out is limited by:
 
-- **The connection's pace.** Each connection has a `max_per_minute` setting, 60 by default. The job sends up to that many through each connection per run. On Cloudflare the job runs every five minutes, so expect roughly 60 messages per connection every five minutes. On Node and Docker it runs every minute.
+- **The connection's pace.** Each connection has a `max_per_minute` setting, 40 by default. The job sends up to that many through each connection per run. On Cloudflare the job runs every five minutes, so expect roughly 40 messages per connection every five minutes, about 480 an hour. On Node and Docker it runs every minute.
 - **The daily cap.** The instance has a daily limit (default 90 messages, raised under **Instance**). Each connection has its own daily cap, and each project and category can have a share of it. Part of the cap is held back for immediate mail (confirmations and transactional messages), so a big campaign cannot starve them.
 - **The send window**, described next.
 

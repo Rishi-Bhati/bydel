@@ -28,6 +28,7 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Per-project privacy toggle (`config.list_on_home`, default off, `admin` scope, in Project → Settings → Signup): projects stay private on the landing page unless explicitly marked public.
 
 ### Changed
+- **New delivery connections start at 40 mails per minute instead of 60.** On Cloudflare's free plan a run may make only 50 calls to outside services, so at 60 a newsletter through SES, Mailgun or SendGrid lost people. Existing connections keep their number: on the free plan, set those three to 40 or less yourself under **Instance → Connections**. On Cloudflare 40 per run is about 480 mails an hour per connection (before: 720); raise it if your plan and service allow more.
 - An API key skips confirmation on `POST {p}/v1/subscribe` (when it is off for the app or API source) only if it has the `subscribers` permission. Before, any send key could. Keys without it now lead to a confirmation email; add the permission under Integrate → API keys.
 - **Public signups must confirm when either the website or the hosted page has confirmation on.** Before, anyone could name the source that had it off. If you switched it off for only one of the two, switch it off for both to keep single opt-in on your public forms.
 - **Changing the host of a delivery connection asks for its secrets again**, in the admin, the setup wizard, the API and the CLI. Before, the saved key was kept and sent to the new address. A config import or a revert that would do this is refused with an explanation.

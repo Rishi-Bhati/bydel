@@ -6,6 +6,13 @@ import type { Env } from "../env";
 import { now } from "../env";
 import type { ConnectionRow, ConnectionStatus } from "./types";
 
+/**
+ * Pace of a new connection when none is given. Not higher: Cloudflare's free plan allows 50 calls to outside services
+ * per run, and SES, Mailgun and SendGrid take one message per call. Same number in public/admin/screens-instance.js
+ * and scripts/lib/stack-sql.mjs.
+ */
+export const DEFAULT_MAX_PER_MINUTE = 40;
+
 export interface CreateConnectionInput {
   id: string;
   adapter: string;

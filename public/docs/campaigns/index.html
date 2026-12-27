@@ -120,7 +120,7 @@
 <h3 id="how-fast-it-goes-out"><a class="heading-anchor" href="#how-fast-it-goes-out" aria-hidden="true" tabindex="-1">#</a>How fast it goes out</h3>
 <p>Bydel does not send everything at once. A background job runs and sends a batch each time it runs. How much goes out is limited by:</p>
 <ul>
-<li><strong>The connection&#39;s pace.</strong> Each connection has a <code>max_per_minute</code> setting, 60 by default. The job sends up to that many through each connection per run. On Cloudflare the job runs every five minutes, so expect roughly 60 messages per connection every five minutes. On Node and Docker it runs every minute.</li>
+<li><strong>The connection&#39;s pace.</strong> Each connection has a <code>max_per_minute</code> setting, 40 by default. The job sends up to that many through each connection per run. On Cloudflare the job runs every five minutes, so expect roughly 40 messages per connection every five minutes, about 480 an hour. On Node and Docker it runs every minute.</li>
 <li><strong>The daily cap.</strong> The instance has a daily limit (default 90 messages, raised under <strong>Instance</strong>). Each connection has its own daily cap, and each project and category can have a share of it. Part of the cap is held back for immediate mail (confirmations and transactional messages), so a big campaign cannot starve them.</li>
 <li><strong>The send window</strong>, described next.</li>
 </ul>

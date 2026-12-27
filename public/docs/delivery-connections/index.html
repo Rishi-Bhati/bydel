@@ -91,7 +91,7 @@
 <li><strong>Adapter</strong>: which provider it talks to.</li>
 <li><strong>Label</strong>: a name for your own reference.</li>
 <li><strong>Provider settings and secrets</strong>: secrets are encrypted at rest with AES-256-GCM using <code>SECRETS_KEY</code> and are never shown again. Leave a secret field blank when editing to keep the saved value. If you change the host the connection points to (<code>base_url</code>, or the SMTP host), you have to enter its secrets again. A config import or a revert cannot carry them, so it refuses such a change: make it on the connection itself. Webhook secrets are never sent and stay.</li>
-<li><strong>Max per minute</strong>: pacing limit for campaign batches (default <code>60</code>). On Cloudflare&#39;s free plan, use 40 or less for services that take one message per call (<a href="/docs/install-cloudflare/#the-schedule">why</a>).</li>
+<li><strong>Max per minute</strong>: pacing limit for campaign batches (default <code>40</code>; connections made before this default keep their number). On Cloudflare&#39;s free plan, do not go above 40 for services that take one message per call: SES, Mailgun and SendGrid can lose mails (<a href="/docs/install-cloudflare/#the-schedule">why</a>).</li>
 <li><strong>Daily cap</strong>: optional per-connection daily message limit.</li>
 <li><strong>Webhook URL</strong>: <code>/api/webhooks/&lt;connection_id&gt;</code>, shown on the connection screen for adapters that support webhooks.</li>
 </ul>

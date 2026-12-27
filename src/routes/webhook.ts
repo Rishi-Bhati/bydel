@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { fail, ok } from "../http";
 import {
   createConnection,
+  DEFAULT_MAX_PER_MINUTE,
   getConnection,
 } from "../data";
 import {
@@ -41,7 +42,7 @@ export async function handleWebhook(
           label: "Resend (env)",
           settings: "{}",
           secretsEnc,
-          maxPerMinute: 60,
+          maxPerMinute: DEFAULT_MAX_PER_MINUTE,
           dailyCap: null,
           queueHighWater: null,
           webhookSecretEnc,
