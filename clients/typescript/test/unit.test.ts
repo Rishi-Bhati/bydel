@@ -505,7 +505,7 @@ describe("bydel-client unit & build tests", () => {
   it("lets one tab at a time send, so a queued sign-up goes out once", async () => {
     const waiting = new Map<string, Promise<unknown>>();
     const locks = {
-      request(name: string, run: () => Promise<unknown>) {
+      request(name: string, _options: unknown, run: () => Promise<unknown>) {
         const result = (waiting.get(name) ?? Promise.resolve()).then(run);
         waiting.set(name, result.catch(() => undefined));
         return result;
@@ -529,6 +529,32 @@ describe("bydel-client unit & build tests", () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    }
+  });
+
+  it("goes on after a minute when another tab never gives up its turn", async () => {
+    vi.useFakeTimers();
+    // As browsers do it: the wait ends only when the caller's signal says so.
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (_name: string, options: { signal?: AbortSignal }) =>
+          new Promise((_, reject) => options.signal?.addEventListener("abort", () => reject(options.signal!.reason))),
+      },
+    });
+    try {
+      const server = scriptedServer();
+      const client = server.client({ ...memoryStorage(), lock: "bydel:test" });
+      let result: unknown;
+      void client.prompt.subscribe({ email: "user@example.com" }).then((r) => (result = r));
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(server.sent).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(result).toMatchObject({ ok: true });
+      expect(server.sent.filter((r) => r.path === "/v1/subscribe")).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 

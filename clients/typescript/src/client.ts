@@ -26,6 +26,8 @@ const MAX_ATTEMPTS = 10;
 const JITTER_RATIO = 0.2;
 const MAX_QUEUE_SIZE = 50;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** How long a tab waits for the others. A frozen tab may hold the lock for as long as it is open. */
+const TAB_LOCK_TIMEOUT_MS = 60_000;
 const TIMEOUT = "timeout";
 
 const DEFAULT_POLICY: PromptPolicy = {
@@ -132,17 +134,23 @@ async function withTimeout<T>(work: Promise<T>): Promise<T> {
 /** Let one browser tab at a time run its calls, so that two never send the same queued sign-up. */
 async function withTabLock<T>(name: string | undefined, run: () => Promise<T>): Promise<T> {
   let started = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const locks = globalThis.navigator?.locks;
     if (name && locks) {
-      return await locks.request(name, () => {
+      const waiting = new AbortController();
+      timer = setTimeout(() => waiting.abort(), TAB_LOCK_TIMEOUT_MS);
+      return await locks.request(name, { signal: waiting.signal }, () => {
         started = true;
+        clearTimeout(timer);
         return run();
       });
     }
   } catch (err) {
-    // Refused, for example in a sandboxed frame: go on without it.
+    // Refused, for example in a sandboxed frame, or waited too long: go on without it.
     if (started) throw err;
+  } finally {
+    clearTimeout(timer);
   }
   return run();
 }
