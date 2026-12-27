@@ -456,29 +456,6 @@ export async function fetchCampaignBatchCandidates(
   return { fresh, retries };
 }
 
-/**
- * Of these failed messages, those the server refused while it worked: of the mails first tried from `from` (their own
- * first try) to `until`, at least as many were handed over by `until` as were not. One mail is no proof, it may just have
- * got the next free place of a quota.
- */
-export async function listRefusedAlone(
-  env: Env,
-  connectionId: string,
-  tries: { id: string; from: string; until: string }[],
-): Promise<Set<string>> {
-  if (!tries.length) return new Set();
-  const { results } = await env.DB.prepare(
-    `${withList({ id: "id", since: "from", until: "until" })}
-     SELECT x.id FROM x WHERE (
-       SELECT SUM(CASE WHEN o.handed_at > x.since AND o.handed_at <= x.until THEN 1 ELSE -1 END) FROM messages o
-       WHERE o.status IN ('handed', 'queued', 'sent', 'delivered', 'bounced', 'complained', 'failed')
-         AND o.created_at BETWEEN x.since AND x.until AND +o.connection_id = ?) >= 0`,
-  )
-    .bind(JSON.stringify(tries), connectionId)
-    .all<{ id: string }>();
-  return new Set((results ?? []).map((row) => row.id));
-}
-
 /** Give up on recipients whose tries went on for too long: they become `failed`, nobody is suppressed. */
 export async function giveUpCampaignRecipients(
   env: Env,
@@ -711,8 +688,6 @@ export interface CampaignSendOutcomeItem {
   recipientStatus: "handed" | "sent" | "failed" | "queued" | "unknown";
   remoteId: string | null;
   error: string | null;
-  /** A first try after which this chunk handed over nothing more: `created_at` moves behind the mails before it. */
-  nothingAfter?: boolean;
 }
 
 /** Prepared, but the round stopped before the request with this message in it was started. */
@@ -787,13 +762,12 @@ export async function finishCampaignBatchSend(
            AND ${oursOrOut("m")}`,
       ).bind(list, projectId, campaignId, claimedAt),
       env.DB.prepare(
-        `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok", nothing_after: "nothingAfter" })}
+        `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok" })}
          UPDATE messages
          SET status = x.status, remote_id = COALESCE(x.remote_id, messages.remote_id), error = x.error,
-             handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?,
-             created_at = CASE WHEN x.nothing_after THEN ? ELSE messages.created_at END
+             handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?
          FROM x WHERE messages.id = x.id AND ${oursOrOut("messages")}`,
-      ).bind(list, finishedAt, finishedAt, finishedAt, claimedAt),
+      ).bind(list, finishedAt, finishedAt, claimedAt),
     );
   }
 

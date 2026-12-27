@@ -7,8 +7,8 @@ import { createSmtpAdapter } from "../src/adapters/smtp";
 import { mapUnsentError } from "../src/adapters/unsent/map";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
 import { unsentAdapter } from "../src/adapters/unsent";
-import { isSuppressed, type MessageRow, recordEventAndApplyMessageUpdate, scope, setInstanceDefault } from "../src/data";
-import { createValidatedConnection, recoverStaleSending, sendCampaignBatch } from "../src/delivery";
+import { isSuppressed, listDashboardMessages, type MessageRow, recordEventAndApplyMessageUpdate, scope, setInstanceDefault } from "../src/data";
+import { createValidatedConnection, recoverStaleSending, sendCampaignBatch, sendImmediateMessage } from "../src/delivery";
 import { hookedDb } from "./db-hooks";
 import { setupTestDb } from "./helpers";
 
@@ -210,18 +210,13 @@ async function smtpInFrontOf(mailbox: string[], answer: (to: string) => string |
     };
   });
   clearTestAdapters();
+  const settings = { host: "mail.example.com", port: 465, tls_mode: "implicit", username: "user" };
+  const secrets = { username: "user", password: "test" };
   registerTestAdapter({
     ...smtp,
     kind: "fake-retry",
-    sendBatch: (conn, msgs) =>
-      smtp.sendBatch!(
-        {
-          ...conn,
-          settings: { host: "mail.example.com", port: 465, tls_mode: "implicit", username: "user" },
-          secrets: { username: "user", password: "test" },
-        },
-        msgs,
-      ),
+    send: (conn, msg) => smtp.send({ ...conn, settings, secrets }, msg),
+    sendBatch: (conn, msgs) => smtp.sendBatch!({ ...conn, settings, secrets }, msgs),
   });
 }
 
@@ -941,32 +936,134 @@ describe("campaign retries", () => {
     await expectStatsToMatch();
   });
 
-  it.each(["452 4.2.2 mailbox full", "421 4.7.0 try again later"])("SMTP: a mailbox that answers %s holds up nobody else and is given up after 23 hours", async (reply) => {
+  it.each(["452 4.2.2 mailbox full", "421 4.7.0 try again later"])("SMTP: a mailbox that answers %s for days holds up nobody else, and cancelling ends the newsletter", async (reply) => {
     const mailbox: string[] = [];
-    let asked = 0;
+    const asked: number[] = [];
     await smtpInFrontOf(mailbox, (to) => {
       vi.setSystemTime(Date.now() + 100);
       if (to !== mail(5)) return undefined;
-      asked++;
+      asked.push(Date.now());
       return reply;
     });
     await seedCampaign(30);
     const start = Date.now();
-    const at = async (ms: number) => {
-      vi.setSystemTime(start + ms);
-      return round(undefined, start + ms);
-    };
     vi.useFakeTimers({ toFake: ["Date"] });
-    for (let minutes = 0; minutes < 60; minutes += 5) await at(minutes * 60_000);
+    const until = async (hours: number, from = 0) => {
+      for (let minutes = from * 60; minutes < hours * 60; minutes += 5) {
+        vi.setSystemTime(start + minutes * 60_000);
+        await round(undefined, Date.now());
+      }
+    };
+    await until(1);
     expect(mailbox).toHaveLength(29);
     expect(new Set(mailbox).size).toBe(29);
+    await until(72, 1);
     expect(await people()).toEqual({ handed: 29, queued: 1 });
-    expect(asked).toBeLessThanOrEqual(3);
-    expect(await at(24 * HOUR)).toMatchObject({ remaining: 0, status: "sent" });
-    expect(await people()).toEqual({ handed: 29, failed: 1 });
+    expect(mailbox).toHaveLength(29);
+    // About every half hour, for three days.
+    const pauses = asked.slice(1).map((at, i) => (at - asked[i]!) / 60_000);
+    expect(Math.min(...pauses)).toBeGreaterThanOrEqual(29);
+    expect(Math.max(...pauses)).toBeLessThanOrEqual(36);
+    expect(asked.length).toBeGreaterThan(100);
+
+    // Meanwhile another newsletter to the same people and single mails go out over the same connection.
+    const at = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO campaigns (project_id, id, category_id, subject, preview, body_md, audience, status, total, queued_at, created_at, updated_at)
+         VALUES ('default', 'second', 'updates', 'More', '', 'Hello', 'all', 'queued', 29, ?1, ?1, ?1)`,
+      ).bind(at),
+      env.DB.prepare(
+        `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status)
+         SELECT 'default', 'second', id, 'queued' FROM subscribers WHERE email <> ?`,
+      ).bind(mail(5)),
+    ]);
+    mailbox.length = 0;
+    await sendCampaignBatch(env, "default", "second", { nowMs: Date.now() });
+    expect((await scope(env, "default").getCampaign("second"))?.status).toBe("sent");
+    expect(new Set(mailbox).size).toBe(29);
+    const single = await sendImmediateMessage(env, {
+      projectId: "default", categoryId: "updates", subscriberId: "s-7", to: mail(7), subject: "Hi", html: "<p>Hi</p>", text: "Hi",
+    });
+    expect(single).toMatchObject({ ok: true, status: "handed" });
+    expect(mailbox).toHaveLength(30);
+
+    // What the dashboard shows: one mail is missing, whose it is, and why.
+    const db = scope(env, "default");
+    expect(await db.getCampaign(CAMPAIGN)).toMatchObject({ status: "sending", total: 30, sent_count: 29, failed_count: 0 });
+    const { rows } = await listDashboardMessages(env, {
+      projectId: "default", state: "failed", limit: 50, fromIso: new Date(start).toISOString(), toIso: new Date(start + 80 * HOUR).toISOString(),
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ to_address: mail(5), campaign_id: CAMPAIGN });
+    expect(rows[0]!.error).toContain("recipient_busy");
+    expect(rows[0]!.error).toContain(reply.slice(4));
+
+    expect(await db.cancelCampaign(CAMPAIGN, new Date().toISOString())).toBe(1);
+    const tries = asked.length;
+    vi.setSystemTime(start + 73 * HOUR);
+    await expect(round(undefined, Date.now())).rejects.toThrow("not_sendable");
+    expect(asked).toHaveLength(tries);
+    expect((await db.getCampaign(CAMPAIGN))?.status).toBe("cancelled");
+    expect(await people()).toEqual({ handed: 29, skipped: 1 });
     expect(await isSuppressed(env, mail(5), "default")).toBeFalsy();
     await expectStatsToMatch();
-  });
+  }, 60_000);
+
+  it.each([10, 29, 31])("SMTP: 200 mails a day, used up, renewed %i minutes after the start: 350 people get one mail each", async (renewed) => {
+    const mailbox: string[] = [];
+    const start = Date.now();
+    const DAY = 24 * HOUR;
+    let day = 0;
+    let today = 200;
+    await smtpInFrontOf(mailbox, () => {
+      vi.setSystemTime(Date.now() + 50);
+      const now = Math.floor((Date.now() - start - renewed * 60_000) / DAY) + 1;
+      if (now > day) [day, today] = [now, 0];
+      return today++ < 200 ? undefined : "452 4.5.3 daily quota exceeded";
+    });
+    await seedCampaign(350);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let minutes = 0; minutes < 4 * 1440 && (await people()).queued; minutes += 5) {
+      vi.setSystemTime(start + minutes * 60_000);
+      await round(undefined, Date.now());
+    }
+    expect(await people()).toEqual({ handed: 350 });
+    expect(mailbox).toHaveLength(350);
+    expect(new Set(mailbox).size).toBe(350);
+    await expectStatsToMatch();
+  }, 60_000);
+
+  it("SMTP: many mailboxes that stay full hold up nobody else, and each is tried again", async () => {
+    const mailbox: string[] = [];
+    const tries = new Map<string, number>();
+    let full = true;
+    // Three of four: more than a round reads.
+    await smtpInFrontOf(mailbox, (to) => {
+      vi.setSystemTime(Date.now() + 50);
+      if (!full || Number(/\d+/.exec(to)![0]) % 4 === 3) return undefined;
+      tries.set(to, (tries.get(to) ?? 0) + 1);
+      return "452 4.2.2 mailbox full";
+    });
+    await seedCampaign(160);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const until = async (hours: number, from: number) => {
+      for (let minutes = from * 60; minutes < hours * 60 && (await people()).queued; minutes += 5) {
+        vi.setSystemTime(start + minutes * 60_000);
+        await round(undefined, Date.now());
+      }
+    };
+    await until(26, 0);
+    expect(await people()).toEqual({ handed: 40, queued: 120 });
+    expect(tries.size).toBe(120);
+    expect(Math.min(...tries.values())).toBeGreaterThan(5);
+    full = false;
+    await until(40, 26);
+    expect(await people()).toEqual({ handed: 160 });
+    expect(new Set(mailbox).size).toBe(mailbox.length);
+    await expectStatsToMatch();
+  }, 60_000);
 
   it.each([
     { what: "a server that takes nobody for 24 hours", people: 90, taken: (_now: number, hours: number) => hours >= 24 },
@@ -996,23 +1093,6 @@ describe("campaign retries", () => {
     expect(new Set(mailbox).size).toBe(n);
     await expectStatsToMatch();
   }, 60_000);
-
-  it("SMTP: a full mailbox is given up after 23 hours, also in a newsletter of one request", async () => {
-    const mailbox: string[] = [];
-    await smtpInFrontOf(mailbox, (to) => {
-      vi.setSystemTime(Date.now() + 100);
-      return to === mail(1) ? "452 4.2.2 mailbox full" : undefined;
-    });
-    await seedCampaign(4);
-    const start = Date.now();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    for (const hour of [0, 1, 12, 22, 24]) {
-      vi.setSystemTime(start + hour * HOUR);
-      await round(undefined, Date.now());
-      expect(await people()).toEqual(hour < 23 ? { handed: 3, queued: 1 } : { handed: 3, failed: 1 });
-    }
-    expect((await scope(env, "default").getCampaign(CAMPAIGN))?.status).toBe("sent");
-  });
 
   it.each([
     { what: "one mail after the refusal", places: 1, every: 24 * 60, people: 20 },
@@ -1058,24 +1138,6 @@ describe("campaign retries", () => {
     expect(new Set(mailbox).size).toBe(mailbox.length);
   }, 60_000);
 
-  it("SMTP: nobody is given up after whom the server took no other mail", async () => {
-    const mailbox: string[] = [];
-    let full = true;
-    await smtpInFrontOf(mailbox, (to) => {
-      vi.setSystemTime(Date.now() + 100);
-      return full && to === mail(3) ? "452 4.2.2 mailbox full" : undefined;
-    });
-    await seedCampaign(4);
-    const start = Date.now();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    for (const hour of [0, 12, 24, 48]) {
-      full = hour < 48;
-      vi.setSystemTime(start + hour * HOUR);
-      await round(undefined, Date.now());
-    }
-    expect(await people()).toEqual({ handed: 4 });
-  });
-
   it("SMTP: a server that hangs up at one busy mailbox costs no other busy person a try", async () => {
     const mailbox: string[] = [];
     const start = Date.now();
@@ -1086,12 +1148,11 @@ describe("campaign retries", () => {
     });
     await seedCampaign(10);
     vi.useFakeTimers({ toFake: ["Date"] });
-    // One more try in time for both of them, before both are given up.
     for (const minutes of [0, 10, 20, 10 * 60, 24 * 60]) {
       vi.setSystemTime(start + minutes * 60_000);
       await round(undefined, Date.now());
     }
-    expect(await people()).toEqual({ handed: 9, failed: 1 });
+    expect(await people()).toEqual({ handed: 9, queued: 1 });
     expect(mailbox).toContain(mail(7));
     expect(new Set(mailbox).size).toBe(mailbox.length);
     await expectStatsToMatch();

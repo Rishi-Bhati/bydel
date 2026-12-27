@@ -22,7 +22,6 @@ import {
   isSuppressed,
   listStaleSendingMessages,
   markMessageRetrySending,
-  listRefusedAlone,
   markMessagesUnknown,
   normalizeEmail,
   scope,
@@ -90,7 +89,11 @@ function neverTaken(error: string | null): boolean {
   return NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
 }
 
-/** Not taken either, but it may be this person's mailbox and not the provider: repeated now and then, and given up in time if it is. */
+/**
+ * Not taken either. SMTP servers answer the same for one full mailbox and for a used up quota, and nothing tells them apart
+ * for sure. So these people are tried again now and then, on their own, and never given up: a newsletter that stays open
+ * can be cancelled, a mail nobody sent cannot be seen.
+ */
 const isBusy = (retry: CampaignRetryState | null) => retry?.error?.split(":")[0] === RECIPIENT_BUSY;
 
 /** A request of their own: whatever is wrong with this address costs nobody else a try. */
@@ -850,22 +853,8 @@ export async function sendCampaignBatch(
   // What the provider never took does not run out: it can wait until the key or the quota is in order again.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
   const busySince = new Date(effectiveNowMs - BUSY_WAIT_MS).toISOString();
-  const isLate = (row: CampaignBatchCandidate) => row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error);
-  // SMTP servers call a used up quota the same as a full mailbox. It is the mailbox only if the server took at
-  // least as many mails as it refused right after the first refusal. What it took much later says nothing: the quota may
-  // have been renewed in between.
-  const refusedAlone = await listRefusedAlone(
-    env,
-    connectionId,
-    found.retries
-      .filter((row) => isLate(row) && isBusy(row.retry) && row.retry!.updatedAt <= busySince)
-      .map(({ message_id, retry }) => ({
-        id: message_id!,
-        from: retry!.createdAt,
-        until: new Date(Date.parse(retry!.createdAt) + BUSY_WAIT_MS).toISOString(),
-      })),
-  );
-  const isOver = (row: CampaignBatchCandidate) => isLate(row) && (!isBusy(row.retry) || refusedAlone.has(row.message_id!));
+  const isOver = (row: CampaignBatchCandidate) =>
+    row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error) && !isBusy(row.retry);
   await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
   // The query may have cut the last batch in two. (Those who are over are given up all the same, in parts if need be.)
   const cut = wholeBatches && found.retries.length === retryLimit ? found.retries[retryLimit - 1]!.retry!.batchKey : null;
@@ -1154,7 +1143,6 @@ export async function sendCampaignBatch(
     const outboxEntries: OutboxInsert[] = [];
     const outcomes: CampaignSendOutcomeItem[] = [];
     const permanentFailEmails: string[] = [];
-    const lastTaken = results.map((res) => res.ok).lastIndexOf(true);
 
     for (let i = 0; i < results.length; i++) {
       const item = toSend[i]!;
@@ -1205,7 +1193,6 @@ export async function sendCampaignBatch(
           recipientStatus: takenBefore ? "unknown" : canRetry ? "queued" : "failed",
           remoteId: null,
           error: errorAfter(item.retry, errStr, !res.retryable || neverTaken(errStr)),
-          nothingAfter: res.code === RECIPIENT_BUSY && i > lastTaken && (!item.retry || neverTaken(item.retry.error)),
         });
         if (res.permanent_recipient_failure && !refusedBatch[i]) permanentFailEmails.push(item.to);
       }
