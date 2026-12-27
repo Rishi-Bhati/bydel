@@ -38,7 +38,7 @@ Press **Test** after saving to verify your credentials. Then run **Check** on ea
 | Mailgun | 1 | 25 MB | No | Yes | Yes |
 | SMTP | 20 | 25 MB | No | No | No |
 
-When an adapter has no provider-side idempotency, Bydel applies its own idempotency guard so retries do not send duplicates.
+**Idempotency** means the service recognises a mail it already has, so Bydel can repeat one whose answer got lost. Without it, Bydel does not repeat such a campaign mail by itself, so that nobody gets it twice ([more](10-campaigns.md#when-the-provider-has-a-problem)).
 
 ## Outbox
 

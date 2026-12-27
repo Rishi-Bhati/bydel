@@ -75,6 +75,8 @@
 <li><strong>Daily cap reached</strong>: the default instance daily cap is <code>90</code>. Raise it under <strong>Instance</strong> (and check the connection&#39;s daily cap and the project&#39;s or category&#39;s daily share).</li>
 <li><strong>Queue high water (Unsent)</strong>: if you use Unsent, batches pause while Unsent&#39;s queue depth is above <code>queue_high_water</code> (default <code>500</code>).</li>
 </ul>
+<h3 id="a-campaign-stays-sending"><a class="heading-anchor" href="#a-campaign-stays-sending" aria-hidden="true" tabindex="-1">#</a>A campaign stays <code>sending</code></h3>
+<p>Look at the recent errors under <strong>Email → Connections</strong>. With <code>bad_credentials</code> or <code>rate_limited</code>, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. Other errors are tried again for up to 23 hours (<a href="/docs/campaigns/#when-the-provider-has-a-problem">details</a>).</p>
 <h3 id="mail-goes-to-outbox-instead-of-real-inboxes"><a class="heading-anchor" href="#mail-goes-to-outbox-instead-of-real-inboxes" aria-hidden="true" tabindex="-1">#</a>Mail goes to Outbox instead of real inboxes</h3>
 <p>New instances default to the built-in <strong>Outbox</strong> connection so you cannot email real people by accident. Add a real delivery connection under <strong>Instance → Connections</strong>, test it, and set it as the default (or assign it to the project or sender).</p>
 <h3 id="sender_not_checked-or-sender_rejected"><a class="heading-anchor" href="#sender_not_checked-or-sender_rejected" aria-hidden="true" tabindex="-1">#</a><code>sender_not_checked</code> or <code>sender_rejected</code></h3>

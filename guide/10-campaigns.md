@@ -55,7 +55,7 @@ Always send yourself a test before you queue a campaign.
 
 If the audience turns out to be empty, Bydel refuses to queue the campaign (`409 no_recipients`). The API accepts `allow_empty` if you really want that.
 
-You can **cancel** a campaign that has not finished. Messages already handed to the provider cannot be recalled. A campaign that is already `sent` cannot be cancelled.
+You can **cancel** a campaign that has not finished. Messages already handed to the provider cannot be recalled, and a request under way is finished. A campaign that is already `sent` cannot be cancelled.
 
 ### How fast it goes out
 
@@ -66,6 +66,14 @@ Bydel does not send everything at once. A background job runs and sends a batch 
 - **The send window**, described next.
 
 When a limit stops a campaign, it carries on as soon as the limit allows again.
+
+### When the provider has a problem
+
+- **It is down, or does not answer.** That run stops, and those not reached yet stay in line. With Resend and Unsent, Bydel repeats the mails that got no clear answer for up to 23 hours, in a way that lets the service recognise a mail it already has. After that they count as `failed`. The other services cannot recognise a repeat, so the people tried in that run count as `failed` at once: five at most, or one batch with Postmark and SMTP.
+- **It refuses the key, or your quota there is used up.** Nobody is lost. The campaign stays `sending` and carries on when the key or the quota is in order again.
+- **It refuses a whole batch**, which Resend and Postmark can do because of one bad address. Bydel then mails those people one by one, up to 25 per run, and only the bad address counts as `failed`.
+
+Somebody who counts as `failed` or `unknown` may have got the mail after all. You can [resend it](14-email-dashboard.md#resending-a-failed-message) person by person.
 
 > **Note:** The default daily cap of 90 is a deliberately cautious starting point. If you have a list of a few thousand people, raise **Instance → daily cap** and the connection's own daily cap first, and warm up gradually with your provider.
 

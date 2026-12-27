@@ -110,7 +110,7 @@
 <tr><td>SMTP</td><td>20</td><td>25 MB</td><td>No</td><td>No</td><td>No</td></tr>
 </tbody>
 </table></div>
-<p>When an adapter has no provider-side idempotency, Bydel applies its own idempotency guard so retries do not send duplicates.</p>
+<p><strong>Idempotency</strong> means the service recognises a mail it already has, so Bydel can repeat one whose answer got lost. Without it, Bydel does not repeat such a campaign mail by itself, so that nobody gets it twice (<a href="/docs/campaigns/#when-the-provider-has-a-problem">more</a>).</p>
 <h2 id="outbox"><a class="heading-anchor" href="#outbox" aria-hidden="true" tabindex="-1">#</a>Outbox</h2>
 <p><strong>Outbox</strong> is the built-in test adapter. It requires no settings, sends nothing over the network, and stores every message in the database so you can read it on each project&#39;s <strong>Outbox</strong> screen. New instances default to Outbox so you cannot mail real people by accident.</p>
 <h2 id="unsent"><a class="heading-anchor" href="#unsent" aria-hidden="true" tabindex="-1">#</a>Unsent</h2>

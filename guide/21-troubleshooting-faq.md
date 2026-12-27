@@ -11,6 +11,10 @@ Quick fixes for the most common problems when running Bydel, followed by answers
 - **Daily cap reached**: the default instance daily cap is `90`. Raise it under **Instance** (and check the connection's daily cap and the project's or category's daily share).
 - **Queue high water (Unsent)**: if you use Unsent, batches pause while Unsent's queue depth is above `queue_high_water` (default `500`).
 
+### A campaign stays `sending`
+
+Look at the recent errors under **Email → Connections**. With `bad_credentials` or `rate_limited`, the campaign waits until the provider accepts the key or has quota again: correct the key, or raise the plan. Nobody is skipped meanwhile. Other errors are tried again for up to 23 hours ([details](10-campaigns.md#when-the-provider-has-a-problem)).
+
 ### Mail goes to Outbox instead of real inboxes
 
 New instances default to the built-in **Outbox** connection so you cannot email real people by accident. Add a real delivery connection under **Instance → Connections**, test it, and set it as the default (or assign it to the project or sender).
