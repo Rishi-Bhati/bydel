@@ -95,10 +95,10 @@ function classifyReplyError(stage: SmtpStage, reply: SmtpReply): SmtpProtocolErr
   }
 
   if (code >= 400 && code < 500) {
-    // At this stage the answer may be about this one person, a full mailbox for example, and not about the server.
-    const busy = stage === "rcpt_to" ? RECIPIENT_BUSY : "rate_limited";
+    // The server took nothing and asks to come back later. After RCPT TO the answer may be about this one person, a full
+    // mailbox or greylisting for example, and not about the server.
     return new SmtpProtocolError({
-      code: code === 421 || code === 452 ? busy : "temp_failure",
+      code: stage === "rcpt_to" ? RECIPIENT_BUSY : "rate_limited",
       smtpCode: code,
       stage,
       message: `SMTP temporary failure at ${stage}${summary}.`,

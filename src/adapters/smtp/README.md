@@ -44,6 +44,18 @@ Intended as the **no-domain path** (design section 18) for small lists, personal
 - SMTP has no async bounce or complaint webhooks. Lists can degrade over time without bounce feedback; for serious or growing lists, use a dedicated provider or Unsent.
 - `checkSender` can only test SMTP login because SMTP does not verify whether a specific `From` address is authorized without sending a message.
 
+## What an answer means for a newsletter
+
+| What happened | Code | What Bydel does |
+|---|---|---|
+| `4xx` to `RCPT TO` | `recipient_busy` | Tries this person again about every half hour, on their own |
+| `4xx` at any other step | `rate_limited` | Nothing was taken: the person waits |
+| `535` (or `530`, `534` at login) | `bad_credentials` | Everybody waits until the login is right |
+| `5xx` to `RCPT TO` | `recipient_rejected` | This person counts as `failed` at once |
+| Another `5xx` to this person's mail | `rejected` | This person counts as `failed` at once |
+| No connection, a `5xx` before the first mail or to `RSET`, no `STARTTLS` | `not_connected` | Nothing was taken: everybody waits |
+| The connection breaks, or an answer cannot be read, during a mail | `unreachable`, `timeout`, `protocol_error` | Not repeated, because the server may have the mail: this person counts as `failed`. The others in the connection wait |
+
 ## Protocol & MIME details
 - Connects over `cloudflare:sockets` (`secureTransport: "starttls"` + `startTls()` on 587, or `"on"` on 465).
 - Supports `EHLO` (with `HELO` fallback), multi-line replies, `STARTTLS` followed by a second `EHLO` (RFC 3207), `AUTH PLAIN` and `AUTH LOGIN`, `MAIL FROM`, `RCPT TO`, `DATA` with RFC 5321 dot-stuffing, `RSET`, and `QUIT`.

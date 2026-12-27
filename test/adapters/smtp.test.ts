@@ -544,8 +544,8 @@ describe("smtpAdapter protocol flows", () => {
 
     const res = await adapter.send(makeConn(), makeMsg());
     expect(res.ok).toBe(false);
-    expect(res.code).toBe("tls_not_supported");
-    expect(res.retryable).toBe(false);
+    // Nothing was sent: the mail waits until the settings are right, and the message says what is wrong.
+    expect(res).toMatchObject({ code: "not_connected", retryable: true, message: expect.stringContaining("STARTTLS") });
     expect(sessions[0]!.commands.some((c) => c.line.startsWith("AUTH"))).toBe(false);
   });
 
@@ -638,6 +638,8 @@ describe("smtpAdapter testConnection and checkSender", () => {
 
 describe("smtpAdapter error mapping at each stage", () => {
   const fourXxStages: Array<{ name: string; opts: FakeServerOptions }> = [
+    { name: "greeting 450", opts: { greeting: ["450 Try again later"] } },
+    { name: "DATA end 451", opts: { dataEndReplies: [["451 Local error in processing"]] } },
     { name: "greeting 421", opts: { greeting: ["421 Service not available"] } },
     { name: "EHLO 451", opts: { ehloInitial: ["451 Try again later"] } },
     { name: "STARTTLS 454", opts: { starttlsReply: ["454 TLS not available due to temporary reason"] } },
@@ -649,12 +651,13 @@ describe("smtpAdapter error mapping at each stage", () => {
   ];
 
   for (const { name, opts } of fourXxStages) {
-    it(`maps 4xx (${name}) to retryable: true`, async () => {
+    it(`maps 4xx (${name}) to a refusal that took nothing`, async () => {
       const { factory } = createFakeSmtpFactory(opts);
       const adapter = createSmtpAdapter(factory);
       const res = await adapter.send(makeConn(), makeMsg());
       expect(res.ok).toBe(false);
       expect(res.retryable).toBe(true);
+      expect(res.code).toBe(name.startsWith("RCPT") ? "recipient_busy" : "rate_limited");
       expect(res.permanent_recipient_failure).toBeFalsy();
     });
   }
@@ -694,7 +697,6 @@ describe("smtpAdapter error mapping at each stage", () => {
   });
 
   const fiveXxNonRcpt: Array<{ name: string; opts: FakeServerOptions }> = [
-    { name: "greeting 554", opts: { greeting: ["554 Transaction failed"] } },
     { name: "MAIL FROM 550", opts: { mailFromReplies: [["550 Sender rejected"]] } },
     { name: "DATA 554", opts: { dataStartReplies: [["554 No valid recipients"]] } },
     { name: "DATA end 552", opts: { dataEndReplies: [["552 Message size exceeds fixed maximum"]] } },
@@ -710,6 +712,32 @@ describe("smtpAdapter error mapping at each stage", () => {
       expect(res.permanent_recipient_failure).toBeFalsy();
     });
   }
+
+  it("leaves people waiting whose turn never came, whatever the server said to somebody else", async () => {
+    const three = () => [makeMsg(), makeMsg(), makeMsg()];
+    const codes = async (opts: FakeServerOptions) =>
+      (await createSmtpAdapter(createFakeSmtpFactory(opts).factory).sendBatch!(makeConn(), three())).map((r) => r.code ?? "ok");
+    // Nobody's turn came: the server takes no mail at all.
+    expect(await codes({ greeting: ["554 No service here"] })).toEqual(["not_connected", "not_connected", "not_connected"]);
+    // Only the first one's came.
+    expect(await codes({ rsetReplies: [["451 Not now"]] })).toEqual(["ok", "rate_limited", "rate_limited"]);
+    expect(await codes({ rsetReplies: [["554 No"]] })).toEqual(["ok", "not_connected", "not_connected"]);
+    // An answer that cannot be read: nobody knows about the first, the others are certain.
+    expect(await codes({ mailFromReplies: [["what?"]] })).toEqual(["protocol_error", "not_connected", "not_connected"]);
+    // A refused key stays one, and a lasting refusal is about one person only.
+    expect(await codes({ authPlainReply: ["535 Bad credentials"] })).toEqual(["bad_credentials", "bad_credentials", "bad_credentials"]);
+    expect(await codes({ rcptToReplies: [["550 No such user"], ["250 OK"]] })).toEqual(["recipient_rejected", "ok", "ok"]);
+  });
+
+  it("does not take the server's own words for the limit of outside calls", async () => {
+    let reported = 0;
+    const conn = makeConn({ onCallLimit: () => void reported++ });
+    for (const greeting of ["554 Too many subrequests", "421 too many subrequests, try later"]) {
+      const res = await createSmtpAdapter(createFakeSmtpFactory({ greeting: [greeting] }).factory).send(conn, makeMsg());
+      expect(res.ok).toBe(false);
+    }
+    expect(reported).toBe(0);
+  });
 
   it("maps read timeouts to retryable timeout error", async () => {
     const { factory } = createFakeSmtpFactory({
@@ -887,7 +915,7 @@ describe("smtpAdapter sendBatch connection reuse", () => {
       makeMsg({ to: "two@example.com", idempotency_key: "k2" }),
     ]);
     expect(dataRes[0]!.ok).toBe(false);
-    expect(dataRes[0]!.code).not.toBe("not_connected");
+    expect(["unreachable", "timeout"]).toContain(dataRes[0]!.code);
     expect(dataRes[1]!.ok).toBe(false);
     expect(dataRes[1]!.code).toBe("not_connected");
     expect(dataRes[1]!.retryable).toBe(true);

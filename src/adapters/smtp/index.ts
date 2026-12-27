@@ -303,11 +303,13 @@ function errorToCheckResult(err: unknown): CheckResult {
   };
 }
 
-/** Turn unreachable/timeout failures into `not_connected` when no mail of this person was under way. */
-function notConnected(failure: SendResult): SendResult {
-  return failure.code === "unreachable" || failure.code === "timeout"
-    ? { ...failure, code: NOT_CONNECTED, retryable: true }
-    : failure;
+/**
+ * For people whose mail was not under way: whatever went wrong while connecting or with somebody else, the server took
+ * nothing of theirs. Only a refused login keeps its code, because the operator has to act, and so does a passing refusal.
+ */
+function notReached(failure: SendResult): SendResult {
+  if (failure.code === "bad_credentials" || failure.code === "rate_limited") return failure;
+  return { ...failure, code: failure.code === RECIPIENT_BUSY ? "rate_limited" : NOT_CONNECTED, retryable: true };
 }
 
 export interface CreateSmtpAdapterOptions {
@@ -397,8 +399,9 @@ export function createSmtpAdapter(
     try {
       session = await SmtpSession.open(transportFactory, config);
     } catch (err) {
-      if (isCallLimit(err)) conn.onCallLimit?.();
-      const failure = notConnected(errorToSendResult(err));
+      // What the server itself says is an answer, whatever words it uses.
+      if (!(err instanceof SmtpProtocolError) && isCallLimit(err)) conn.onCallLimit?.();
+      const failure = notReached(errorToSendResult(err));
       return msgs.map(() => ({ ...failure }));
     }
 
@@ -435,7 +438,7 @@ export function createSmtpAdapter(
           try {
             await session.reset();
           } catch (err) {
-            const failure = notConnected(errorToSendResult(err));
+            const failure = notReached(errorToSendResult(err));
             for (let j = i; j < msgs.length; j++) {
               results.push({ ...failure });
             }
@@ -455,7 +458,7 @@ export function createSmtpAdapter(
             !(err instanceof SmtpProtocolError) || err.smtpCode === 421 || err.code === "protocol_error";
           if (isFatalConnection) {
             // Their turn never came, so what the server said about this person does not hold for them.
-            const others = failure.code === RECIPIENT_BUSY ? { ...failure, code: "rate_limited" } : notConnected(failure);
+            const others = notReached(failure);
             for (let j = i + 1; j < msgs.length; j++) {
               results.push({ ...others });
             }
