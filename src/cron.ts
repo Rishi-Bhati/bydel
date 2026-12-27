@@ -20,6 +20,7 @@ import {
   type PendingCampaignItem,
   type Priority,
 } from "./data";
+import { isCallLimit } from "./adapters/net";
 import { TOKEN_REUSE_TTL_SEC } from "./turnstile";
 import {
   BUSY_WAIT_MS,
@@ -244,7 +245,7 @@ export async function runCron(
   let visits = 0;
 
   for (const { item, early } of planCampaignVisits(due, nowIso)) {
-    if (visits >= maxCampaigns || run.queries() > MAX_QUERIES_BEFORE_CAMPAIGN) break;
+    if (visits >= maxCampaigns || run.callsUsedUp || run.queries() > MAX_QUERIES_BEFORE_CAMPAIGN) break;
     try {
       const key = `${item.project_id}/${item.category_id}`;
       let conn = targets.get(key);
@@ -270,6 +271,7 @@ export async function runCron(
       outcomes.push(outcome);
       if (outcome.attempted > 0) usedPerConnection.set(conn.id, alreadyUsed + outcome.attempted);
     } catch (error) {
+      if (isCallLimit(error)) run.callsUsedUp = true;
       console.error("cron: campaign batch failed", item.project_id, item.id, error);
     }
   }

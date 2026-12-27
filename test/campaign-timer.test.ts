@@ -3,6 +3,8 @@ import { env } from "cloudflare:test";
 import { clearTestAdapters, registerTestAdapter } from "../src/adapters/registry";
 import { createSmtpAdapter } from "../src/adapters/smtp";
 import { resendAdapter } from "../src/adapters/resend";
+import { sesAdapter } from "../src/adapters/ses";
+import { fetchFor } from "../src/adapters/net";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
 import { DEFAULT_PROJECT_CONFIG } from "../src/config";
 import { createProject, sequenceScope, setInstanceDefault } from "../src/data";
@@ -63,9 +65,17 @@ async function connectFake(
   expect(made.ok).toBe(true);
 }
 
-async function smtpInFrontOf(mailbox: { to: string; subject: string }[], answer: (to: string) => string | undefined): Promise<void> {
+const LIMIT =
+  "Too many subrequests by single Worker invocation. To configure this limit, refer to https://developers.cloudflare.com/workers/wrangler/configuration/#limits";
+
+async function smtpInFrontOf(
+  mailbox: { to: string; subject: string }[],
+  answer: (to: string) => string | undefined,
+  sockets?: { n: number; max: number },
+): Promise<void> {
   await connectFake("conn-timer", "fake-timer", { idempotency: false, batchSize: 20 }, () => []);
   const smtp = createSmtpAdapter(async () => {
+    if (sockets && ++sockets.n > sockets.max) throw new Error(LIMIT);
     const replies = ["220 ready"];
     let to = "";
     let inData = false;
@@ -167,7 +177,7 @@ async function waitingOnes(n: number, minutesAgo: number, error = "recipient_bus
 
 async function otherLane(
   send: (msg: OutgoingMessage) => SendResult,
-  opts: { pace?: number; dailyCap?: number; check?: string; idempotency?: boolean } = {},
+  opts: { pace?: number; dailyCap?: number; check?: string; idempotency?: boolean; onFetch?: () => void } = {},
 ): Promise<void> {
   registerTestAdapter({
     ...resendAdapter,
@@ -176,7 +186,22 @@ async function otherLane(
     sendBatch: undefined,
     settingsSchema: [],
     validate: () => [],
-    send: async (_conn, msg) => send(msg),
+    send: async (conn, msg) => {
+      let r: SendResult | undefined;
+      try {
+        await fetchFor({
+          ...conn,
+          fetch: (async () => {
+            opts.onFetch?.();
+            r = send(msg);
+            return new Response("{}");
+          }) as typeof fetch,
+        })("https://api.example.com/");
+      } catch {
+        return { ok: false, code: "unreachable", message: "Could not reach it.", retryable: true };
+      }
+      return r ?? { ok: false, code: "unreachable", message: "No result.", retryable: true };
+    },
   } as Adapter);
   expect(
     (
@@ -572,5 +597,295 @@ describe("campaign timer", () => {
     expectNoDuplicates(box);
     // Sanity check: recoverStaleSending runs as part of runCron.
     expect(await recoverStaleSending(env, { nowMs: start })).toEqual({ recovered: [] });
+  }, 60000);
+
+  // Helper: real SES adapter hitting a per-invocation call limit.
+  const registerSes = (box: { subject: string; to: string }[], calls: { n: number; max: number }) => {
+    registerTestAdapter({
+      ...sesAdapter,
+      kind: "fake-timer",
+      send: (conn, msg) =>
+        sesAdapter.send(
+          {
+            ...conn,
+            settings: { region: "eu-west-1", access_key_id: "AKIAEXAMPLEEXAMPLE12" },
+            secrets: { access_key_id: "AKIAEXAMPLEEXAMPLE12", secret_access_key: "x".repeat(40) },
+            fetch: (async () => {
+              if (++calls.n > calls.max) throw new Error(LIMIT);
+              box.push({ subject: msg.subject, to: msg.to });
+              return Response.json({ MessageId: `m-${box.length}` });
+            }) as typeof fetch,
+          },
+          msg,
+        ),
+    });
+  };
+
+  // T7
+  it("T7: SES with 130 people, pace 60, 50 outside calls hands all mails and marks nobody failed", async () => {
+    const box: { subject: string; to: string }[] = [];
+    const calls = { n: 0, max: 50 };
+    await connectFake("conn-timer", "fake-timer", { idempotency: false }, () => [], { maxPerMinute: 60 });
+    clearTestAdapters();
+    registerSes(box, calls);
+    await seedSubscribers(130);
+    await addCampaign("ses-130");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+
+    for (let i = 0; i < 5; i++) {
+      calls.n = 0;
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+    }
+
+    expect(await handedCount("ses-130")).toBe(130);
+    const bad = (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE status <> 'handed'").first<{ n: number }>())!.n;
+    expect(bad).toBe(0);
+    expect(box).toHaveLength(130);
+    expectNoDuplicates(box);
+  }, 60000);
+
+  // T8
+  for (const pace of [40, 60]) {
+    it(`T8: two non-idempotent connections (400 and 12 people), first pace ${pace}, 50 calls: all handed, second gets turn within 35 min`, async () => {
+      const boxA: { subject: string; to: string }[] = [];
+      const boxB: { subject: string; to: string }[] = [];
+      const calls = { n: 0, max: 50 };
+      await connectFake("conn-timer", "fake-timer", { idempotency: false }, () => [], { maxPerMinute: pace });
+      clearTestAdapters();
+      registerSes(boxA, calls);
+      await otherLane(
+        (m) => {
+          boxB.push({ subject: m.subject, to: m.to });
+          return okResult();
+        },
+        {
+          pace: 40,
+          idempotency: false,
+          onFetch: () => {
+            if (++calls.n > calls.max) throw new Error(LIMIT);
+          },
+        },
+      );
+      await seedSubscribers(400);
+      await addCampaign("first-400");
+      await addCampaign(
+        "second-12",
+        "id IN ('s-1','s-2','s-3','s-4','s-5','s-6','s-7','s-8','s-9','s-10','s-11','s-12')",
+        { categoryId: "other" },
+      );
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.now();
+      const run = makeRunner();
+
+      let secondStartedAt: number | null = null;
+      for (let i = 0; i < 14; i++) {
+        calls.n = 0;
+        const t = start + i * 5 * MIN;
+        vi.setSystemTime(t);
+        await run(1000);
+        if (secondStartedAt === null && (await handedCount("second-12")) > 0) {
+          secondStartedAt = t - start;
+        }
+      }
+
+      expect(secondStartedAt).not.toBeNull();
+      expect(secondStartedAt!).toBeLessThanOrEqual(35 * MIN);
+      expect(await handedCount("first-400")).toBe(400);
+      expect(await handedCount("second-12")).toBe(12);
+      expectNoDuplicates(boxA);
+      expectNoDuplicates(boxB);
+    }, 60000);
+  }
+
+  // T9
+  it("T9: SES and an idempotent service sharing 50 outside calls hand every mail without duplicates", async () => {
+    const boxA: { subject: string; to: string }[] = [];
+    const boxB: { subject: string; to: string }[] = [];
+    const seenKeys = new Map<string, string>();
+    const calls = { n: 0, max: 50 };
+    await connectFake("conn-timer", "fake-timer", { idempotency: false }, () => [], { maxPerMinute: 40 });
+    clearTestAdapters();
+    registerSes(boxA, calls);
+    await otherLane(
+      (m) => {
+        const before = seenKeys.get(m.idempotency_key);
+        if (before === undefined) {
+          seenKeys.set(m.idempotency_key, m.to);
+          boxB.push({ subject: m.subject, to: m.to });
+        }
+        return okResult();
+      },
+      {
+        pace: 40,
+        idempotency: true,
+        onFetch: () => {
+          if (++calls.n > calls.max) throw new Error(LIMIT);
+        },
+      },
+    );
+    await seedSubscribers(100);
+    await addCampaign("ses-100");
+    await addCampaign("idem-100", "1 = 1", { categoryId: "other" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+
+    for (let i = 0; i < 9; i++) {
+      calls.n = 0;
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+    }
+
+    expect(await handedCount("ses-100")).toBe(100);
+    expect(await handedCount("idem-100")).toBe(100);
+    expectNoDuplicates(boxA);
+    expectNoDuplicates(boxB);
+  }, 60000);
+
+  // T10
+  it("T10: Resend batches of 10 hitting the call limit after 2 calls hand all 60 and reuse the same idempotency key", async () => {
+    const seen = new Map<string, string[]>();
+    const mailbox: { subject: string; to: string }[] = [];
+    const repeatKeys: { first: string; second: string; to: string }[] = [];
+    const firstKeyByTo = new Map<string, string>();
+    let n = 0;
+    let max = 2;
+
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 10 }, () => [], { maxPerMinute: 60 });
+    clearTestAdapters();
+    registerTestAdapter({
+      ...resendAdapter,
+      kind: "fake-timer",
+      capabilities: { ...resendAdapter.capabilities, batchSize: 10 },
+      settingsSchema: [],
+      validate: () => [],
+      sendBatch: (conn, msgs, opts) =>
+        resendAdapter.sendBatch!(
+          {
+            ...conn,
+            secrets: { api_key: "re_test" },
+            fetch: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+              const key = new Headers(init?.headers).get("Idempotency-Key") ?? opts?.idempotencyKey ?? "";
+              const toList = msgs.map((m) => m.to);
+              for (const to of toList) {
+                const prev = firstKeyByTo.get(to);
+                if (prev) repeatKeys.push({ first: prev, second: key, to });
+                else firstKeyByTo.set(to, key);
+              }
+              if (++n > max) throw new Error(LIMIT);
+              if (!seen.has(key)) {
+                seen.set(key, toList);
+                for (const m of msgs) mailbox.push({ subject: m.subject, to: m.to });
+              }
+              return Response.json({ data: msgs.map((_, i) => ({ id: `r-${n}-${i}` })) });
+            }) as typeof fetch,
+          },
+          msgs,
+          opts,
+        ),
+    });
+
+    await seedSubscribers(60);
+    await addCampaign("resend-60");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+
+    for (let i = 0; i < 6; i++) {
+      n = 0;
+      max = 2;
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+    }
+
+    expect(await handedCount("resend-60")).toBe(60);
+    expect(mailbox).toHaveLength(60);
+    expectNoDuplicates(mailbox);
+    // The batch rejected by the call limit was retried under the exact same idempotency key.
+    expect(repeatKeys.length).toBeGreaterThan(0);
+    for (const r of repeatKeys) expect(r.second).toBe(r.first);
+  }, 60000);
+
+  // T11
+  it("T11: SMTP whose second connection is refused by the call limit hands all 60 mails with no duplicates", async () => {
+    const box: { subject: string; to: string }[] = [];
+    const sockets = { n: 0, max: 1 };
+    await smtpInFrontOf(box, () => undefined, sockets);
+    await seedSubscribers(60);
+    await addCampaign("smtp-60");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const run = makeRunner();
+
+    for (let i = 0; i < 5; i++) {
+      sockets.n = 0;
+      sockets.max = 1;
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+    }
+
+    expect(await handedCount("smtp-60")).toBe(60);
+    expect(box).toHaveLength(60);
+    expectNoDuplicates(box);
+  }, 60000);
+
+  // T13 (callsUsedUp portion)
+  it("T13b: a sequence mail due when outside calls are used up stays due and goes out in the next run, once", async () => {
+    const box: { to: string; subject: string }[] = [];
+    await connectFake("conn-timer", "fake-timer", { idempotency: true }, (ms) => {
+      for (const m of ms) box.push({ subject: m.subject, to: m.to });
+      return ms.map(okResult);
+    });
+    await seedSubscribers(1);
+    const nowMs = Date.UTC(2026, 11, 16, 12, 0, 0);
+    const nowIso = new Date(nowMs).toISOString();
+    const seqDb = sequenceScope(env, "default");
+    await seqDb.createSequence({
+      id: "seq-calls",
+      name: "Seq Calls",
+      trigger: "manual",
+      triggerFilter: null,
+      exitChannels: null,
+      allowReentry: false,
+      status: "active",
+      at: nowIso,
+    });
+    await seqDb.replaceSequenceSteps("seq-calls", [
+      {
+        position: 1,
+        delayMinutes: 0,
+        categoryId: "updates",
+        subject: "Welcome step",
+        preheader: "",
+        bodyMd: "Hello",
+        conditions: null,
+      },
+    ]);
+    await seqDb.upsertEnrollment({
+      sequenceId: "seq-calls",
+      subscriberId: "s-0",
+      runNumber: 1,
+      nextDueAt: nowIso,
+      startedAt: nowIso,
+    });
+
+    const first = await runSequencesCron(env, {
+      nowMs,
+      run: { queries: () => 10, callsUsedUp: true },
+    });
+    expect(first.deferredByLimit).toBe(1);
+    expect(first.sent).toBe(0);
+    expect(box).toHaveLength(0);
+
+    const second = await runSequencesCron(env, {
+      nowMs: nowMs + 5 * MIN,
+      run: { queries: () => 10, callsUsedUp: false },
+    });
+    expect(second.sent).toBe(1);
+    expect(box).toHaveLength(1);
+    expectNoDuplicates(box);
   }, 60000);
 });

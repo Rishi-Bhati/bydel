@@ -292,9 +292,27 @@ export function withTimeout(doFetch: typeof fetch, ms = PROVIDER_TIMEOUT_MS): ty
   };
 }
 
+/** True when the runtime refused to start an outside call because the invocation limit was reached. */
+export function isCallLimit(err: unknown): boolean {
+  // Cloudflare throws this text before the call leaves; match loosely because it comes from a public issue, not docs.
+  return /too many subrequests/i.test(err instanceof Error ? err.message : String(err));
+}
+
+/** Wrap a fetch so hitting the per-invocation outside-call limit notifies the pipeline before rethrowing. */
+export function reportCallLimit(conn: { onCallLimit?: () => void }, doFetch: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    try {
+      return await doFetch(input, init);
+    } catch (err) {
+      if (isCallLimit(err)) conn.onCallLimit?.();
+      throw err;
+    }
+  };
+}
+
 /** The fetch to use for a connection: the injected one (tests), the runtime hook, or the global one. */
-export function fetchFor(conn: { fetch?: typeof fetch }): typeof fetch {
-  return withTimeout(conn.fetch ?? outboundFetchHook ?? ((input, init) => fetch(input, init)));
+export function fetchFor(conn: { fetch?: typeof fetch; onCallLimit?: () => void }): typeof fetch {
+  return withTimeout(reportCallLimit(conn, conn.fetch ?? outboundFetchHook ?? ((input, init) => fetch(input, init))));
 }
 
 /** Classify an HTTP status for SendResult.retryable. */

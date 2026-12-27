@@ -846,6 +846,52 @@ describe("smtpAdapter sendBatch connection reuse", () => {
     expect(results[2]!.ok).toBe(false);
     expect(results[2]!.retryable).toBe(true);
   });
+
+  // T16
+  it("T16: returns not_connected when the connection fails to open, RSET fails, or drops before a person's turn — not during it", async () => {
+    // 1. Connection refused when opening.
+    let callLimitHit = false;
+    const refusedAdapter = createSmtpAdapter(async () => {
+      throw new Error("Too many subrequests by single Worker invocation.");
+    });
+    const refusedRes = await refusedAdapter.sendBatch!(
+      makeConn({
+        onCallLimit: () => {
+          callLimitHit = true;
+        },
+      }),
+      [makeMsg({ to: "one@example.com", idempotency_key: "k1" })],
+    );
+    expect(callLimitHit).toBe(true);
+    expect(refusedRes[0]!.ok).toBe(false);
+    expect(refusedRes[0]!.code).toBe("not_connected");
+    expect(refusedRes[0]!.retryable).toBe(true);
+
+    // 2. RSET fails between message 1 and message 2.
+    const rsetFactory = createFakeSmtpFactory({ dropOn: "RSET" });
+    const rsetRes = await createSmtpAdapter(rsetFactory.factory).sendBatch!(makeConn(), [
+      makeMsg({ to: "one@example.com", idempotency_key: "k1" }),
+      makeMsg({ to: "two@example.com", idempotency_key: "k2" }),
+      makeMsg({ to: "three@example.com", idempotency_key: "k3" }),
+    ]);
+    expect(rsetRes[0]!.ok).toBe(true);
+    expect(rsetRes[1]!.code).toBe("not_connected");
+    expect(rsetRes[1]!.retryable).toBe(true);
+    expect(rsetRes[2]!.code).toBe("not_connected");
+    expect(rsetRes[2]!.retryable).toBe(true);
+
+    // 3. Connection drops during message 1's DATA_END (under way) vs message 2 (before their turn).
+    const dataFactory = createFakeSmtpFactory({ dropOn: "DATA_END" });
+    const dataRes = await createSmtpAdapter(dataFactory.factory).sendBatch!(makeConn(), [
+      makeMsg({ to: "one@example.com", idempotency_key: "k1" }),
+      makeMsg({ to: "two@example.com", idempotency_key: "k2" }),
+    ]);
+    expect(dataRes[0]!.ok).toBe(false);
+    expect(dataRes[0]!.code).not.toBe("not_connected");
+    expect(dataRes[1]!.ok).toBe(false);
+    expect(dataRes[1]!.code).toBe("not_connected");
+    expect(dataRes[1]!.retryable).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

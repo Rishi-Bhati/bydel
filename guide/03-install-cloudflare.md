@@ -108,7 +108,7 @@ These live in `wrangler.jsonc` under `vars`:
 
 `wrangler.jsonc` contains a cron trigger, `*/5 * * * *`: Cloudflare runs Bydel's background job every five minutes. Each run sends queued campaign mail and advances sequences. Each connection sends at most its **max per minute** setting in a run (default 40). In practice a large campaign on Workers goes out at roughly 40 messages per connection every five minutes, about 480 an hour, so plan time for big lists.
 
-> **Note:** On the **Workers Free** plan a run may make at most 50 calls to outside services. Resend and Postmark take many messages in one call and are not affected. Services that take one message per call (SES, Mailgun, SendGrid, or an Unsent service reached over the internet) are: keep **max per minute** at 40 or less on those connections. New connections start at 40; one you added earlier may still be at 60, so check it. With SES, Mailgun and SendGrid, messages over the limit are marked as failed and are not tried again.
+> **Note:** On the **Workers Free** plan a run may make at most 50 calls to outside services. Resend and Postmark take many messages in one call and are not affected. Services that take one message per call (SES, Mailgun, SendGrid, or an Unsent service reached over the internet) are: keep **max per minute** at 40 or less on those connections. New connections start at 40; one you added earlier may still be at 60, so check it. If a run reaches the limit, the people not reached wait for the next run.
 
 ### Static assets
 

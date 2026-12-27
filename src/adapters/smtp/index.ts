@@ -1,8 +1,9 @@
 // SMTP delivery adapter (design 7.1, 7.2, 18).
 // Uses Cloudflare Workers TCP sockets (`cloudflare:sockets`, lazily imported) behind `SmtpTransport`.
 
-import { checkOutboundHost, isNonCanonicalIpv4, isOutboundHostAllowListed, isPrivateAddress } from "../net";
+import { checkOutboundHost, isCallLimit, isNonCanonicalIpv4, isOutboundHostAllowListed, isPrivateAddress } from "../net";
 import {
+  NOT_CONNECTED,
   RECIPIENT_BUSY,
   type Adapter,
   type Capabilities,
@@ -302,6 +303,13 @@ function errorToCheckResult(err: unknown): CheckResult {
   };
 }
 
+/** Turn unreachable/timeout failures into `not_connected` when no mail of this person was under way. */
+function notConnected(failure: SendResult): SendResult {
+  return failure.code === "unreachable" || failure.code === "timeout"
+    ? { ...failure, code: NOT_CONNECTED, retryable: true }
+    : failure;
+}
+
 export interface CreateSmtpAdapterOptions {
   timeoutMs?: number;
 }
@@ -389,7 +397,8 @@ export function createSmtpAdapter(
     try {
       session = await SmtpSession.open(transportFactory, config);
     } catch (err) {
-      const failure = errorToSendResult(err);
+      if (isCallLimit(err)) conn.onCallLimit?.();
+      const failure = notConnected(errorToSendResult(err));
       return msgs.map(() => ({ ...failure }));
     }
 
@@ -426,7 +435,7 @@ export function createSmtpAdapter(
           try {
             await session.reset();
           } catch (err) {
-            const failure = errorToSendResult(err);
+            const failure = notConnected(errorToSendResult(err));
             for (let j = i; j < msgs.length; j++) {
               results.push({ ...failure });
             }
@@ -446,7 +455,7 @@ export function createSmtpAdapter(
             !(err instanceof SmtpProtocolError) || err.smtpCode === 421 || err.code === "protocol_error";
           if (isFatalConnection) {
             // Their turn never came, so what the server said about this person does not hold for them.
-            const others = failure.code === RECIPIENT_BUSY ? { ...failure, code: "rate_limited" } : failure;
+            const others = failure.code === RECIPIENT_BUSY ? { ...failure, code: "rate_limited" } : notConnected(failure);
             for (let j = i + 1; j < msgs.length; j++) {
               results.push({ ...others });
             }

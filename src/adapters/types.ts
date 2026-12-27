@@ -58,6 +58,8 @@ export interface Connection {
   fetch?: typeof fetch;
   /** Workers service binding, when the connection uses one (Unsent). */
   binding?: { fetch: typeof fetch };
+  /** Called when the runtime refuses to start another outside call in this invocation. */
+  onCallLimit?: () => void;
 }
 
 export interface CheckResult {
@@ -108,6 +110,8 @@ export interface SendResult {
 
 /** `code` of a passing refusal that may concern only this one person: a full mailbox, for example. Nothing was taken. */
 export const RECIPIENT_BUSY = "recipient_busy";
+/** `code` when no mail of this person was under way: the connection did not open or broke before their turn. */
+export const NOT_CONNECTED = "not_connected";
 
 export type MessageState = "handed" | "sent" | "delivered" | "bounced" | "complained" | "failed" | "deferred";
 

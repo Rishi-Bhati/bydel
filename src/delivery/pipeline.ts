@@ -4,7 +4,7 @@
  */
 import type { Env } from "../env";
 import { now, uuid } from "../env";
-import { RECIPIENT_BUSY, type Adapter, type OutgoingMessage, type SendResult as AdapterSendResult } from "../adapters/types";
+import { NOT_CONNECTED, RECIPIENT_BUSY, type Adapter, type OutgoingMessage, type SendResult as AdapterSendResult } from "../adapters/types";
 import { batchKeyFromMessageKeys } from "../adapters/resend";
 import {
   adoptOldBatches,
@@ -77,7 +77,7 @@ const BIG_BATCH_WAIT_MS = 10 * 60_000;
  */
 const BATCH_REFUSED = "batch_refused";
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
-const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited", BATCH_REFUSED]);
+const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited", NOT_CONNECTED, BATCH_REFUSED]);
 const LAST_TRY = "; last try: ";
 /** How long somebody whose mailbox is full or busy is left alone between two tries. */
 export const BUSY_WAIT_MS = 30 * 60_000;
@@ -523,6 +523,9 @@ export async function sendImmediateMessage(
 
   // 6. Send via adapter
   const runtimeConn = await loadRuntimeConnection(env, target.connectionRow, { fetch: opts.fetch });
+  runtimeConn.onCallLimit = () => {
+    if (opts.run) opts.run.callsUsedUp = true;
+  };
   let sendRes: AdapterSendResult;
   try {
     sendRes = await target.adapter.send(runtimeConn, outgoing);
@@ -771,6 +774,11 @@ export async function sendCampaignBatch(
   }
 
   const runtimeConn = await loadRuntimeConnection(env, target.connectionRow, { fetch: opts.fetch });
+  let callsUsedUp = false;
+  runtimeConn.onCallLimit = () => {
+    callsUsedUp = true;
+    if (opts.run) opts.run.callsUsedUp = true;
+  };
 
   // Respect queueDepth / queue_high_water where adapter supports it.
   if (
@@ -1119,6 +1127,9 @@ export async function sendCampaignBatch(
         const message = err instanceof Error ? err.message : "send threw";
         part = items.map(() => ({ ok: false, code: "adapter_error", message, retryable: true }));
       }
+      if (callsUsedUp) stopped = true;
+      // This request never left. A provider that knows the key can be asked again anyway; for the others it was no try.
+      if (callsUsedUp && !target.adapter.capabilities.idempotency && !part.some((res) => res.ok)) break;
       const answers = items.map(
         (_, j) => part[j] ?? { ok: false, code: "missing_batch_result", message: "No result returned", retryable: true },
       );
@@ -1130,7 +1141,7 @@ export async function sendCampaignBatch(
       // Provider down, or it refuses the key: the others keep their place instead of failing too.
       const wholeBatchDown = items.length > 1 && failuresInARow >= items.length;
       const refused = answers.every((res) => !res.ok && res.code === "bad_credentials");
-      if (refused || wholeBatchDown || failuresInARow >= MAX_FAILURES_IN_A_ROW) {
+      if (stopped || refused || wholeBatchDown || failuresInARow >= MAX_FAILURES_IN_A_ROW) {
         stopped = true;
         break;
       }

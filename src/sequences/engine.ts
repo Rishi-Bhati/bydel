@@ -948,7 +948,7 @@ export async function runSequencesCron(
 
   // Defer closed-window enrollments first so open-window projects are not starved within bounded batches.
   const openRows: DueSequenceEnrollmentRow[] = [];
-  const enough = () => Boolean(opts.run && opts.run.queries() > MAX_QUERIES_BEFORE_ENROLLMENT);
+  const enough = () => Boolean(opts.run && (opts.run.callsUsedUp || opts.run.queries() > MAX_QUERIES_BEFORE_ENROLLMENT));
   let stoppedByLimit = false;
   for (const row of dueRows) {
     if (enough()) {
