@@ -213,6 +213,10 @@ npm run deploy
 </blockquote>
 <h2 id="running-unsent-alongside-bydel"><a class="heading-anchor" href="#running-unsent-alongside-bydel" aria-hidden="true" tabindex="-1">#</a>Running Unsent alongside Bydel</h2>
 <p>Unsent is a sibling open-source sending service. If it runs on the same Cloudflare account, <code>--unsent-service &lt;name&gt;</code> or <code>--with-unsent &lt;path-or-git-url&gt;</code> connect the two through a service binding. This is optional. See <a href="/docs/delivery-connections/#unsent">Delivery connections</a> for the adapter settings.</p>
+<p>Without a service binding, Bydel calls Unsent at its web address. If both are on <code>workers.dev</code> in the same account, Cloudflare blocks that call unless Bydel has a compatibility flag. New installs have it. If your <code>wrangler.jsonc</code> (or your copy of <code>wrangler.toml</code>) is older, add this line next to <code>compatibility_date</code> and deploy again:</p>
+<div class="code-block"><span class="code-lang">jsonc</span><pre tabindex="0"><code class="language-jsonc">&quot;compatibility_flags&quot;: [&quot;global_fetch_strictly_public&quot;],
+</code></pre></div>
+<p>In <code>wrangler.toml</code> it is <code>compatibility_flags = [&quot;global_fetch_strictly_public&quot;]</code>.</p>
 <h2 id="next-step"><a class="heading-anchor" href="#next-step" aria-hidden="true" tabindex="-1">#</a>Next step</h2>
 <p><a href="/docs/first-run-setup/">First-run setup</a>.</p>
 </div>
