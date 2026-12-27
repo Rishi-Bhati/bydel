@@ -706,7 +706,8 @@ const QUEUED_UNLESS_CANCELLED = `(SELECT CASE c.status WHEN 'cancelled' THEN 'sk
  * may have called these messages `unknown` in the meantime; what the provider answered counts for more. The untried are
  * put back as if they had not been picked. Every change to a recipient is tied to the message of this round, so nobody
  * is touched whom another round or the operator has handled since. It can be repeated when the answer of the database got
- * lost: only messages that still are as this round claimed them (`claimedAt`) are changed and counted.
+ * lost: only messages that still are as this round claimed them (`claimedAt`) are changed and counted, and mails that
+ * went out only once.
  */
 export async function finishCampaignBatchSend(
   env: Env,
@@ -733,6 +734,10 @@ export async function finishCampaignBatchSend(
   // failed claim, somebody given up may just as well be another round's.
   const givenUp = input.undoClaim ? "" : ` OR (%.status = 'unknown' AND %.error = '${INTERRUPTED}')`;
   const ours = (m: string) => `((%.status = 'sending' AND %.updated_at = ?)${givenUp})`.replaceAll("%", m);
+  // A mail that went out is written down whatever others made of the message since, or somebody gets it twice. Once:
+  // `handed_at` is set with it, and only then can the provider report a delivery or a bounce.
+  const oursOrOut = (m: string) =>
+    `(${ours(m)} OR (x.ok AND ${m}.handed_at IS NULL AND ${m}.status IN ('sending', 'failed', 'unknown')))`;
 
   if (outcomes.length) {
     const list = JSON.stringify(outcomes);
@@ -743,25 +748,25 @@ export async function finishCampaignBatchSend(
         `${withList({ id: "messageId", ok: "ok" })}
          INSERT INTO send_counts (day, scope, sent)
          SELECT ?, s.value, COUNT(*) FROM x CROSS JOIN messages m ON m.id = x.id CROSS JOIN json_each(?) s
-         WHERE x.ok AND ${ours("m")}
+         WHERE x.ok AND ${oursOrOut("m")}
          GROUP BY s.value
          ON CONFLICT(day, scope) DO UPDATE SET sent = sent + excluded.sent`,
       ).bind(list, finishedAt.slice(0, 10), JSON.stringify([...new Set(scopes)]), claimedAt),
       env.DB.prepare(
-        `${withList({ id: "messageId", subscriber_id: "subscriberId", status: "recipientStatus" })}
+        `${withList({ id: "messageId", subscriber_id: "subscriberId", status: "recipientStatus", ok: "ok" })}
          UPDATE campaign_recipients
          SET status = CASE x.status WHEN 'queued' THEN ${QUEUED_UNLESS_CANCELLED} ELSE x.status END
          FROM x CROSS JOIN messages m ON m.id = x.id
          WHERE campaign_recipients.project_id = ? AND campaign_recipients.campaign_id = ?
            AND campaign_recipients.subscriber_id = x.subscriber_id AND campaign_recipients.message_id = x.id
-           AND ${ours("m")}`,
+           AND ${oursOrOut("m")}`,
       ).bind(list, projectId, campaignId, claimedAt),
       env.DB.prepare(
         `${withList({ id: "messageId", status: "newStatus", remote_id: "remoteId", error: "error", ok: "ok" })}
          UPDATE messages
          SET status = x.status, remote_id = COALESCE(x.remote_id, messages.remote_id), error = x.error,
              handed_at = CASE WHEN x.ok THEN ? ELSE messages.handed_at END, updated_at = ?
-         FROM x WHERE messages.id = x.id AND ${ours("messages")}`,
+         FROM x WHERE messages.id = x.id AND ${oursOrOut("messages")}`,
       ).bind(list, finishedAt, finishedAt, claimedAt),
     );
   }
@@ -840,10 +845,14 @@ export async function listStaleSendingMessages(
   return (results ?? []) as MessageRow[];
 }
 
-/** Transition stale 'sending' messages, their recipients and the statistics to 'unknown', in one transaction. */
+/**
+ * Transition stale 'sending' messages, their recipients and the statistics to 'unknown', in one transaction. Not the
+ * ones claimed anew since they were read: those are being mailed right now.
+ */
 export async function markMessagesUnknown(
   env: Env,
   messages: MessageRow[],
+  staleBeforeIso: string,
   at = now(),
 ): Promise<void> {
   if (!messages.length) return;
@@ -853,8 +862,8 @@ export async function markMessagesUnknown(
     statsOfStmt(env.DB, ids, -1),
     env.DB.prepare(
       `UPDATE messages SET status = 'unknown', error = COALESCE(error, '${INTERRUPTED}'), updated_at = ?
-       WHERE id IN (SELECT value FROM json_each(?)) AND status = 'sending'`,
-    ).bind(at, list),
+       WHERE id IN (SELECT value FROM json_each(?)) AND status = 'sending' AND updated_at < ?`,
+    ).bind(at, list, staleBeforeIso),
     // Only the recipient that still belongs to this message: somebody may have been mailed again since.
     env.DB.prepare(
       `UPDATE campaign_recipients SET status = 'unknown'

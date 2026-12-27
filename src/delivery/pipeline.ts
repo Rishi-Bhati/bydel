@@ -1236,7 +1236,7 @@ export async function recoverStaleSending(
   const staleBeforeIso = new Date(cutoffMs).toISOString();
   const stale = await listStaleSendingMessages(env, staleBeforeIso, opts.limit ?? 100);
   if (!stale.length) return { recovered: [] };
-  await markMessagesUnknown(env, stale, now());
+  await markMessagesUnknown(env, stale, staleBeforeIso, now());
   return { recovered: stale };
 }
 

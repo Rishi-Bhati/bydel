@@ -7,7 +7,7 @@ import { createSmtpAdapter } from "../src/adapters/smtp";
 import { mapUnsentError } from "../src/adapters/unsent/map";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
 import { unsentAdapter } from "../src/adapters/unsent";
-import { isSuppressed, scope, setInstanceDefault } from "../src/data";
+import { isSuppressed, type MessageRow, recordEventAndApplyMessageUpdate, scope, setInstanceDefault } from "../src/data";
 import { createValidatedConnection, recoverStaleSending, sendCampaignBatch } from "../src/delivery";
 import { hookedDb } from "./db-hooks";
 import { setupTestDb } from "./helpers";
@@ -1035,6 +1035,132 @@ describe("campaign retries", () => {
     await rounds(3).catch(() => undefined);
     expect(provider.mailbox).toEqual([mail(0)]);
     expect(await people()).toEqual({ handed: 1 });
+    await expectStatsToMatch();
+  });
+
+  /** Refuses the first request. The second is taken, and its answer waits for `answer`. */
+  async function slowSecondAnswer(first: () => void = () => {}) {
+    const provider = new Provider();
+    let requests = 0;
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await connect({ idempotency: false }, async (msgs) => {
+      if (++requests === 1) {
+        first();
+        return [quotaUsedUp];
+      }
+      const taken = provider.take(undefined, msgs);
+      if (requests === 2) await held;
+      return taken;
+    });
+    await seedCampaign(1);
+    return { provider, answer };
+  }
+
+  it("two rounds claim somebody in the same millisecond and the claim of one fails: one mail", async () => {
+    const { provider, answer } = await slowSecondAnswer();
+    await round();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 1000);
+    let other: Promise<unknown> | undefined;
+    const DB = hookedDb(async (_sql, batch = "") => {
+      if (other || !/attempts = attempts \+ 1/.test(batch)) return;
+      other = round();
+      // Not vi.waitFor: it moves the faked clock on.
+      while (!provider.mailbox.length) await new Promise((resolve) => setTimeout(resolve, 5));
+      throw new Error("D1 failed");
+    });
+    await expect(sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN)).rejects.toThrow("D1 failed");
+    answer();
+    await other;
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await round().catch(() => undefined);
+    expect(provider.mailbox).toEqual([mail(0)]);
+    expect(await people()).toEqual({ handed: 1 });
+    await expectStatsToMatch();
+  });
+
+  it("stale recovery leaves a message alone that was claimed anew since it looked: one mail", async () => {
+    const start = Date.now();
+    const { provider, answer } = await slowSecondAnswer(() => vi.setSystemTime(start + 6 * 60_000));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    let looked!: () => void;
+    let goOn!: () => void;
+    const hasLooked = new Promise<void>((resolve) => (looked = resolve));
+    const claimedAnew = new Promise<void>((resolve) => (goOn = resolve));
+    const slow = { ...env, DB: hookedDb(async (_sql, batch) => { if (batch) { looked(); await claimedAnew; } }) };
+    let recovery: Promise<unknown> | undefined;
+    let other: Promise<unknown> | undefined;
+    const DB = hookedDb(
+      async (_sql, batch = "") => {
+        if (recovery || !RESULTS.test(batch)) return;
+        recovery = recoverStaleSending(slow, { nowMs: Date.now() });
+        await hasLooked;
+      },
+      async (batch) => {
+        if (other || !RESULTS.test(batch)) return;
+        vi.setSystemTime(Date.now() + 20);
+        other = round();
+        await vi.waitFor(() => expect(provider.mailbox).toHaveLength(1));
+        goOn();
+        await recovery;
+        expect((await messageRows())[0]!.status).toBe("sending");
+        throw lost();
+      },
+    );
+    await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN);
+    answer();
+    await other;
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await round().catch(() => undefined);
+    expect(provider.mailbox).toEqual([mail(0)]);
+    expect(await people()).toEqual({ handed: 1 });
+    await expectStatsToMatch();
+  });
+
+  it.each(["unknown", "failed"])("a mail that went out is written down although it was called %s meanwhile", async (status) => {
+    const provider = new Provider();
+    await connect({ idempotency: false }, async (msgs) => {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE messages SET status = ?, error = 'another'").bind(status),
+        env.DB.prepare("UPDATE message_stats SET status = ? WHERE status = 'sending'").bind(status),
+        env.DB.prepare("UPDATE campaign_recipients SET status = ?").bind(status),
+      ]);
+      return provider.take(undefined, msgs);
+    });
+    await seedCampaign(1);
+    await round();
+    expect(await people()).toEqual({ handed: 1 });
+    expect(await env.DB.prepare("SELECT status, error, remote_id IS NOT NULL AS known FROM messages").first())
+      .toEqual({ status: "handed", error: null, known: 1 });
+    expect(await env.DB.prepare("SELECT sent FROM send_counts WHERE scope = '*'").first()).toEqual({ sent: 1 });
+    await expectStatsToMatch();
+  });
+
+  it.each(["delivered", "bounced", "failed"] as const)("a result saved a second time leaves a mail alone that %s since", async (type) => {
+    const provider = new Provider();
+    await connect({}, (msgs, key) => provider.take(key, msgs));
+    await seedCampaign(1);
+    const recipientStatus = type === "delivered" ? "sent" : "failed";
+    let saves = 0;
+    const DB = hookedDb(
+      async () => {},
+      async (batch) => {
+        if (!RESULTS.test(batch) || ++saves > 1) return;
+        const message = (await env.DB.prepare("SELECT * FROM messages").first()) as unknown as MessageRow;
+        await recordEventAndApplyMessageUpdate(env, {
+          connectionId: "conn-retry", projectId: "default", message, eventId: `e-${type}`, type, bounceKind: null,
+          detail: null, at: new Date().toISOString(), nextMessageStatus: type, campaignRecipientStatus: recipientStatus,
+        });
+        throw lost();
+      },
+    );
+    await sendCampaignBatch({ ...env, DB }, "default", CAMPAIGN);
+    expect(saves).toBe(2);
+    expect((await messageRows())[0]!.status).toBe(type);
+    expect(await people()).toEqual({ [recipientStatus]: 1 });
+    expect(await env.DB.prepare("SELECT sent FROM send_counts WHERE scope = '*'").first()).toEqual({ sent: 1 });
     await expectStatsToMatch();
   });
 
