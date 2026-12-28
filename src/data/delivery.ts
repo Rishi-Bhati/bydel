@@ -341,7 +341,8 @@ export function batchMessageKey(batchKey: string, place: number): string {
 
 /**
  * The next recipients of a campaign, with subscriber, suppression and topic opt-out state.
- * `fresh`: not tried yet on this connection. `retries`: the last try failed and may be repeated, longest ago first.
+ * `fresh`: not tried yet on this connection. `retries`: the last try failed and may be repeated. Mails that may have
+ * arrived come first, because only they run out of time; within that, longest ago first.
  * Somebody whose message is still `sending` is in neither list: another round, or stale recovery (7.6), decides.
  */
 export async function fetchCampaignBatchCandidates(
@@ -353,6 +354,8 @@ export async function fetchCampaignBatchCandidates(
     connectionId: string;
     freshLimit: number;
     retryLimit: number;
+    /** Codes in front of an error that say the provider certainly did not take the mail. */
+    notTakenCodes: string[];
   },
 ): Promise<{ fresh: CampaignBatchCandidate[]; retries: CampaignBatchCandidate[] }> {
   const { projectId, campaignId, categoryId, connectionId } = input;
@@ -391,9 +394,10 @@ export async function fetchCampaignBatchCandidates(
         AND r.message_id = m.id AND r.status = 'queued'
        ${joins}
        WHERE m.status = 'failed' AND +m.campaign_id = ? AND +m.project_id = ? AND +m.connection_id = ?
-       ORDER BY m.updated_at, m.created_at, substr(m.idempotency_key, 1, instr(m.idempotency_key, '#')), m.rowid
+       ORDER BY substr(m.error, 1, instr(m.error || ':', ':') - 1) IN (SELECT value FROM json_each(?)),
+         m.updated_at, m.created_at, substr(m.idempotency_key, 1, instr(m.idempotency_key, '#')), m.rowid
        LIMIT ?`,
-    ).bind(categoryId, campaignId, projectId, connectionId, input.retryLimit),
+    ).bind(categoryId, campaignId, projectId, connectionId, JSON.stringify(input.notTakenCodes), input.retryLimit),
   ]);
   const toCandidate = (row: CandidateSqlRow): CampaignBatchCandidate => {
     const { m_key, m_created_at, m_updated_at, m_error, ...rest } = row;
@@ -1170,11 +1174,12 @@ export async function listDueCampaigns(
 }
 
 /** Record that the timer visited an open campaign so campaigns that throw or time out still move to the back. */
-export async function markCampaignVisited(env: Env, projectId: string, campaignId: string, at: string): Promise<void> {
+export async function markCampaignVisited(env: Env, projectId: string, campaignIds: string[], at: string): Promise<void> {
   await env.DB.prepare(
-    "UPDATE campaigns SET updated_at = ? WHERE project_id = ? AND id = ? AND status IN ('queued', 'sending')",
+    `UPDATE campaigns SET updated_at = ? WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))
+       AND status IN ('queued', 'sending')`,
   )
-    .bind(at, projectId, campaignId)
+    .bind(at, projectId, JSON.stringify(campaignIds))
     .run();
 }
 

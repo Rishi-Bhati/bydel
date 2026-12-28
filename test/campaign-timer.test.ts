@@ -1002,6 +1002,51 @@ describe("campaign timer", () => {
     expect(mailed).toHaveLength(new Set(mailed).size);
   }, 120000);
 
+  // T27: 429 = the service took nothing, 500 = nobody knows
+  for (const [name, cap, answers] of [
+    ["one refused batch before it", 40, [429, 500]],
+    ["two refused batches before it", 60, [429, 429, 500]],
+    ["many refused batches before it", 40, [...Array(12).fill(429), 500]],
+    ["refused again when it is repeated", 40, [500, 429, 429]],
+  ] as [string, number, number[]][]) {
+    it(`T27: a short daily cap goes to the mails that may have arrived, not to people who were refused: ${name}`, async () => {
+      const taken = new Map<string, string[]>();
+      const left = [...answers];
+      await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 100 }, (ms, key) => {
+        const answer = left.shift();
+        if (answer === 429) return ms.map(() => ({ ok: false, code: "rate_limited", message: "slow down", retryable: true }));
+        if (!taken.has(key!)) taken.set(key!, ms.map((m) => m.to));
+        return answer ? ms.map(() => ({ ok: false, code: "unreachable", message: "no reply", retryable: true })) : ms.map(okResult);
+      }, { maxPerMinute: 40, dailyCap: cap });
+      await seedSubscribers(200);
+      await addCampaign("capped");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-12-15T00:10:00Z");
+      const run = makeRunner();
+      for (let i = 0; i < 7 * 24 * 4; i++) {
+        vi.setSystemTime(start + i * 15 * MIN);
+        await run(1000);
+        if ((await handedCount("capped")) === 200) break;
+      }
+      expect(await statusCounts("capped")).toEqual({ handed: 200 });
+      const mailed = [...taken.values()].flat();
+      expect(mailed).toHaveLength(new Set(mailed).size);
+    }, 120000);
+  }
+
+  // T28
+  it("T28: 150 newsletters whose adapter is gone do not use up the run before a healthy one", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true }, (ms) => ms.map(okResult), { maxPerMinute: 40 });
+    await otherLane(okResult);
+    await seedSubscribers(10);
+    for (let i = 0; i < 150; i++) await addCampaign(`gone-${i}`, "1 = 1", { categoryId: "other" });
+    await env.DB.prepare("UPDATE connections SET adapter = 'removed' WHERE id = 'conn-b'").run();
+    await addCampaign("healthy");
+    const { queries } = await makeRunner()(1000);
+    expect(await handedCount("healthy")).toBe(10);
+    expect(queries).toBeLessThan(150);
+  }, 60000);
+
   // T25
   it("T25: an answer that only contains the words of the call limit is judged by its status, and the run goes on", async () => {
     const box: { subject: string; to: string }[] = [];

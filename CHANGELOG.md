@@ -49,8 +49,8 @@ project uses [Semantic Versioning](https://semver.org/) once it has releases.
 - Cancelling a newsletter during a round now holds. Before, the end of the round could set it back to sending. Queueing it again mails nobody twice.
 - With SMTP, a person the server refuses for now (`400` to `499`, for example a full mailbox) no longer fails at once. They are tried again about every half hour, after the others, until the server takes the mail, because a used up quota gives the same answer. One mailbox that stays full keeps its campaign in `sending`; cancel the campaign to end it.
 - With SMTP, a server that is not ready, refuses the connection or gives an answer Bydel cannot read no longer costs people the newsletter whose turn had not come. They stay in line.
-- Newsletters that only wait for a full mailbox no longer hold up new ones. Neither do newsletters through an Unsent service whose queue length cannot be read because it hangs.
-- When the daily cap gets short, a newsletter keeps what is left for mails that may have arrived and have to be repeated within 23 hours, before it mails new people.
+- Newsletters that only wait for a full mailbox no longer hold up new ones. Neither do newsletters through an Unsent service whose queue length cannot be read because it hangs, or many newsletters whose connection can no longer be used.
+- When the daily cap gets short, a newsletter keeps what is left for mails that may have arrived and have to be repeated within 23 hours, before it mails new people or tries refused ones again.
 - A run that reaches Cloudflare's limit of 50 outside calls no longer marks people as failed. Bydel recognises the limit by the text of the error; [the guide](guide/03-install-cloudflare.md#the-schedule) says what happens if Cloudflare changes it.
 - Cancelled campaigns that had already been queued now show their sent / total counts instead of an estimate in the campaign list.
 - Stalled campaigns in **Email → Problems** now list campaigns open for over a week from which no mail went out in the last 7 days, with their subject and project name, since the timer now updates `updated_at` on every visit.

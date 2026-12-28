@@ -641,24 +641,31 @@ function groupByBatch<T>(rows: T[], retryOf: (row: T) => CampaignRetryState): T[
  * is all or nothing: the key stands for the whole batch, so sending part of it would lose the other part. A batch too big
  * for that (the pace was lowered since, or an older version made it) gets a round of its own, `maxBatch` at most: when
  * nobody else can be mailed, or when its last try was before `overdue`.
+ * Mails that may have arrived have to be repeated within 23 hours, everybody else can wait: so what is left of the day,
+ * `dayLeft`, is kept for them first, also when they do not fit in this round.
  */
 export function pickCampaignRound(
   fresh: CampaignBatchCandidate[],
   retries: CampaignBatchCandidate[],
   limit: number,
-  opts: { wholeBatches: boolean; maxBatch: number; overdue: string },
+  opts: { wholeBatches: boolean; maxBatch: number; overdue: string; dayLeft: number },
 ): { fresh: CampaignBatchCandidate[]; retryBatches: CampaignBatchCandidate[][] } {
   const batches = opts.wholeBatches ? groupByBatch(retries, (row) => row.retry!) : retries.map((row) => [row]);
+  const canWait = (batch: CampaignBatchCandidate[]) => neverTaken(batch[0]!.retry!.error) || isBusy(batch[0]!.retry);
+  let spare = opts.dayLeft;
+  for (const batch of batches) if (!canWait(batch) && batch.length <= spare) spare -= batch.length;
+  fresh = fresh.slice(0, spare);
   const share = Math.max(Math.floor(limit / 2), limit - fresh.length);
   let room = share;
   const retryBatches: CampaignBatchCandidate[][] = [];
   let alone = 0;
   for (const batch of batches) {
-    if (batch.length > room) continue;
+    if (batch.length > room || (canWait(batch) && batch.length > spare)) continue;
     // A request each: not more than a run may make on the smallest plan.
     if (goesAlone(batch[0]!.retry) && ++alone > SINGLES_PER_CLAIM) continue;
     retryBatches.push(batch);
     room -= batch.length;
+    if (canWait(batch)) spare -= batch.length;
   }
   const nobodyElse = !fresh.length && !retryBatches.length;
   const big = batches.find(
@@ -669,7 +676,7 @@ export function pickCampaignRound(
   );
   if (big) return { fresh: [], retryBatches: [big] };
   const used = retryBatches.reduce((n, batch) => n + batch.length, 0);
-  return { fresh: fresh.slice(0, limit - used), retryBatches };
+  return { fresh: fresh.slice(0, Math.min(limit - used, spare)), retryBatches };
 }
 
 /**
@@ -852,6 +859,7 @@ export async function sendCampaignBatch(
       connectionId,
       freshLimit: limit,
       retryLimit,
+      notTakenCodes: [...NOT_TAKEN_CODES, RECIPIENT_BUSY],
     });
   let found = await readCandidates();
   if (wholeBatches) {
@@ -876,13 +884,12 @@ export async function sendCampaignBatch(
       !(isBusy(row.retry) && row.retry!.updatedAt > busySince) &&
       (!cut || row.retry!.batchKey !== cut || neverTaken(row.retry!.error)),
   );
-  // Mails that may have arrived have to be repeated within 23 hours: what is left of the day is kept for them first.
-  let dayRoom = quota.allowed;
-  const uncertainRows = found.retries.filter((row) => !neverTaken(row.retry!.error) && !isBusy(row.retry));
-  for (const batch of wholeBatches ? groupByBatch(uncertainRows, (row) => row.retry!) : uncertainRows.map((row) => [row])) {
-    if (batch.length <= dayRoom) dayRoom -= batch.length;
-  }
-  const round = pickCampaignRound(found.fresh.slice(0, dayRoom), found.retries, limit, {
+  // Whose turn it is goes by the last try alone.
+  found.retries.sort(
+    (a, b) => a.retry!.updatedAt.localeCompare(b.retry!.updatedAt) || a.retry!.createdAt.localeCompare(b.retry!.createdAt),
+  );
+  const round = pickCampaignRound(found.fresh, found.retries, limit, {
+    dayLeft: quota.allowed,
     wholeBatches,
     // More than the pace of one minute if it must be, but never more than the day allows or the operator asked for.
     maxBatch: opts.requested && opts.requested > 0 ? limit : quota.allowed,

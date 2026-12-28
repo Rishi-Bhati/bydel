@@ -248,6 +248,7 @@ export async function runCron(
   for (const { item, early } of planCampaignVisits(due, nowIso)) {
     if (visits >= maxCampaigns || run.callsUsedUp || run.queries() > MAX_QUERIES_BEFORE_CAMPAIGN) break;
     const key = `${item.project_id}/${item.category_id}`;
+    if (blocked.has(key)) continue;
     let startedMs = 0;
     let slow = "";
     try {
@@ -265,7 +266,7 @@ export async function runCron(
       if (room <= 0) continue;
 
       visits += 1;
-      await markCampaignVisited(env, item.project_id, item.id, nowIso);
+      await markCampaignVisited(env, item.project_id, [item.id], nowIso);
       startedMs = Date.now();
       const outcome = await sendCampaignBatch(env, item.project_id, item.id, { ...opts, maxForConnection: room });
       if (outcome.refusedCode || outcome.cappedByDailyLimit) blocked.add(lane);
@@ -276,8 +277,11 @@ export async function runCron(
     } catch (error) {
       console.error("cron: campaign batch failed", item.project_id, item.id, error);
       if (!startedMs) {
-        // No connection for this one, for example because its adapter is gone. It must not keep an early place for good.
-        await markCampaignVisited(env, item.project_id, item.id, nowIso).catch(() => undefined);
+        // No connection for this category, for example because its adapter is gone. Its campaigns must not cost a look-up
+        // each, nor keep an early place for good.
+        blocked.add(key);
+        const same = due.filter((other) => other.project_id === item.project_id && other.category_id === item.category_id);
+        await markCampaignVisited(env, item.project_id, same.map((other) => other.id), nowIso).catch(() => undefined);
       } else if (Date.now() - startedMs > SLOW_ERROR_MS) {
         blocked.add(slow);
       }
