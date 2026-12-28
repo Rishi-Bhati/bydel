@@ -620,6 +620,8 @@ export interface CampaignBatchOutcome {
   deferredBySchedule?: boolean;
   nextWindowAt?: string;
   refusedCode?: string;
+  /** Nobody mailed: what the day leaves is kept for uncertain mails of the campaigns `owners` (`project/campaign`). */
+  heldForRepeats?: { by: "connection" | "project" | "category"; owners: string[] };
 }
 
 /** Failed tries as they have to be repeated: whole batches, in their old order, unless the provider took nothing. */
@@ -891,8 +893,9 @@ export async function sendCampaignBatch(
   );
   // Counted in the database: this visit may have read only some of them, and other campaigns share the caps.
   const uncertain = await countUncertainMails(env, { connectionId, since: cutoff, notTakenCodes });
+  const beside = roomBesideRepeats(quota.rooms, uncertain, { projectId, categoryId: campaign.category_id, campaignId });
   const round = pickCampaignRound(found.fresh, found.retries, limit, {
-    spare: roomBesideRepeats(quota.rooms, uncertain, { projectId, categoryId: campaign.category_id }),
+    spare: beside.room,
     wholeBatches,
     // More than the pace of one minute if it must be, but never more than the day allows or the operator asked for.
     maxBatch: opts.requested && opts.requested > 0 ? limit : quota.allowed,
@@ -903,6 +906,9 @@ export async function sendCampaignBatch(
     // Nobody to send to now. Somebody may still wait: for stale recovery, or for a round with more room.
     await settleCampaignRecipients(env, projectId, campaignId);
     const { status, left } = await closeCampaignRound(env, projectId, campaign, now());
+    const owners = [...new Set(uncertain.map((row) => `${row.project_id}/${row.campaign_id}`))];
+    const held =
+      beside.usedUpBy && (found.fresh.length > 0 || found.retries.length > 0) && !owners.includes(`${projectId}/${campaignId}`);
     return {
       campaignId,
       projectId,
@@ -913,7 +919,8 @@ export async function sendCampaignBatch(
       skipped: 0,
       remaining: left,
       status,
-      cappedByDailyLimit: false,
+      cappedByDailyLimit: Boolean(held),
+      ...(held ? { heldForRepeats: { by: beside.usedUpBy!, owners } } : {}),
     };
   }
 

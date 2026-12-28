@@ -1176,31 +1176,46 @@ export async function listDueCampaigns(
 export interface UncertainMails {
   project_id: string;
   category_id: string;
+  campaign_id: string;
   /** The mails of one request, to be repeated together. Empty: mails sent one by one. */
   batch: string;
   n: number;
+  /** 1: this campaign repeated mails for over an hour without a clear answer and then gave them up. */
+  gave_up: number;
 }
 
 /**
  * Mails of all open campaigns on a connection that may have arrived and still are to be repeated: failed since `since`,
- * with an error that does not say the provider took nothing. Starts from the few failed messages of that time.
+ * with an error that does not say the provider took nothing. Starts from the few failed messages of that time. Projects
+ * that are not active send nothing, so their mails do not count.
  */
 export async function countUncertainMails(
   env: Env,
   input: { connectionId: string; since: string; notTakenCodes: string[] },
 ): Promise<UncertainMails[]> {
   const { results } = await env.DB.prepare(
-    `SELECT m.project_id, m.category_id,
-       substr(m.idempotency_key, 1, instr(m.idempotency_key, '#')) AS batch, COUNT(*) AS n
-     FROM messages m
-     CROSS JOIN campaign_recipients r
-       ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id AND r.subscriber_id = m.subscriber_id
-      AND r.message_id = m.id AND r.status = 'queued'
-     CROSS JOIN campaigns c ON c.project_id = m.project_id AND c.id = m.campaign_id AND c.status IN ('queued', 'sending')
-     WHERE m.status = 'failed' AND m.created_at >= ? AND +m.connection_id = ?
-       AND substr(COALESCE(m.error, ''), 1, instr(COALESCE(m.error, '') || ':', ':') - 1) NOT IN (SELECT value FROM json_each(?))
-     GROUP BY m.project_id, m.category_id, m.campaign_id, batch
-     ORDER BY MIN(m.created_at)`,
+    `WITH uncertain AS MATERIALIZED (
+       SELECT m.project_id, m.category_id, m.campaign_id,
+         substr(m.idempotency_key, 1, instr(m.idempotency_key, '#')) AS batch, COUNT(*) AS n, MIN(m.created_at) AS first_at
+       FROM messages m
+       CROSS JOIN campaign_recipients r
+         ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id AND r.subscriber_id = m.subscriber_id
+        AND r.message_id = m.id AND r.status = 'queued'
+       CROSS JOIN campaigns c ON c.project_id = m.project_id AND c.id = m.campaign_id AND c.status IN ('queued', 'sending')
+       CROSS JOIN projects p ON p.id = m.project_id AND p.status = 'active'
+       WHERE m.status = 'failed' AND m.created_at >= ?1 AND +m.connection_id = ?2
+         AND substr(COALESCE(m.error, ''), 1, instr(COALESCE(m.error, '') || ':', ':') - 1) NOT IN (SELECT value FROM json_each(?3))
+       GROUP BY m.project_id, m.category_id, m.campaign_id, batch
+     ), stuck AS MATERIALIZED (
+       SELECT o.project_id, o.campaign_id FROM (SELECT DISTINCT project_id, campaign_id FROM uncertain) o
+       WHERE EXISTS (
+         SELECT 1 FROM campaign_recipients g CROSS JOIN messages f ON f.id = g.message_id
+         WHERE g.project_id = o.project_id AND g.campaign_id = o.campaign_id AND g.status = 'failed'
+           AND f.status = 'failed' AND f.created_at < ?1 AND julianday(f.updated_at) - julianday(f.created_at) > 1.0 / 24)
+     )
+     SELECT u.project_id, u.category_id, u.campaign_id, u.batch, u.n,
+       EXISTS (SELECT 1 FROM stuck s WHERE s.project_id = u.project_id AND s.campaign_id = u.campaign_id) AS gave_up
+     FROM uncertain u ORDER BY u.first_at`,
   )
     .bind(input.since, input.connectionId, JSON.stringify(input.notTakenCodes))
     .all<UncertainMails>();

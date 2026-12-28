@@ -29,6 +29,7 @@ import {
   sendCampaignBatch,
   type CampaignBatchOutcome,
   type PipelineOptions,
+  UnreadableConnectionError,
 } from "./delivery";
 import { sweepAttackMode } from "./attack-mode";
 import { sendDailySecurityDigest, type DailyDigestResult } from "./security-monitoring";
@@ -78,6 +79,11 @@ export function orderCampaignsRoundRobin(items: PendingCampaignItem[]): PendingC
 
 /** Stop starting new campaign visits above this many D1 queries so later cron steps still have room. */
 const MAX_QUERIES_BEFORE_CAMPAIGN = 600;
+/**
+ * How many campaigns a run visits under one cap whose last places are kept for repeats. The others would get nothing
+ * either; those who have repeats of their own are always visited. More than one, so that all of them have their turn.
+ */
+const MAX_HELD_VISITS = 3;
 /** How many waiting campaigns get an early slot each run so uncertain retries cannot expire unseen. */
 const WAITING_FIRST = 8;
 /** How many fresh campaigns unvisited for over 30 minutes jump ahead so bulk tiers cannot starve forever. */
@@ -243,6 +249,8 @@ export async function runCron(
   const targets = new Map<string, { id: string; pace: number }>();
   const hasFresh = due.some((item) => item.due === "fresh");
   const blocked = new Set<string>();
+  // Newsletters whose places are kept for repeats, by the cap they share: how many this run visited, and who has repeats.
+  const held = new Map<string, { visits: number; owners: Set<string> }>();
   let visits = 0;
 
   for (const { item, early } of planCampaignVisits(due, nowIso)) {
@@ -261,6 +269,13 @@ export async function runCron(
       const lane = `${key}/${item.layout_id ?? ""}`;
       slow = `${conn.id}/${item.due}`;
       if ([lane, conn.id, slow].some((name) => blocked.has(name))) continue;
+      const shares = `${conn.id}/${item.priority}`;
+      const heldNames = { connection: shares, project: `${shares}/${item.project_id}`, category: `${shares}/${key}` };
+      const isHeld = (name: string) => {
+        const seen = held.get(name);
+        return seen && seen.visits >= MAX_HELD_VISITS && !seen.owners.has(`${item.project_id}/${item.id}`);
+      };
+      if (Object.values(heldNames).some(isHeld)) continue;
       const alreadyUsed = usedPerConnection.get(conn.id) ?? 0;
       const room = (early && hasFresh ? Math.max(1, Math.floor(conn.pace / 2)) : conn.pace) - alreadyUsed;
       if (room <= 0) continue;
@@ -269,13 +284,17 @@ export async function runCron(
       await markCampaignVisited(env, item.project_id, [item.id], nowIso);
       startedMs = Date.now();
       const outcome = await sendCampaignBatch(env, item.project_id, item.id, { ...opts, maxForConnection: room });
-      if (outcome.refusedCode || outcome.cappedByDailyLimit) blocked.add(lane);
+      if (outcome.heldForRepeats) {
+        const name = heldNames[outcome.heldForRepeats.by];
+        held.set(name, { visits: (held.get(name)?.visits ?? 0) + 1, owners: new Set(outcome.heldForRepeats.owners) });
+      } else if (outcome.refusedCode || outcome.cappedByDailyLimit) blocked.add(lane);
       if (outcome.deferredByQueueDepth) blocked.add(conn.id);
       if (!outcome.sent && Date.now() - startedMs > SLOW_VISIT_MS) blocked.add(slow);
       outcomes.push(outcome);
       if (outcome.attempted > 0) usedPerConnection.set(conn.id, alreadyUsed + outcome.attempted);
     } catch (error) {
       console.error("cron: campaign batch failed", item.project_id, item.id, error);
+      if (error instanceof UnreadableConnectionError) blocked.add(error.connectionId);
       if (!startedMs) {
         // The adapter of this category is gone: its campaigns must not cost a look-up each. Any other error, for example of
         // the database, may pass and is about this campaign alone. None of them may keep an early place for good.

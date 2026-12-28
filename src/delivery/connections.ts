@@ -109,6 +109,17 @@ export async function maskConnection(env: Env, row: ConnectionRow): Promise<Mask
   };
 }
 
+/** The stored secret of a connection cannot be read, so nothing goes out through it until an admin enters it again. */
+export class UnreadableConnectionError extends Error {
+  constructor(
+    readonly connectionId: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "UnreadableConnectionError";
+  }
+}
+
 /** Build the runtime Connection passed to adapters (contains decrypted secrets; never return via API). */
 export async function loadRuntimeConnection(
   env: Env,
@@ -119,7 +130,9 @@ export async function loadRuntimeConnection(
   if (isProductionEnv(env) && settings.allow_http_dev === true) {
     settings.allow_http_dev = false;
   }
-  const secrets = await decryptSecrets(env, row.secrets_enc);
+  const secrets = await decryptSecrets(env, row.secrets_enc).catch((error: unknown) => {
+    throw new UnreadableConnectionError(row.id, error);
+  });
   if (row.webhook_secret_enc && !secrets.webhook_secret) {
     try {
       secrets.webhook_secret = await decryptString(env, row.webhook_secret_enc);

@@ -19,15 +19,18 @@ export interface SendQuotaResult {
  * How much of the day is left for mails that can wait. Mails that may have arrived have to be repeated within 23 hours, so
  * their places are kept under every cap they share with this campaign. `uncertain` are those of one connection only: a
  * service that is down must not hold up the campaigns of another. A batch too big for the rest of the day keeps nothing.
+ * Nor does another campaign that already gave up on such mails: its next ones would take the places day after day.
+ * `usedUpBy` is the widest cap with nothing left (`connection` also for the whole instance).
  */
 export function roomBesideRepeats(
   rooms: SendQuotaResult["rooms"],
   uncertain: UncertainMails[],
-  campaign: { projectId: string; categoryId: string },
-): number {
+  campaign: { projectId: string; categoryId: string; campaignId: string },
+): { room: number; usedUpBy: "connection" | "project" | "category" | null } {
   const left = { ...rooms };
-  for (const { project_id, category_id, batch, n } of uncertain) {
+  for (const { project_id, category_id, campaign_id, batch, n, gave_up } of uncertain) {
     const sameProject = project_id === campaign.projectId;
+    if (gave_up && !(sameProject && campaign_id === campaign.campaignId)) continue;
     const shared = [
       "instance",
       "connection",
@@ -39,7 +42,9 @@ export function roomBesideRepeats(
       else if (!batch) left[cap] = 0;
     }
   }
-  return Math.min(...Object.values(left));
+  const usedUpBy =
+    left.instance <= 0 || left.connection <= 0 ? "connection" : left.project <= 0 ? "project" : left.category <= 0 ? "category" : null;
+  return { room: Math.min(...Object.values(left)), usedUpBy };
 }
 
 export async function computeSendQuota(
