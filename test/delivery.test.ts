@@ -1053,7 +1053,21 @@ describe("H3 delivery core", () => {
       mk("p2-b1", "p2", "bulk", "fresh", recentVisit, "2026-12-16T11:05:00.000Z"),
     ];
 
-    const plan = planCampaignVisits(due, nowIso);
+    const visit = (passOver: string[] = []) => {
+      const places = { early: 8, oldest: 4 };
+      const plan: { item: { id: string }; early: boolean }[] = [];
+      for (const { item, turn } of planCampaignVisits(due, nowIso, places)) {
+        plan.push({ item, early: turn === "early" });
+        if (turn && !passOver.includes(item.id)) places[turn] -= 1;
+      }
+      return plan;
+    };
+    // Whoever is passed over at no cost leaves the place to the next one and comes again later.
+    const other = visit(["w-09", "w-08", "old-bulk-0"]).map((p) => `${p.item.id}${p.early ? "!" : ""}`);
+    expect(other.slice(0, 10)).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map((n) => `w-0${n}!`));
+    expect(other.slice(10, 15)).toEqual([0, 1, 2, 3, 4].map((n) => `old-bulk-${n}`));
+    expect(other.slice(15)).toEqual(["p2-n1", "p1-n1", "p1-n2", "old-bulk-0", "p2-b1", "w-09", "w-08"]);
+    const plan = visit();
     const ids = plan.map((p) => p.item.id);
     // No duplicates.
     expect(new Set(ids).size).toBe(ids.length);

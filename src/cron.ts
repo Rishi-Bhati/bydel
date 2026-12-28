@@ -96,13 +96,16 @@ const SLOW_ERROR_MS = 10_000;
 const OLDEST_AFTER_MS = 30 * 60_000;
 
 /**
- * Order due campaigns for one cron run: up to 8 waiting longest-unvisited first (`early`), up to 4 fresh unvisited
- * for over 30 min, then all fresh round-robin by priority and project (oldest `queued_at` first), then remaining waiting.
+ * The order of visits for one cron run: waiting campaigns, longest unvisited first (`early`), then fresh ones unvisited
+ * for over 30 min, then all fresh round-robin by priority and project (oldest `queued_at` first), then the other waiting
+ * ones. `places` says how many early and oldest ones still get a turn; the caller counts down. A campaign it passes over
+ * at no cost leaves the place to the next one and comes again later in the order.
  */
-export function planCampaignVisits(
+export function* planCampaignVisits(
   due: PendingCampaignItem[],
   nowIso: string,
-): { item: PendingCampaignItem; early: boolean }[] {
+  places: { early: number; oldest: number },
+): Generator<{ item: PendingCampaignItem; turn: "early" | "oldest" | null }> {
   const byVisitOrder = (a: PendingCampaignItem, b: PendingCampaignItem) =>
     (a.updated_at ?? "").localeCompare(b.updated_at ?? "") ||
     (a.queued_at ?? "").localeCompare(b.queued_at ?? "") ||
@@ -114,14 +117,17 @@ export function planCampaignVisits(
       .sort((a, b) => (a.queued_at ?? "").localeCompare(b.queued_at ?? "") || a.id.localeCompare(b.id)),
   );
   const since = new Date(Date.parse(nowIso) - OLDEST_AFTER_MS).toISOString();
-  const oldest = byPriority
-    .filter((item) => (item.updated_at ?? "") < since)
-    .sort(byVisitOrder)
-    .slice(0, OLDEST_FIRST);
-  return [
-    ...waiting.slice(0, WAITING_FIRST).map((item) => ({ item, early: true })),
-    ...[...new Set([...oldest, ...byPriority, ...waiting.slice(WAITING_FIRST)])].map((item) => ({ item, early: false })),
-  ];
+  const oldest = byPriority.filter((item) => (item.updated_at ?? "") < since).sort(byVisitOrder);
+  const planned = new Set<PendingCampaignItem>();
+  for (const [turn, items] of [["early", waiting], ["oldest", oldest]] as const) {
+    for (const item of items) {
+      const left = places[turn];
+      if (left <= 0) break;
+      yield { item, turn };
+      if (places[turn] < left) planned.add(item);
+    }
+  }
+  for (const item of [...byPriority, ...waiting]) if (!planned.has(item)) yield { item, turn: null };
 }
 
 export interface CronRunResult {
@@ -251,16 +257,24 @@ export async function runCron(
   const blocked = new Set<string>();
   // Newsletters whose places are kept for repeats, by the cap they share: how many this run visited, and who has repeats.
   const held = new Map<string, { visits: number; owners: Set<string> }>();
+  const places = { early: WAITING_FIRST, oldest: OLDEST_FIRST };
+  // Passed over after a look-up. They had their turn; without a mark they would keep the first places run after run.
+  const passed = new Map<string, string[]>();
   let visits = 0;
 
-  for (const { item, early } of planCampaignVisits(due, nowIso)) {
+  for (const { item, turn } of planCampaignVisits(due, nowIso, places)) {
     if (visits >= maxCampaigns || run.callsUsedUp || run.queries() > MAX_QUERIES_BEFORE_CAMPAIGN) break;
     const key = `${item.project_id}/${item.category_id}`;
     if (blocked.has(key)) continue;
     let startedMs = 0;
     let slow = "";
+    let conn = targets.get(key);
+    const lookedUp = !conn;
+    if (turn && lookedUp) places[turn] -= 1;
+    const passOver = () => {
+      if (turn && lookedUp) passed.set(item.project_id, [...(passed.get(item.project_id) ?? []), item.id]);
+    };
     try {
-      let conn = targets.get(key);
       if (!conn) {
         const { connectionRow } = await resolveDeliveryTarget(env, item.project_id, item.category_id);
         conn = { id: connectionRow.id, pace: connectionRow.max_per_minute };
@@ -268,19 +282,26 @@ export async function runCron(
       }
       const lane = `${key}/${item.layout_id ?? ""}`;
       slow = `${conn.id}/${item.due}`;
-      if ([lane, conn.id, slow].some((name) => blocked.has(name))) continue;
+      if ([lane, conn.id, slow].some((name) => blocked.has(name))) {
+        passOver();
+        continue;
+      }
       const shares = `${conn.id}/${item.priority}`;
       const heldNames = { connection: shares, project: `${shares}/${item.project_id}`, category: `${shares}/${key}` };
       const isHeld = (name: string) => {
         const seen = held.get(name);
         return seen && seen.visits >= MAX_HELD_VISITS && !seen.owners.has(`${item.project_id}/${item.id}`);
       };
-      if (Object.values(heldNames).some(isHeld)) continue;
+      if (Object.values(heldNames).some(isHeld)) {
+        passOver();
+        continue;
+      }
       const alreadyUsed = usedPerConnection.get(conn.id) ?? 0;
-      const room = (early && hasFresh ? Math.max(1, Math.floor(conn.pace / 2)) : conn.pace) - alreadyUsed;
+      const room = (turn === "early" && hasFresh ? Math.max(1, Math.floor(conn.pace / 2)) : conn.pace) - alreadyUsed;
       if (room <= 0) continue;
 
       visits += 1;
+      if (turn && !lookedUp) places[turn] -= 1;
       await markCampaignVisited(env, item.project_id, [item.id], nowIso);
       startedMs = Date.now();
       const outcome = await sendCampaignBatch(env, item.project_id, item.id, { ...opts, maxForConnection: room });
@@ -308,6 +329,11 @@ export async function runCron(
         blocked.add(slow);
       }
     }
+  }
+  // Just before those visited in this run, so that they are not behind them the next time.
+  const passedAt = new Date(effectiveNowMs - 1).toISOString();
+  for (const [projectId, ids] of passed) {
+    await isolateCronStep("mark passed over campaigns", undefined, () => markCampaignVisited(env, projectId, ids, passedAt));
   }
 
   // 3b. Advance due sequence enrollments in bounded batches, sharing connection per-minute budgets (19.3)

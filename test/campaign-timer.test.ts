@@ -8,7 +8,7 @@ import { fetchFor } from "../src/adapters/net";
 import type { Adapter, Capabilities, OutgoingMessage, SendResult } from "../src/adapters/types";
 import { DEFAULT_PROJECT_CONFIG } from "../src/config";
 import { countUncertainMails, createProject, sequenceScope, setInstanceDefault, type UncertainMails } from "../src/data";
-import { createValidatedConnection, recoverStaleSending } from "../src/delivery";
+import { createValidatedConnection, recoverStaleSending, sendCampaignBatch } from "../src/delivery";
 import { roomBesideRepeats, type SendQuotaResult } from "../src/delivery/limits";
 import { runCron } from "../src/cron";
 import { runSequencesCron } from "../src/sequences";
@@ -1185,7 +1185,7 @@ describe("campaign timer", () => {
     await addCampaign("healthy", "1 = 1", { categoryId: "other" });
     // The held ones come first in the queue.
     await env.DB.prepare("UPDATE campaigns SET queued_at = ?1, updated_at = ?1 WHERE id = 'unsure'").bind(new Date(start + 4 * MIN).toISOString()).run();
-    await env.DB.prepare("UPDATE campaigns SET queued_at = ?1, updated_at = ?1 WHERE id LIKE 'held-%'").bind(new Date(start).toISOString()).run();
+    await env.DB.prepare("UPDATE campaigns SET queued_at = ?1, updated_at = ?1 WHERE id LIKE 'held-%'").bind(new Date(start - MIN).toISOString()).run();
     vi.setSystemTime(start + 5 * MIN);
     const { res } = await run(1000);
     expect(await handedCount("healthy")).toBe(40);
@@ -1239,6 +1239,8 @@ describe("campaign timer", () => {
       ["exactly full, project", { project: 10 }, [row({})], { room: 0, usedUpBy: "project" }],
       ["exactly full, category", { category: 10 }, [row({})], { room: 0, usedUpBy: "category" }],
       ["exactly full, instance", { instance: 10 }, [row({})], { room: 0, usedUpBy: "connection" }],
+      ["exactly full, connection and project", { connection: 10, project: 10 }, [row({})], { room: 0, usedUpBy: "connection" }],
+      ["exactly full, project and category", { project: 10, category: 10 }, [row({})], { room: 0, usedUpBy: "project" }],
       ["another campaign that gave up", { connection: 30 }, [row({ gave_up: 1 })], { room: 30, usedUpBy: null }],
       ["this campaign gave up", { connection: 30 }, [row({ gave_up: 1, campaign_id: "mine" })], { room: 20, usedUpBy: null }],
       ["same campaign id elsewhere gave up", { connection: 30 }, [row({ gave_up: 1, campaign_id: "mine", project_id: "q" })], { room: 30, usedUpBy: null }],
@@ -1258,7 +1260,7 @@ describe("campaign timer", () => {
     await makeRunner()(1000);
     const at = (hours: number) => new Date(start - hours * HOUR).toISOString();
     const count = async () =>
-      (await countUncertainMails(env, { connectionId: "conn-timer", since: at(23), notTakenCodes: ["rate_limited", "recipient_busy"] }))
+      (await countUncertainMails(env, { connectionId: "conn-timer", since: at(23), notTakenCodes: ["rate_limited", "recipient_busy"], lastTry: "; last try: " }))
         .map((u) => [u.project_id, u.campaign_id, u.n, u.gave_up]);
     const ids = (await env.DB.prepare("SELECT id FROM messages ORDER BY to_address").all<{ id: string }>()).results.map((m) => m.id);
     expect(ids).toHaveLength(12);
@@ -1281,6 +1283,41 @@ describe("campaign timer", () => {
     await set(6, "created_at = ?, updated_at = ?", at(48), at(26));
     expect(await count()).toEqual([["default", "one", 6, 1]]);
 
+    // Only this campaign: another one of the project with an uncertain mail did not give up.
+    await addCampaign("two");
+    await env.DB.prepare("UPDATE campaign_recipients SET status = 'skipped' WHERE campaign_id = 'two'").run();
+    const move = (to: string) => env.DB.batch([
+      env.DB.prepare("UPDATE campaign_recipients SET status = 'queued', message_id = ?1 WHERE campaign_id = ?2 AND subscriber_id = (SELECT subscriber_id FROM messages WHERE id = ?1)").bind(ids[7]!, to),
+      env.DB.prepare("UPDATE messages SET campaign_id = ?2 WHERE id = ?1").bind(ids[7]!, to),
+    ]);
+    await move("two");
+    expect((await count()).sort()).toEqual([["default", "one", 5, 1], ["default", "two", 1, 0]]);
+    await move("one");
+
+    // Given up means: failed, over 23 hours old, and no clear answer in the end.
+    for (const [sql, value, gaveUp] of [
+      ["status = ?", "bounced", 0],
+      ["status = ?", "failed", 1],
+      ["error = ?", "unreachable: no reply; last try: invalid_recipient: no such address", 0],
+      ["error = ?", "unreachable: no reply; last try: rate_limited: slow down", 1],
+      ["error = ?", "unreachable: no reply", 1],
+      ["created_at = ?", at(22), 0],
+      ["created_at = ?", at(48), 1],
+    ] as const) {
+      await set(6, sql, value);
+      if (value === at(22)) await set(6, "updated_at = ?", at(20));
+      if (value === at(48)) await set(6, "updated_at = ?", at(26));
+      expect([sql, value, (await count())[0]![3]]).toEqual([sql, value, gaveUp]);
+    }
+
+    // It counts until a newer mail of the same campaign gets through.
+    await set(3, "handed_at = ?, created_at = ?", at(25), at(27));
+    expect((await count())[0]![3]).toBe(1);
+    await set(3, "created_at = ?", at(25));
+    expect((await count())[0]![3]).toBe(0);
+    await set(3, "handed_at = NULL");
+    expect((await count())[0]![3]).toBe(1);
+
     for (const status of ["paused", "archived"]) {
       await env.DB.prepare("UPDATE projects SET status = ? WHERE id = 'default'").bind(status).run();
       expect(await count()).toEqual([]);
@@ -1288,6 +1325,175 @@ describe("campaign timer", () => {
     await env.DB.prepare("UPDATE projects SET status = 'active' WHERE id = 'default'").run();
     await env.DB.prepare("UPDATE campaigns SET status = 'cancelled' WHERE id = 'one'").run();
     expect(await count()).toEqual([]);
+  }, 60000);
+
+  // T38
+  for (const [name, firstOutage] of [["a day", 23.5], ["two hours", 2]] as const) {
+    it(`T38: an outage of ${name} does not cost the people of a short one days later their repeat`, async () => {
+      const start = Date.parse("2026-12-15T00:05:00Z");
+      const second = Date.parse("2026-12-18T00:00:00Z");
+      const down = (t: number) => t < start + firstOutage * HOUR || (t >= second && t < second + 14 * MIN);
+      const perDay = new Map<string, number>();
+      await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 1 }, (ms) => {
+        if (down(Date.now())) return noAnswer(ms);
+        if (ms.some((m) => num(m.to) === 0)) return [{ ok: false, code: "invalid_recipient", message: "no such address", retryable: false }];
+        const day = new Date().toISOString().slice(0, 10);
+        perDay.set(day, (perDay.get(day) ?? 0) + ms.length);
+        return ms.map(okResult);
+      }, { maxPerMinute: 40, dailyCap: 100 });
+      await seedSubscribers(500);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(start);
+      await addCampaign("a");
+      const run = makeRunner();
+      const failed = async () => (await statusCounts("a")).failed ?? 0;
+      let before = 0;
+      // Whoever is lost shows at the first visit of the next day.
+      for (let t = start; t < second + 26 * HOUR; ) {
+        vi.setSystemTime(t);
+        if (t === second) before = await failed();
+        if (t === second + 15 * MIN) {
+          expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m JOIN campaign_recipients r ON r.message_id = m.id WHERE m.status = 'failed' AND r.status = 'queued'").first<{ n: number }>())!.n).toBeGreaterThan(0);
+          await addCampaign("b", "1 = 1", { queuedAt: "2026-12-10T00:00:00.000Z" });
+        }
+        await run(1000);
+        // Every 5 minutes around the second outage, and every 25 otherwise.
+        t = t >= second - 25 * MIN && t < second + HOUR ? t + 5 * MIN : Math.min(t + 25 * MIN, t < second ? second : Infinity);
+      }
+      expect(before).toBeGreaterThan(0);
+      expect(await failed()).toBe(before);
+      expect(Math.max(...perDay.values())).toBeLessThanOrEqual(100);
+    }, 120000);
+  }
+
+  // T39
+  for (const [name, categories, runs] of [["one category", 1, 1], ["a category each", 40, 6]] as const) {
+    it(`T39: 40 newsletters waiting on a connection that cannot be read leave the early places to others, ${name}`, async () => {
+      let down = true;
+      await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 1 }, (ms) => (down ? noAnswer(ms) : ms.map(okResult)), { maxPerMinute: 10 });
+      await otherLane(okResult, { idempotency: true });
+      await seedSubscribers(200);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-12-15T06:00:00Z");
+      vi.setSystemTime(start);
+      await addCampaign("unsure", "id = 's-1'");
+      const run = makeRunner();
+      await run(1000);
+      expect(await statusCounts("unsure")).toEqual({ queued: 1 });
+      await waitingOnes(40, 60, "rate_limited: slow down");
+      const row = (await env.DB.prepare("SELECT * FROM categories WHERE project_id = 'default' AND id = 'other'").first<Record<string, string | null>>())!;
+      const names = Object.keys(row);
+      for (let i = 0; i < categories; i++) {
+        await env.DB.prepare(`INSERT OR IGNORE INTO categories (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`)
+          .bind(...names.map((n) => (n === "id" && categories > 1 ? `other-${i}` : row[n]!))).run();
+      }
+      const id = categories > 1 ? "'other-' || substr(id, 5)" : "'other'";
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE campaigns SET category_id = ${id} WHERE id LIKE 'old-%'`),
+        env.DB.prepare("UPDATE messages SET connection_id = 'conn-b' WHERE campaign_id LIKE 'old-%'"),
+        env.DB.prepare("UPDATE connections SET secrets_enc = 'nonsense' WHERE id = 'conn-b'"),
+      ]);
+      // It would take the whole pace.
+      await addCampaign("big", "id <> 's-1'", { queuedAt: "2026-12-01T00:00:00.000Z" });
+      down = false;
+      let n = 0;
+      while (n < 20 && !(await handedCount("unsure"))) {
+        vi.setSystemTime(start + ++n * 5 * MIN);
+        await run(1000);
+      }
+      expect(n).toBeLessThanOrEqual(runs);
+    }, 60000);
+  }
+
+  // T40
+  it("T40: waiting newsletters beyond the early ones still get the other half of the pace", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 1 }, (ms) => ms.map(okResult), { maxPerMinute: 10 });
+    await otherLane(okResult, { idempotency: true });
+    await seedSubscribers(10);
+    await waitingOnes(20, 60, "rate_limited: slow down");
+    await addCampaign("fresh", "1 = 1", { categoryId: "other" });
+    await makeRunner()(1000);
+    expect(await handedCount("fresh")).toBe(10);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE campaign_id LIKE 'old-%' AND status = 'handed'").first<{ n: number }>())!.n).toBe(10);
+  }, 60000);
+
+  it("T40: eight waiting newsletters are visited before the first new one, not all of them", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 1 }, (ms) => ms.map(okResult), { maxPerMinute: 100 });
+    await otherLane(okResult, { idempotency: true });
+    await seedSubscribers(10);
+    await waitingOnes(20, 60, "rate_limited: slow down");
+    await addCampaign("fresh", "1 = 1", { categoryId: "other" });
+    const { res } = await makeRunner()(1000);
+    expect(res.outcomes.findIndex((o) => o.campaignId === "fresh")).toBe(8);
+    expect(res.outcomes).toHaveLength(21);
+  }, 60000);
+
+  // T41
+  for (const by of ["category", "project", "connection"] as const) {
+    it(`T41: only those who share the ${by} cap are held back for repeats`, async () => {
+      let down = true;
+      await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 1 }, (ms) => (down ? noAnswer(ms) : ms.map(okResult)), { maxPerMinute: 100 });
+      await otherLane(okResult);
+      await seedSubscribers(20);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-12-15T06:00:00Z");
+      vi.setSystemTime(start);
+      await addCampaign("unsure");
+      const run = makeRunner();
+      // A round stops after five failures in a row.
+      for (let i = 0; i < 4; i++) await run(1000);
+      const unsure = (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<{ n: number }>())!.n;
+      expect(unsure).toBeGreaterThan(0);
+      let free = { projectId: "default", categoryId: "other" };
+      await env.DB.prepare("UPDATE categories SET sender_id = 'default' WHERE id = 'other'").run();
+      if (by === "category") await env.DB.prepare("UPDATE categories SET daily_share = ? WHERE id = 'updates'").bind(unsure).run();
+      if (by === "project") {
+        await env.DB.prepare("UPDATE projects SET config = json_set(config, '$.daily_share', ?)").bind(unsure).run();
+        await seedOtherProject("p2", { daily_share: 1000 });
+        await seedSubscribers(20, "p2");
+        free = { projectId: "p2", categoryId: "updates" };
+      }
+      if (by === "connection") {
+        // Confirmations and the like may also use the 20 places kept for them.
+        await setInstanceDefault(env, "daily_cap", String(unsure + 20));
+        await env.DB.prepare("UPDATE categories SET priority = 'immediate' WHERE id = 'other'").run();
+      }
+      await waitingOnes(7, 60, "rate_limited: slow down");
+      await addCampaign("free", "id IN ('s-1', 's-2')", free);
+      vi.setSystemTime(start + 5 * MIN);
+      down = false;
+      // The one with the repeats comes last.
+      await env.DB.prepare("UPDATE campaigns SET updated_at = ?1 WHERE id = 'unsure'").bind(new Date(start + 4 * MIN).toISOString()).run();
+      const { res } = await run(1000);
+      const old = res.outcomes.filter((o) => o.campaignId.startsWith("old-"));
+      expect(old.map((o) => o.heldForRepeats?.by)).toEqual([by, by, by]);
+      expect(await handedCount("free", free.projectId)).toBe(2);
+      expect(res.outcomes.find((o) => o.campaignId === "unsure")!.sent).toBeGreaterThan(0);
+    }, 60000);
+  }
+
+  // T42
+  it("T42: neither a newsletter with repeats of its own nor one with nobody due counts as held back", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 100 }, noAnswer, { maxPerMinute: 100 });
+    await seedSubscribers(50);
+    await addCampaign("big", "CAST(substr(id, 3) AS INTEGER) < 40");
+    await addCampaign("small", "CAST(substr(id, 3) AS INTEGER) >= 40");
+    await sendCampaignBatch(env, "default", "big", { maxForConnection: 60 });
+    await sendCampaignBatch(env, "default", "small", { maxForConnection: 60 });
+    const tried = async (id: string) =>
+      (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE campaign_id = ?").bind(id).first<{ n: number }>())!.n;
+    const [big, small] = [await tried("big"), await tried("small")];
+    expect(big).toBeGreaterThan(small);
+    // Room for the small batch only. The big one does not fit any more.
+    await env.DB.prepare("UPDATE connections SET daily_cap = ? WHERE id = 'conn-timer'").bind(small).run();
+    await waitingOnes(1, 5);
+    for (const id of ["big", "old-0"]) {
+      const outcome = await sendCampaignBatch(env, "default", id, {});
+      expect([id, outcome.attempted, outcome.cappedByDailyLimit, outcome.heldForRepeats]).toEqual([id, 0, false, undefined]);
+    }
+    await addCampaign("held");
+    const { heldForRepeats } = await sendCampaignBatch(env, "default", "held", {});
+    expect(heldForRepeats).toEqual({ by: "connection", owners: ["default/big", "default/small"] });
   }, 60000);
 
   // T28

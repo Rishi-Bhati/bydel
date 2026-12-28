@@ -892,7 +892,7 @@ export async function sendCampaignBatch(
     (a, b) => a.retry!.updatedAt.localeCompare(b.retry!.updatedAt) || a.retry!.createdAt.localeCompare(b.retry!.createdAt),
   );
   // Counted in the database: this visit may have read only some of them, and other campaigns share the caps.
-  const uncertain = await countUncertainMails(env, { connectionId, since: cutoff, notTakenCodes });
+  const uncertain = await countUncertainMails(env, { connectionId, since: cutoff, notTakenCodes, lastTry: LAST_TRY });
   const beside = roomBesideRepeats(quota.rooms, uncertain, { projectId, categoryId: campaign.category_id, campaignId });
   const round = pickCampaignRound(found.fresh, found.retries, limit, {
     spare: beside.room,

@@ -1180,7 +1180,10 @@ export interface UncertainMails {
   /** The mails of one request, to be repeated together. Empty: mails sent one by one. */
   batch: string;
   n: number;
-  /** 1: this campaign repeated mails for over an hour without a clear answer and then gave them up. */
+  /**
+   * 1: this campaign repeated mails for over an hour without a clear answer and then gave them up, and no newer mail of it
+   * got through since. Whoever was refused in the end (`lastTry` and a code of their own) got a clear answer.
+   */
   gave_up: number;
 }
 
@@ -1191,7 +1194,7 @@ export interface UncertainMails {
  */
 export async function countUncertainMails(
   env: Env,
-  input: { connectionId: string; since: string; notTakenCodes: string[] },
+  input: { connectionId: string; since: string; notTakenCodes: string[]; lastTry: string },
 ): Promise<UncertainMails[]> {
   const { results } = await env.DB.prepare(
     `WITH uncertain AS MATERIALIZED (
@@ -1206,18 +1209,27 @@ export async function countUncertainMails(
        WHERE m.status = 'failed' AND m.created_at >= ?1 AND +m.connection_id = ?2
          AND substr(COALESCE(m.error, ''), 1, instr(COALESCE(m.error, '') || ':', ':') - 1) NOT IN (SELECT value FROM json_each(?3))
        GROUP BY m.project_id, m.category_id, m.campaign_id, batch
-     ), stuck AS MATERIALIZED (
-       SELECT o.project_id, o.campaign_id FROM (SELECT DISTINCT project_id, campaign_id FROM uncertain) o
-       WHERE EXISTS (
-         SELECT 1 FROM campaign_recipients g CROSS JOIN messages f ON f.id = g.message_id
+     ), given_up AS MATERIALIZED (
+       SELECT o.project_id, o.campaign_id, (
+         SELECT MAX(f.updated_at) FROM campaign_recipients g CROSS JOIN messages f ON f.id = g.message_id
          WHERE g.project_id = o.project_id AND g.campaign_id = o.campaign_id AND g.status = 'failed'
-           AND f.status = 'failed' AND f.created_at < ?1 AND julianday(f.updated_at) - julianday(f.created_at) > 1.0 / 24)
+           AND f.status = 'failed' AND f.created_at < ?1 AND julianday(f.updated_at) - julianday(f.created_at) > 1.0 / 24
+           AND (instr(COALESCE(f.error, ''), ?4) = 0
+             OR EXISTS (SELECT 1 FROM json_each(?3) WHERE instr(f.error, ?4 || value) > 0))
+       ) AS last_at
+       FROM (SELECT DISTINCT project_id, campaign_id FROM uncertain) o
+     ), stuck AS MATERIALIZED (
+       SELECT o.project_id, o.campaign_id FROM given_up o
+       WHERE o.last_at IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM messages h
+         WHERE h.campaign_id = o.campaign_id AND h.created_at > o.last_at AND +h.project_id = o.project_id
+           AND h.handed_at IS NOT NULL)
      )
      SELECT u.project_id, u.category_id, u.campaign_id, u.batch, u.n,
        EXISTS (SELECT 1 FROM stuck s WHERE s.project_id = u.project_id AND s.campaign_id = u.campaign_id) AS gave_up
      FROM uncertain u ORDER BY u.first_at`,
   )
-    .bind(input.since, input.connectionId, JSON.stringify(input.notTakenCodes))
+    .bind(input.since, input.connectionId, JSON.stringify(input.notTakenCodes), input.lastTry)
     .all<UncertainMails>();
   return results ?? [];
 }
