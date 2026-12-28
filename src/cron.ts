@@ -277,10 +277,13 @@ export async function runCron(
     } catch (error) {
       console.error("cron: campaign batch failed", item.project_id, item.id, error);
       if (!startedMs) {
-        // No connection for this category, for example because its adapter is gone. Its campaigns must not cost a look-up
-        // each, nor keep an early place for good.
-        blocked.add(key);
-        const same = due.filter((other) => other.project_id === item.project_id && other.category_id === item.category_id);
+        // The adapter of this category is gone: its campaigns must not cost a look-up each. Any other error, for example of
+        // the database, may pass and is about this campaign alone. None of them may keep an early place for good.
+        const gone = error instanceof Error && error.message.startsWith("unknown_adapter:");
+        if (gone) blocked.add(key);
+        const same = gone
+          ? due.filter((other) => other.project_id === item.project_id && other.category_id === item.category_id)
+          : [item];
         await markCampaignVisited(env, item.project_id, same.map((other) => other.id), nowIso).catch(() => undefined);
       } else if (Date.now() - startedMs > SLOW_ERROR_MS) {
         blocked.add(slow);

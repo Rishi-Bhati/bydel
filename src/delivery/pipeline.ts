@@ -12,6 +12,7 @@ import {
   batchMessageKey,
   claimCampaignMessages,
   closeCampaignRound,
+  countUncertainMails,
   createMessageSending,
   fetchCampaignBatchCandidates,
   finishCampaignBatchSend,
@@ -46,7 +47,7 @@ import {
 } from "../email-config";
 import { buildSubscriberEmailLinks, resolveProjectEmailBase } from "../email-links";
 import { loadRuntimeConnection } from "./connections";
-import { computeSendQuota } from "./limits";
+import { computeSendQuota, roomBesideRepeats } from "./limits";
 import { listUnsubscribeHeaders, withListUnsubscribe } from "./list-unsubscribe";
 import { resolveDeliveryTarget, type ResolvedDeliveryTarget } from "./resolve";
 import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
@@ -641,19 +642,18 @@ function groupByBatch<T>(rows: T[], retryOf: (row: T) => CampaignRetryState): T[
  * is all or nothing: the key stands for the whole batch, so sending part of it would lose the other part. A batch too big
  * for that (the pace was lowered since, or an older version made it) gets a round of its own, `maxBatch` at most: when
  * nobody else can be mailed, or when its last try was before `overdue`.
- * Mails that may have arrived have to be repeated within 23 hours, everybody else can wait: so what is left of the day,
- * `dayLeft`, is kept for them first, also when they do not fit in this round.
+ * Mails that may have arrived have to be repeated within 23 hours, everybody else can wait: new people and those the
+ * provider never took get at most `spare`, what the day leaves beside those repeats (`roomBesideRepeats`).
  */
 export function pickCampaignRound(
   fresh: CampaignBatchCandidate[],
   retries: CampaignBatchCandidate[],
   limit: number,
-  opts: { wholeBatches: boolean; maxBatch: number; overdue: string; dayLeft: number },
+  opts: { wholeBatches: boolean; maxBatch: number; overdue: string; spare: number },
 ): { fresh: CampaignBatchCandidate[]; retryBatches: CampaignBatchCandidate[][] } {
   const batches = opts.wholeBatches ? groupByBatch(retries, (row) => row.retry!) : retries.map((row) => [row]);
   const canWait = (batch: CampaignBatchCandidate[]) => neverTaken(batch[0]!.retry!.error) || isBusy(batch[0]!.retry);
-  let spare = opts.dayLeft;
-  for (const batch of batches) if (!canWait(batch) && batch.length <= spare) spare -= batch.length;
+  let spare = opts.spare;
   fresh = fresh.slice(0, spare);
   const share = Math.max(Math.floor(limit / 2), limit - fresh.length);
   let room = share;
@@ -851,6 +851,7 @@ export async function sendCampaignBatch(
 
   // JOIN queries for recipients + subscriber + suppressions + topic opt-outs (zero N+1!).
   const retryLimit = limit + batchSize + 1;
+  const notTakenCodes = [...NOT_TAKEN_CODES, RECIPIENT_BUSY];
   const readCandidates = () =>
     fetchCampaignBatchCandidates(env, {
       projectId,
@@ -859,7 +860,7 @@ export async function sendCampaignBatch(
       connectionId,
       freshLimit: limit,
       retryLimit,
-      notTakenCodes: [...NOT_TAKEN_CODES, RECIPIENT_BUSY],
+      notTakenCodes,
     });
   let found = await readCandidates();
   if (wholeBatches) {
@@ -888,8 +889,10 @@ export async function sendCampaignBatch(
   found.retries.sort(
     (a, b) => a.retry!.updatedAt.localeCompare(b.retry!.updatedAt) || a.retry!.createdAt.localeCompare(b.retry!.createdAt),
   );
+  // Counted in the database: this visit may have read only some of them, and other campaigns share the caps.
+  const uncertain = await countUncertainMails(env, { connectionId, since: cutoff, notTakenCodes });
   const round = pickCampaignRound(found.fresh, found.retries, limit, {
-    dayLeft: quota.allowed,
+    spare: roomBesideRepeats(quota.rooms, uncertain, { projectId, categoryId: campaign.category_id }),
     wholeBatches,
     // More than the pace of one minute if it must be, but never more than the day allows or the operator asked for.
     maxBatch: opts.requested && opts.requested > 0 ? limit : quota.allowed,

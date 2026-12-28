@@ -1034,6 +1034,101 @@ describe("campaign timer", () => {
     }, 120000);
   }
 
+  // T29
+  for (const [name, batchSize, pace, cap, down] of [
+    ["more than one visit reads, in batches", 100, 40, 200, 10],
+    ["more than one visit reads, one by one", 1, 10, 20, 4],
+  ] as [string, number, number, number, number][]) {
+    it(`T29: after an outage a short daily cap goes to everybody whose mail may have arrived: ${name}`, async () => {
+      const taken = new Map<string, string[]>();
+      let i = 0;
+      await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize }, (ms, key) => {
+        const id = batchSize > 1 ? key! : ms[0]!.idempotency_key!;
+        if (!taken.has(id)) taken.set(id, ms.map((m) => m.to));
+        return i < down ? ms.map(() => ({ ok: false, code: "unreachable", message: "no reply", retryable: true })) : ms.map(okResult);
+      }, { maxPerMinute: pace, dailyCap: cap });
+      await seedSubscribers(cap + 60);
+      await addCampaign("capped");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-12-15T00:05:00Z");
+      const run = makeRunner();
+      for (; i < 5 * 288; i++) {
+        vi.setSystemTime(start + i * 5 * MIN);
+        await run(1000);
+        if ((await handedCount("capped")) === cap + 60) break;
+      }
+      expect(await statusCounts("capped")).toEqual({ handed: cap + 60 });
+      const mailed = [...taken.values()].flat();
+      expect(mailed).toHaveLength(new Set(mailed).size);
+    }, 120000);
+  }
+
+  // T30
+  it("T30: a newsletter leaves the places of another one's uncertain mails free under the cap they share", async () => {
+    let i = 0;
+    const perDay = new Map<string, number>();
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 100 }, (ms) => {
+      if (i < 3) return ms.map(() => ({ ok: false, code: "unreachable", message: "no reply", retryable: true }));
+      const day = new Date().toISOString().slice(0, 10);
+      perDay.set(day, (perDay.get(day) ?? 0) + ms.length);
+      return ms.map(okResult);
+    }, { maxPerMinute: 40, dailyCap: 100 });
+    await seedSubscribers(100);
+    await addCampaign("one");
+    await addCampaign("two");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-15T00:05:00Z");
+    const run = makeRunner();
+    for (; i < 4 * 288; i++) {
+      vi.setSystemTime(start + i * 5 * MIN);
+      await run(1000);
+      if ((await handedCount("one")) + (await handedCount("two")) === 200) break;
+    }
+    expect(await statusCounts("one")).toEqual({ handed: 100 });
+    expect(await statusCounts("two")).toEqual({ handed: 100 });
+    expect(Math.max(...perDay.values())).toBeLessThanOrEqual(100);
+  }, 120000);
+
+  // T31
+  it("T31: a service that is down keeps no places from a newsletter on another service", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 100 }, (ms) =>
+      ms.map(() => ({ ok: false, code: "unreachable", message: "no reply", retryable: true })), { maxPerMinute: 40 });
+    await otherLane(okResult, { idempotency: true });
+    // 60 for newsletters: 20 are kept for confirmations.
+    await setInstanceDefault(env, "daily_cap", "80");
+    await seedSubscribers(40);
+    await addCampaign("down");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-15T06:00:00Z");
+    vi.setSystemTime(start);
+    const run = makeRunner();
+    await run(1000);
+    expect(await statusCounts("down")).toEqual({ queued: 40 });
+    await addCampaign("healthy", "1 = 1", { categoryId: "other" });
+    vi.setSystemTime(start + 5 * MIN);
+    await run(1000);
+    expect(await handedCount("healthy")).toBe(40);
+  }, 60000);
+
+  // T32
+  it("T32: one passing database error during the look-up costs one newsletter a run, not its whole category", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true }, (ms) => ms.map(okResult), { maxPerMinute: 60 });
+    await seedSubscribers(10);
+    for (let i = 0; i < 4; i++) await addCampaign(`n-${i}`);
+    let armed = true;
+    const DB = hookedDb(async (sql: string) => {
+      if (armed && /FROM senders\b/i.test(sql)) {
+        armed = false;
+        throw new Error("D1_ERROR: Network connection lost.");
+      }
+    });
+    await runCron({ ...env, DB } as typeof env, { nowMs: Date.now() });
+    expect(armed).toBe(false);
+    let handed = 0;
+    for (let i = 0; i < 4; i++) handed += await handedCount(`n-${i}`);
+    expect(handed).toBe(30);
+  }, 60000);
+
   // T28
   it("T28: 150 newsletters whose adapter is gone do not use up the run before a healthy one", async () => {
     await connectFake("conn-timer", "fake-timer", { idempotency: true }, (ms) => ms.map(okResult), { maxPerMinute: 40 });

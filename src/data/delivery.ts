@@ -1173,6 +1173,40 @@ export async function listDueCampaigns(
   return results ?? [];
 }
 
+export interface UncertainMails {
+  project_id: string;
+  category_id: string;
+  /** The mails of one request, to be repeated together. Empty: mails sent one by one. */
+  batch: string;
+  n: number;
+}
+
+/**
+ * Mails of all open campaigns on a connection that may have arrived and still are to be repeated: failed since `since`,
+ * with an error that does not say the provider took nothing. Starts from the few failed messages of that time.
+ */
+export async function countUncertainMails(
+  env: Env,
+  input: { connectionId: string; since: string; notTakenCodes: string[] },
+): Promise<UncertainMails[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT m.project_id, m.category_id,
+       substr(m.idempotency_key, 1, instr(m.idempotency_key, '#')) AS batch, COUNT(*) AS n
+     FROM messages m
+     CROSS JOIN campaign_recipients r
+       ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id AND r.subscriber_id = m.subscriber_id
+      AND r.message_id = m.id AND r.status = 'queued'
+     CROSS JOIN campaigns c ON c.project_id = m.project_id AND c.id = m.campaign_id AND c.status IN ('queued', 'sending')
+     WHERE m.status = 'failed' AND m.created_at >= ? AND +m.connection_id = ?
+       AND substr(COALESCE(m.error, ''), 1, instr(COALESCE(m.error, '') || ':', ':') - 1) NOT IN (SELECT value FROM json_each(?))
+     GROUP BY m.project_id, m.category_id, m.campaign_id, batch
+     ORDER BY MIN(m.created_at)`,
+  )
+    .bind(input.since, input.connectionId, JSON.stringify(input.notTakenCodes))
+    .all<UncertainMails>();
+  return results ?? [];
+}
+
 /** Record that the timer visited an open campaign so campaigns that throw or time out still move to the back. */
 export async function markCampaignVisited(env: Env, projectId: string, campaignIds: string[], at: string): Promise<void> {
   await env.DB.prepare(
