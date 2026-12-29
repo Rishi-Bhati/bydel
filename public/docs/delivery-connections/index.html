@@ -139,7 +139,8 @@ If both run in one Cloudflare account on <code>workers.dev</code>, a <code>base_
 <h3 id="unsent-200-compatibility"><a class="heading-anchor" href="#unsent-200-compatibility" aria-hidden="true" tabindex="-1">#</a>Unsent 2.0.0 compatibility</h3>
 <ul>
 <li>If Unsent reports <code>delivery_uncertain: true</code> (on the webhook or status lookup), Bydel records the mail as <strong>May have arrived</strong> (<code>unknown</code>) instead of <code>failed</code>. A later <code>delivered</code> or <code>bounced</code> event still replaces it. Older Unsent servers without that field work as before.</li>
-<li>Before sending, Bydel checks the From name, From address, Reply-To and header values against Unsent 2.0.0&#39;s stricter rules and stops immediately with a clear error instead of retrying every 5 minutes.</li>
+<li>Keep Unsent&#39;s <code>IDEMPOTENCY_TTL_HOURS</code> at <code>24</code> (the default) or higher. Bydel cannot read this value from Unsent and assumes keys stay valid for 23 hours; a lower value can cause duplicates on retry.</li>
+<li>Before sending, Bydel checks the From name (truncated to 200 characters as Unsent 2.0.0 does), From address, Reply-To and header values (including RFC 2919 <code>List-Id</code>) against Unsent 2.0.0&#39;s stricter rules and stops immediately with a clear error instead of retrying every 5 minutes.</li>
 <li>If a sender address in Unsent only has <code>direct_only</code> providers, <strong>Check sender</strong> now fails unless the sender has a matching <strong>route</strong> (<code>provider_id</code>) set in Bydel.</li>
 </ul>
 <h2 id="resend"><a class="heading-anchor" href="#resend" aria-hidden="true" tabindex="-1">#</a>Resend</h2>

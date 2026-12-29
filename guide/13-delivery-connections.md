@@ -71,7 +71,8 @@ Press **Test** after saving to verify your credentials. Then run **Check** on ea
 ### Unsent 2.0.0 compatibility
 
 - If Unsent reports `delivery_uncertain: true` (on the webhook or status lookup), Bydel records the mail as **May have arrived** (`unknown`) instead of `failed`. A later `delivered` or `bounced` event still replaces it. Older Unsent servers without that field work as before.
-- Before sending, Bydel checks the From name, From address, Reply-To and header values against Unsent 2.0.0's stricter rules and stops immediately with a clear error instead of retrying every 5 minutes.
+- Keep Unsent's `IDEMPOTENCY_TTL_HOURS` at `24` (the default) or higher. Bydel cannot read this value from Unsent and assumes keys stay valid for 23 hours; a lower value can cause duplicates on retry.
+- Before sending, Bydel checks the From name (truncated to 200 characters as Unsent 2.0.0 does), From address, Reply-To and header values (including RFC 2919 `List-Id`) against Unsent 2.0.0's stricter rules and stops immediately with a clear error instead of retrying every 5 minutes.
 - If a sender address in Unsent only has `direct_only` providers, **Check sender** now fails unless the sender has a matching **route** (`provider_id`) set in Bydel.
 
 ## Resend
