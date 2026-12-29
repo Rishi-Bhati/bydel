@@ -68,6 +68,12 @@ Press **Test** after saving to verify your credentials. Then run **Check** on ea
 3. Press **Test**. Bydel probes Unsent's features and records its capabilities. (Older Unsent servers without custom header support cannot send `topic` or `important` categories because those require `List-Unsubscribe` headers.)
 4. In Unsent under **Webhooks → Add Webhook**, paste `https://mail.example.com/api/webhooks/<connection_id>`, subscribe to `email.sent`, `email.failed`, `email.bounced`, `email.complained` and `email.delivered`, and copy the `whsec_...` secret into `webhook_secret`.
 
+### Unsent 2.0.0 compatibility
+
+- If Unsent reports `delivery_uncertain: true` (on the webhook or status lookup), Bydel records the mail as **May have arrived** (`unknown`) instead of `failed`. A later `delivered` or `bounced` event still replaces it. Older Unsent servers without that field work as before.
+- Before sending, Bydel checks the From name, From address, Reply-To and header values against Unsent 2.0.0's stricter rules and stops immediately with a clear error instead of retrying every 5 minutes.
+- If a sender address in Unsent only has `direct_only` providers, **Check sender** now fails unless the sender has a matching **route** (`provider_id`) set in Bydel.
+
 ## Resend
 
 Sends through [Resend](https://resend.com) (`https://api.resend.com`).

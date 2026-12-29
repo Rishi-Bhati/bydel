@@ -161,6 +161,13 @@
 <li>They respect the instance, connection, project and category daily caps, leaving the immediate-send reserve untouched.</li>
 <li>Each step carries a deterministic idempotency key (<code>bydel:{instance}:{project}:seq:{sequence}:{step}:{subscriber}</code>), so retries never send the same step twice.</li>
 </ul>
+<h3 id="when-the-mail-service-gives-no-clear-answer"><a class="heading-anchor" href="#when-the-mail-service-gives-no-clear-answer" aria-hidden="true" tabindex="-1">#</a>When the mail service gives no clear answer</h3>
+<ul>
+<li><strong>Providers without idempotency (SES, SMTP, Mailgun, SendGrid, Postmark):</strong> if a step times out, drops the connection, returns a 5xx or empty reply, or is interrupted before an answer is recorded, Bydel marks the message <strong>May have arrived</strong> (<code>unknown</code>), never resends it automatically, and moves the subscriber on to the next step.</li>
+<li><strong>Providers with idempotency (Resend, Unsent):</strong> Bydel retries with the same key for up to <strong>23 hours</strong> from the first attempt, respecting the send window. If the 23 hours pass — including while the send window is closed over a weekend — Bydel marks the message <strong>May have arrived</strong> (<code>unknown</code>), does not resend, and moves the subscriber on.</li>
+<li><strong>Resending by hand:</strong> open the message in the email dashboard to resend it. Bydel warns that it may have arrived and may be delivered twice, and waits for your confirmation.</li>
+<li><strong>Definite refusals:</strong> temporary refusals that mean nothing was accepted (rate limits, refused credentials, connection not opened, or SMTP <code>4xx</code> busy) retry later. Permanent refusals (such as a rejected address or validation error) stop as <code>failed</code> and move on instead of retrying every 5 minutes forever.</li>
+</ul>
 <h2 id="managing-sequences-from-the-cli"><a class="heading-anchor" href="#managing-sequences-from-the-cli" aria-hidden="true" tabindex="-1">#</a>Managing sequences from the CLI</h2>
 <p>See <a href="/docs/cli/#sequences">Command-line tool</a> for creating, activating, pausing, resuming and test-running sequences from a terminal.</p>
 </div>

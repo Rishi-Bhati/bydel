@@ -136,6 +136,12 @@ If both run in one Cloudflare account on <code>workers.dev</code>, a <code>base_
 <li>Press <strong>Test</strong>. Bydel probes Unsent&#39;s features and records its capabilities. (Older Unsent servers without custom header support cannot send <code>topic</code> or <code>important</code> categories because those require <code>List-Unsubscribe</code> headers.)</li>
 <li>In Unsent under <strong>Webhooks → Add Webhook</strong>, paste <code>https://mail.example.com/api/webhooks/&lt;connection_id&gt;</code>, subscribe to <code>email.sent</code>, <code>email.failed</code>, <code>email.bounced</code>, <code>email.complained</code> and <code>email.delivered</code>, and copy the <code>whsec_...</code> secret into <code>webhook_secret</code>.</li>
 </ol>
+<h3 id="unsent-200-compatibility"><a class="heading-anchor" href="#unsent-200-compatibility" aria-hidden="true" tabindex="-1">#</a>Unsent 2.0.0 compatibility</h3>
+<ul>
+<li>If Unsent reports <code>delivery_uncertain: true</code> (on the webhook or status lookup), Bydel records the mail as <strong>May have arrived</strong> (<code>unknown</code>) instead of <code>failed</code>. A later <code>delivered</code> or <code>bounced</code> event still replaces it. Older Unsent servers without that field work as before.</li>
+<li>Before sending, Bydel checks the From name, From address, Reply-To and header values against Unsent 2.0.0&#39;s stricter rules and stops immediately with a clear error instead of retrying every 5 minutes.</li>
+<li>If a sender address in Unsent only has <code>direct_only</code> providers, <strong>Check sender</strong> now fails unless the sender has a matching <strong>route</strong> (<code>provider_id</code>) set in Bydel.</li>
+</ul>
 <h2 id="resend"><a class="heading-anchor" href="#resend" aria-hidden="true" tabindex="-1">#</a>Resend</h2>
 <p>Sends through <a href="https://resend.com" rel="noopener noreferrer">Resend</a> (<code>https://api.resend.com</code>).</p>
 <h3 id="settings-1"><a class="heading-anchor" href="#settings-1" aria-hidden="true" tabindex="-1">#</a>Settings</h3>

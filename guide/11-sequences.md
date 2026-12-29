@@ -100,6 +100,13 @@ Sequence steps follow the same pacing rules as [Campaigns](10-campaigns.md#how-f
 - They respect the instance, connection, project and category daily caps, leaving the immediate-send reserve untouched.
 - Each step carries a deterministic idempotency key (`bydel:{instance}:{project}:seq:{sequence}:{step}:{subscriber}`), so retries never send the same step twice.
 
+### When the mail service gives no clear answer
+
+- **Providers without idempotency (SES, SMTP, Mailgun, SendGrid, Postmark):** if a step times out, drops the connection, returns a 5xx or empty reply, or is interrupted before an answer is recorded, Bydel marks the message **May have arrived** (`unknown`), never resends it automatically, and moves the subscriber on to the next step.
+- **Providers with idempotency (Resend, Unsent):** Bydel retries with the same key for up to **23 hours** from the first attempt, respecting the send window. If the 23 hours pass — including while the send window is closed over a weekend — Bydel marks the message **May have arrived** (`unknown`), does not resend, and moves the subscriber on.
+- **Resending by hand:** open the message in the email dashboard to resend it. Bydel warns that it may have arrived and may be delivered twice, and waits for your confirmation.
+- **Definite refusals:** temporary refusals that mean nothing was accepted (rate limits, refused credentials, connection not opened, or SMTP `4xx` busy) retry later. Permanent refusals (such as a rejected address or validation error) stop as `failed` and move on instead of retrying every 5 minutes forever.
+
 ## Managing sequences from the CLI
 
 See [Command-line tool](16-cli.md#sequences) for creating, activating, pausing, resuming and test-running sequences from a terminal.

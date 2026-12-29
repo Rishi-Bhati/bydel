@@ -1428,6 +1428,22 @@ describe("campaign timer", () => {
     expect(res.outcomes).toHaveLength(21);
   }, 60000);
 
+  // RECHECK-4 finding T: the half-pace cap applies only to `early` waiting slots, never to `oldest` fresh newsletters.
+  it("T40b: an oldest fresh newsletter gets the full pace, not half", async () => {
+    await connectFake("conn-timer", "fake-timer", { idempotency: true, batchSize: 1 }, (ms) => ms.map(okResult), { maxPerMinute: 10 });
+    await otherLane(okResult, { idempotency: true });
+    await seedSubscribers(10);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const nowMs = Date.parse("2026-12-15T10:00:00Z");
+    vi.setSystemTime(nowMs);
+    const oldAt = new Date(nowMs - 60 * MIN).toISOString();
+    await addCampaign("oldest");
+    await env.DB.prepare("UPDATE campaigns SET updated_at = ? WHERE id = 'oldest'").bind(oldAt).run();
+    await addCampaign("newer", "1 = 1", { categoryId: "other" });
+    await makeRunner()(1000);
+    expect(await handedCount("oldest")).toBe(10);
+  }, 60000);
+
   // T41
   for (const by of ["category", "project", "connection"] as const) {
     it(`T41: only those who share the ${by} cap are held back for repeats`, async () => {
