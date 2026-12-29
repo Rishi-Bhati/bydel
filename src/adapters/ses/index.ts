@@ -1,8 +1,9 @@
 // Amazon SES adapter (design 7.2). SES v2 API over fetch, signed with SigV4. Events arrive through SNS.
 // Docs checked 2026-12-14: see README.md.
-import { checkOutboundUrl, fetchFor } from "../net";
-import type {
-  Adapter,
+import { checkOutboundUrl, fetchFor, isNotConnectedError } from "../net";
+import {
+  NOT_CONNECTED,
+  type Adapter,
   Capabilities,
   CheckResult,
   Connection,
@@ -153,8 +154,8 @@ async function call(conn: Connection, method: "GET" | "POST", path: string, body
       };
     }
     return { reply: { status: res.status, headers: res.headers, text: await res.text() } };
-  } catch {
-    return { fail: { ok: false, code: "unreachable", message: "Could not reach Amazon SES.", retryable: true } };
+  } catch (err) {
+    return { fail: { ok: false, code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable", message: "Could not reach Amazon SES.", retryable: true } };
   }
 }
 

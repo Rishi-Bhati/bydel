@@ -80,44 +80,51 @@ export function extractEmailAddress(raw: string): string {
   return parseAddress(raw).email.toLowerCase();
 }
 
-/** Unsent v2.0.0 mailbox, display-name, and header control-char rules. */
+/** Unsent v2.0.0 mailbox, display-name, List-Id, and header control-char rules. */
 const UNSENT_MAILBOX_RE =
   /^[^\s@<>,;"()[\]\\\x00-\x1f\x7f\u0085\u2028\u2029]+@[^\s@<>,;"()[\]\\\x00-\x1f\x7f\u0085\u2028\u2029]+$/;
 const UNSENT_BAD_DISPLAY_NAME_RE = /["\\<>\x00-\x1f\x7f\u0085\u2028\u2029]/;
 const UNSENT_HEADER_CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]/;
+const UNSENT_LIST_ID_RE =
+  /^[^<>]*<([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)>$/;
+const UNSENT_MAX_LIST_ID_LEN = 255;
+
+/** Shared mailbox check matching Unsent v2.0.0 (`checkSender` and `send` judge addresses identically). */
+export function isValidUnsentMailbox(addr: string, maxLength = 254): boolean {
+  return Boolean(addr) && addr.length <= maxLength && UNSENT_MAILBOX_RE.test(addr);
+}
 
 /** Validate that a string looks like a bare email address accepted by Unsent v2.0.0. */
 export function isValidBareEmail(addr: string): boolean {
-  if (!addr || addr.length > 254 || !UNSENT_MAILBOX_RE.test(addr)) return false;
-  const at = addr.indexOf("@");
-  if (at <= 0 || at !== addr.lastIndexOf("@") || at === addr.length - 1) return false;
-  const domain = addr.slice(at + 1);
-  return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
+  return isValidUnsentMailbox(addr, 254);
 }
 
 /** Validate OutgoingMessage fields against Unsent v2.0.0 rules before sending (returns a clear error string or null). */
 export function validateUnsentOutgoing(msg: OutgoingMessage): string | null {
-  try {
-    const safeTo = assertSingleRecipientAddress(msg.to);
-    const toBare = parseAddress(safeTo).email;
-    if (!toBare || toBare.length > 320 || !UNSENT_MAILBOX_RE.test(toBare)) {
-      return `Recipient address "${msg.to}" is rejected by Unsent 2.0.0 (must be a single bare email address).`;
-    }
-  } catch (err) {
-    return err instanceof Error ? err.message : "Recipient address is invalid for Unsent 2.0.0.";
+  const toRaw = String(msg.to ?? "").trim();
+  if (!toRaw || /[\x00-\x1f\x7f,;]/.test(toRaw)) {
+    return `Recipient address "${msg.to}" is rejected by Unsent 2.0.0 (must be a single bare email address).`;
+  }
+  const toBare = parseAddress(toRaw).email;
+  if (!isValidUnsentMailbox(toBare, 320)) {
+    return `Recipient address "${msg.to}" is rejected by Unsent 2.0.0 (must be a single bare email address).`;
   }
 
   const from = parseAddress(msg.from);
-  if (!from.email || from.email.length > 254 || !UNSENT_MAILBOX_RE.test(from.email)) {
+  if (!isValidUnsentMailbox(from.email, 254)) {
     return `From address "${from.email}" is rejected by Unsent 2.0.0 (must be one bare email address without special characters).`;
   }
-  if (from.name && UNSENT_BAD_DISPLAY_NAME_RE.test(from.name)) {
-    return `From name "${from.name}" contains characters rejected by Unsent 2.0.0 (quotes, backslashes, angle brackets, or control characters).`;
+  if (from.name) {
+    // Unsent 2.0.0 truncates sender names to 200 characters before checking for disallowed characters.
+    const trimmedName = from.name.trim().slice(0, 200);
+    if (trimmedName && UNSENT_BAD_DISPLAY_NAME_RE.test(trimmedName)) {
+      return `From name "${trimmedName}" contains characters rejected by Unsent 2.0.0 (quotes, backslashes, angle brackets, or control characters).`;
+    }
   }
 
   if (msg.reply_to) {
     const replyBare = parseAddress(msg.reply_to).email;
-    if (!replyBare || replyBare.length > 254 || !UNSENT_MAILBOX_RE.test(replyBare)) {
+    if (!isValidUnsentMailbox(replyBare, 254)) {
       return `Reply-To address "${msg.reply_to}" is rejected by Unsent 2.0.0 (must be one bare email address).`;
     }
   }
@@ -133,6 +140,12 @@ export function validateUnsentOutgoing(msg: OutgoingMessage): string | null {
       }
       if (typeof rawValue !== "string" || !rawValue.trim() || rawValue.length > 998 || UNSENT_HEADER_CONTROL_RE.test(rawValue)) {
         return `Header "${canonical}" has a value rejected by Unsent 2.0.0 (empty, over 998 characters, or contains control/line-separator characters).`;
+      }
+      if (canonical === "List-Id") {
+        const listId = rawValue.trim();
+        if (listId.length > UNSENT_MAX_LIST_ID_LEN || !UNSENT_LIST_ID_RE.test(listId)) {
+          return `Header "List-Id" value "${listId}" is rejected by Unsent 2.0.0 (must end with <list.domain> and be at most ${UNSENT_MAX_LIST_ID_LEN} characters).`;
+        }
       }
     }
   }
@@ -219,8 +232,8 @@ export function mapUnsentHeaders(headers: Record<string, string> | undefined): R
 /** Map a Bydel OutgoingMessage to an Unsent `POST /api/send` JSON payload (U1, U3, U5). */
 export function mapUnsentEmail(msg: OutgoingMessage): UnsentSendPayload {
   const from = parseAddress(msg.from);
-  const safeTo = assertSingleRecipientAddress(msg.to);
-  const to = [parseAddress(safeTo).email];
+  const toBare = parseAddress(String(msg.to ?? "").trim()).email;
+  const to = isValidUnsentMailbox(toBare, 320) ? [toBare] : [parseAddress(assertSingleRecipientAddress(msg.to)).email];
 
   // Per sdk/SPEC.md §3, Unsent requires `html`; derive it when only `text` is provided.
   const html =

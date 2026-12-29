@@ -298,6 +298,17 @@ export function isCallLimit(err: unknown): boolean {
   return /too many subrequests/i.test(err instanceof Error ? err.message : String(err));
 }
 
+/** True only when the error explicitly proves no connection was opened (refused or DNS lookup failed). */
+export function isNotConnectedError(err: unknown): boolean {
+  const known = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
+  const code = (err as { code?: unknown } | null)?.code;
+  const causeCode = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  if (typeof code === "string" && known.has(code)) return true;
+  if (typeof causeCode === "string" && known.has(causeCode)) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b|connection refused|no such host|failed to lookup/i.test(msg);
+}
+
 /** Wrap a fetch so hitting the per-invocation outside-call limit notifies the pipeline before rethrowing. */
 export function reportCallLimit(conn: { onCallLimit?: () => void }, doFetch: typeof fetch): typeof fetch {
   return async (input, init) => {

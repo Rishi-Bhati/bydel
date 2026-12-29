@@ -1,6 +1,7 @@
-import { checkOutboundUrl, fetchFor, isRetryableStatus, withTimeout } from "../net";
-import type {
-  Adapter,
+import { checkOutboundUrl, fetchFor, isNotConnectedError, isRetryableStatus, withTimeout } from "../net";
+import {
+  NOT_CONNECTED,
+  type Adapter,
   Capabilities,
   CheckResult,
   Connection,
@@ -14,7 +15,7 @@ import type {
 } from "../types";
 import {
   extractEmailAddress,
-  isValidBareEmail,
+  isValidUnsentMailbox,
   mapUnsentEmail,
   mapUnsentEmailStatus,
   mapUnsentError,
@@ -716,7 +717,7 @@ async function testConnection(conn: Connection): Promise<CheckResult> {
 
 async function checkSender(conn: Connection, sender: string, opts?: { route?: string | null }): Promise<CheckResult> {
   const addr = extractEmailAddress(sender);
-  if (!isValidBareEmail(addr)) {
+  if (!isValidUnsentMailbox(addr)) {
     return {
       ok: false,
       code: "invalid_sender",
@@ -877,10 +878,10 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       body: bodyText,
       redirect: "manual",
     });
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      code: "unreachable",
+      code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable",
       message: "Network error reaching Unsent.",
       retryable: true,
     };
@@ -897,7 +898,7 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       ok: false,
       code: "invalid_response",
       message: "Unsent response missing email id.",
-      retryable: false,
+      retryable: true,
     };
   }
 

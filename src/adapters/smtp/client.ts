@@ -2,7 +2,7 @@
 // Supports EHLO (with HELO fallback), multi-line replies, STARTTLS + re-EHLO,
 // AUTH PLAIN and AUTH LOGIN, MAIL FROM / RCPT TO / DATA with dot-stuffing, RSET, and QUIT.
 
-import { RECIPIENT_BUSY, type SendResult } from "../types";
+import { NOT_CONNECTED, RECIPIENT_BUSY, type SendResult } from "../types";
 import { type MappedSmtpMessage, utf8ToBase64 } from "./map";
 import {
   type SmtpTransport,
@@ -345,19 +345,29 @@ export class SmtpSession {
   }
 
   async sendMessage(mapped: MappedSmtpMessage): Promise<SendResult> {
-    const mailReply = await this.command(`MAIL FROM:<${mapped.envelopeFrom}>`, "mail_from");
-    if (mailReply.code !== 250) {
-      throw classifyReplyError("mail_from", mailReply);
-    }
+    try {
+      const mailReply = await this.command(`MAIL FROM:<${mapped.envelopeFrom}>`, "mail_from");
+      if (mailReply.code !== 250) {
+        throw classifyReplyError("mail_from", mailReply);
+      }
 
-    const rcptReply = await this.command(`RCPT TO:<${mapped.envelopeTo}>`, "rcpt_to");
-    if (rcptReply.code !== 250 && rcptReply.code !== 251) {
-      throw classifyReplyError("rcpt_to", rcptReply);
-    }
+      const rcptReply = await this.command(`RCPT TO:<${mapped.envelopeTo}>`, "rcpt_to");
+      if (rcptReply.code !== 250 && rcptReply.code !== 251) {
+        throw classifyReplyError("rcpt_to", rcptReply);
+      }
 
-    const dataReply = await this.command("DATA", "data");
-    if (dataReply.code !== 354) {
-      throw classifyReplyError("data", dataReply);
+      const dataReply = await this.command("DATA", "data");
+      if (dataReply.code !== 354) {
+        throw classifyReplyError("data", dataReply);
+      }
+    } catch (err) {
+      if (err instanceof SmtpProtocolError) throw err;
+      throw new SmtpProtocolError({
+        code: NOT_CONNECTED,
+        stage: "mail_from",
+        message: err instanceof Error ? err.message : "SMTP dropped before message data was sent.",
+        retryable: true,
+      });
     }
 
     await this.transport.write(dotStuffMessage(mapped.raw));

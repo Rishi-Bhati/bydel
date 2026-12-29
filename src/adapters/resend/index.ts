@@ -1,6 +1,7 @@
-import { fetchFor, isRetryableStatus } from "../net";
-import type {
-  Adapter,
+import { fetchFor, isNotConnectedError, isRetryableStatus } from "../net";
+import {
+  NOT_CONNECTED,
+  type Adapter,
   Capabilities,
   CheckResult,
   Connection,
@@ -275,8 +276,8 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       body: JSON.stringify(mapResendEmail(msg)),
       redirect: "manual",
     });
-  } catch {
-    return { ok: false, code: "unreachable", message: "Network error reaching Resend.", retryable: true };
+  } catch (err) {
+    return { ok: false, code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable", message: "Network error reaching Resend.", retryable: true };
   }
 
   if (!res.ok) {
@@ -290,7 +291,7 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       ok: false,
       code: "invalid_response",
       message: "Resend response missing email id.",
-      retryable: false,
+      retryable: true,
     };
   }
 
@@ -338,10 +339,10 @@ async function sendBatch(
         body: JSON.stringify(chunk.map(mapResendEmail)),
         redirect: "manual",
       });
-    } catch {
+    } catch (err) {
       const failure: SendResult = {
         ok: false,
-        code: "unreachable",
+        code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable",
         message: "Network error reaching Resend.",
         retryable: true,
       };
@@ -367,7 +368,7 @@ async function sendBatch(
           ok: false,
           code: "invalid_response",
           message: "Resend batch response missing email id.",
-          retryable: false,
+          retryable: true,
         });
       }
     }

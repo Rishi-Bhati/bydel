@@ -1,6 +1,7 @@
-import { fetchFor, isRetryableStatus } from "../net";
-import type {
-  Adapter,
+import { fetchFor, isNotConnectedError, isRetryableStatus } from "../net";
+import {
+  NOT_CONNECTED,
+  type Adapter,
   Capabilities,
   CheckResult,
   Connection,
@@ -377,8 +378,8 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       body: JSON.stringify(mapPostmarkEmail(msg, defaultStream(conn.settings))),
       redirect: "manual",
     });
-  } catch {
-    return { ok: false, code: "unreachable", message: "Network error reaching Postmark.", retryable: true };
+  } catch (err) {
+    return { ok: false, code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable", message: "Network error reaching Postmark.", retryable: true };
   }
 
   const body = await readJson<PostmarkSendResponse>(res);
@@ -412,10 +413,10 @@ async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<Sen
         body: JSON.stringify(chunk.map((m) => mapPostmarkEmail(m, stream))),
         redirect: "manual",
       });
-    } catch {
+    } catch (err) {
       const failure: SendResult = {
         ok: false,
-        code: "unreachable",
+        code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable",
         message: "Network error reaching Postmark.",
         retryable: true,
       };
@@ -437,7 +438,7 @@ async function sendBatch(conn: Connection, msgs: OutgoingMessage[]): Promise<Sen
           ok: false,
           code: "invalid_response",
           message: "Postmark batch response was not an array.",
-          retryable: false,
+          retryable: true,
         });
       }
       continue;

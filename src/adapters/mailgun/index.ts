@@ -5,9 +5,10 @@
 //        https://documentation.mailgun.com/docs/mailgun/api-reference/send/mailgun/domains/get-v4-domains--name-
 //        https://documentation.mailgun.com/docs/mailgun/user-manual/webhooks/securing-webhooks
 
-import { fetchFor, isRetryableStatus } from "../net";
-import type {
-  Adapter,
+import { fetchFor, isNotConnectedError, isRetryableStatus } from "../net";
+import {
+  NOT_CONNECTED,
+  type Adapter,
   Capabilities,
   CheckResult,
   Connection,
@@ -281,8 +282,8 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       body: mapMessage(msg),
       redirect: "manual",
     });
-  } catch {
-    return { ok: false, code: "unreachable", message: "Could not reach Mailgun.", retryable: true };
+  } catch (err) {
+    return { ok: false, code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable", message: "Could not reach Mailgun.", retryable: true };
   }
 
   const text = await response.text().catch(() => "");

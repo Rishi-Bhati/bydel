@@ -5,9 +5,10 @@
 //        https://www.twilio.com/docs/sendgrid/api-reference/sender-verification/get-all-verified-senders
 //        https://www.twilio.com/docs/sendgrid/api-reference/domain-authentication/list-all-authenticated-domains
 
-import { fetchFor, isRetryableStatus } from "../net";
-import type {
-  Adapter,
+import { fetchFor, isNotConnectedError, isRetryableStatus } from "../net";
+import {
+  NOT_CONNECTED,
+  type Adapter,
   Capabilities,
   CheckResult,
   Connection,
@@ -231,8 +232,8 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
       body: JSON.stringify(mapMessage(msg)),
       redirect: "manual",
     });
-  } catch {
-    return { ok: false, code: "unreachable", message: "Could not reach SendGrid.", retryable: true };
+  } catch (err) {
+    return { ok: false, code: isNotConnectedError(err) ? NOT_CONNECTED : "unreachable", message: "Could not reach SendGrid.", retryable: true };
   }
 
   if (response.ok) {

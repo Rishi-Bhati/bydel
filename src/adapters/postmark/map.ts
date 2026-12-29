@@ -118,7 +118,7 @@ export function mapPostmarkSendResponse(status: number, body: PostmarkSendRespon
       ok: false,
       code: "invalid_response",
       message: "Postmark response missing MessageID.",
-      retryable: false,
+      retryable: true,
     };
   }
 
