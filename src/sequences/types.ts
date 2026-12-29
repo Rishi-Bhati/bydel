@@ -61,6 +61,35 @@ export function buildSequenceIdempotencyKey(
   return runNumber > 1 ? `${base}:r${runNumber}` : base;
 }
 
+export interface ParsedSequenceIdempotencyKey {
+  instanceId: string;
+  projectId: string;
+  sequenceId: string;
+  stepPosition: number;
+  subscriberId: string;
+  runNumber: number;
+}
+
+export function parseSequenceIdempotencyKey(key: string): ParsedSequenceIdempotencyKey | null {
+  const parts = key.split(":");
+  if (parts.length < 7 || parts[0] !== "bydel" || parts[3] !== "seq") return null;
+  const instanceId = parts[1]!;
+  const projectId = parts[2]!;
+  const sequenceId = parts[4]!;
+  const stepPosition = Number.parseInt(parts[5]!, 10);
+  const subscriberId = parts[6]!;
+  if (!instanceId || !projectId || !sequenceId || !subscriberId || !Number.isInteger(stepPosition) || stepPosition < 1) {
+    return null;
+  }
+  let runNumber = 1;
+  if (parts.length === 8 && /^r\d+$/.test(parts[7]!)) {
+    runNumber = Number.parseInt(parts[7]!.slice(1), 10);
+  } else if (parts.length !== 7) {
+    return null;
+  }
+  return { instanceId, projectId, sequenceId, stepPosition, subscriberId, runNumber };
+}
+
 export function parseTriggerFilter(raw: string | null): SequenceTriggerFilter | null {
   if (!raw) return null;
   try {

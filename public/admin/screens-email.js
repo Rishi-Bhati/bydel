@@ -78,7 +78,7 @@ const MSG_STATES = [
   ["bounced", "Bounced"],
   ["complained", "Complained"],
   ["failed", "Failed"],
-  ["unknown", "Unknown"],
+  ["unknown", "May have arrived"],
 ];
 const SUPP_REASONS = [
   ["", "All reasons"],
@@ -753,7 +753,7 @@ function renderOverviewTab(canvas, f) {
     "div",
     { class: "figures is-secondary" },
     figure({ value: fmtNum(cur.failed), label: "Failed", tone: cur.failed > 0 ? "fail" : "", note: fmtDeltaCount(cur.failed, prev.failed) }),
-    figure({ value: fmtNum(cur.unknown), label: "Unknown", tone: cur.unknown > 0 ? "wait" : "", note: fmtDeltaCount(cur.unknown, prev.unknown) }),
+    figure({ value: fmtNum(cur.unknown), label: "May have arrived", tone: cur.unknown > 0 ? "wait" : "", note: fmtDeltaCount(cur.unknown, prev.unknown) }),
     figure({
       value: fmtNum(inFlightTotal),
       label: "In flight",
@@ -967,7 +967,7 @@ async function openMessageDrawer(messageId, triggerEl) {
       steps.push({ at: m.updated_at, label: "failed", tone: "fail", detail: m.error });
     }
     if (m.status === "unknown") {
-      steps.push({ at: m.updated_at, label: "unknown", tone: "wait", detail: m.error || "Outcome unknown (7.6); verify before resending." });
+      steps.push({ at: m.updated_at, label: "May have arrived", tone: "wait", detail: m.error || "The mail service gave no clear answer. It may have arrived; check before resending." });
     }
     steps.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
 
@@ -1023,8 +1023,8 @@ async function openMessageDrawer(messageId, triggerEl) {
         if (ex.code === "campaign_unknown_warning") {
           actionOut.textContent = "";
           openModal({
-            title: "Resend unknown campaign message?",
-            body: el("p", { class: "prose-note" }, ex.data?.warning || "This campaign message is in unknown state: the provider may already have accepted it, and resending can deliver a duplicate."),
+            title: "Resend mail that may have arrived?",
+            body: el("p", { class: "prose-note" }, ex.data?.warning || "The mail service gave no clear answer, so this mail may have arrived. Sending it again may deliver it twice."),
             actions: [
               { label: "Cancel", onClick: (close) => close() },
               { label: "Resend anyway", kind: "danger", onClick: (close) => { close(); doResend(true); } },
@@ -1463,10 +1463,10 @@ function renderProblemsTab(canvas, f) {
           el(
             "div",
             {},
-            el("p", { class: "alert-title" }, `${fmtNum(p.unknown_stuck.count)} ${p.unknown_stuck.count === 1 ? "message" : "messages"} stuck in unknown state`),
-            el("p", { class: "prose-note" }, `Oldest: ${fmtDateTime(p.unknown_stuck.oldest_at)}. Check with the provider before resending campaign mail.`),
+            el("p", { class: "alert-title" }, `${fmtNum(p.unknown_stuck.count)} ${p.unknown_stuck.count === 1 ? "message" : "messages"} may have arrived`),
+            el("p", { class: "prose-note" }, `Oldest: ${fmtDateTime(p.unknown_stuck.oldest_at)}. The mail service gave no clear answer. Check before resending, because resending may deliver it twice.`),
           ),
-          el("a", { class: "btn btn-sm", href: emailHash("messages", { state: "unknown" }) }, "Inspect unknown"),
+          el("a", { class: "btn btn-sm", href: emailHash("messages", { state: "unknown" }) }, "See which"),
         ),
         { node: "error" },
       ),

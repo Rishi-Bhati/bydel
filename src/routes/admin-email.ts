@@ -26,6 +26,7 @@ import { getAdapter, listAdapters } from "../adapters/registry";
 import { loadRuntimeConnection, sendImmediateMessage } from "../delivery";
 import { getConnection } from "../data";
 import { redactEmailBodyTokens, shouldRedactEmailTokens, type AdminPrincipal } from "../admin-scopes";
+import { renderSequenceMessageForResend } from "../sequences";
 
 const PERIODS: Record<string, number> = {
   "24h": 86_400_000,
@@ -171,9 +172,9 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
   }
   const body = (await readJson(request)) ?? {};
   const confirm = body.confirm === true;
-  if (msg.status === "unknown" && msg.campaign_id && !confirm) {
+  if (msg.status === "unknown" && !confirm) {
     return fail("campaign_unknown_warning", 409, {
-      warning: "This campaign message is in unknown state: the provider may already have accepted it, and resending can deliver a duplicate. Pass confirm: true to resend anyway.",
+      warning: "The mail service gave no clear answer, so this mail may have arrived. Sending it again may deliver it twice. Pass confirm: true to resend anyway.",
     });
   }
   if (msg.campaign_id && msg.subscriber_id) {
@@ -181,7 +182,9 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
     if (!reset) return fail("invalid_state", 409, { status: msg.status });
     return ok({ resent: true, queued: true });
   }
-  if (!detail.body) {
+  const renderedSeq = detail.body ? null : await renderSequenceMessageForResend(env, msg);
+  const resendBody = detail.body ?? renderedSeq;
+  if (!resendBody) {
     return fail("body_unavailable", 409, {
       warning: "Bydel does not keep the body of this email, so it cannot be resent. Render again from the template and send as a new message.",
     });
@@ -190,9 +193,10 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
     projectId: msg.project_id,
     categoryId: msg.category_id,
     to: msg.to_address ?? "",
-    subject: msg.subject ?? "",
-    html: detail.body.html,
-    text: detail.body.text,
+    subject: renderedSeq ? renderedSeq.subject : (msg.subject ?? ""),
+    html: resendBody.html,
+    text: resendBody.text,
+    headers: renderedSeq ? renderedSeq.headers : undefined,
     subscriberId: msg.subscriber_id ?? null,
   });
   if (!result.ok) return fail("resend_failed", 502, { error: result.error ?? "send failed" });

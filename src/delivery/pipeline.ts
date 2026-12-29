@@ -23,6 +23,7 @@ import {
   isSuppressed,
   listStaleSendingMessages,
   markMessageRetrySending,
+  markMessageUnknownById,
   markMessagesUnknown,
   normalizeEmail,
   scope,
@@ -58,7 +59,7 @@ const DEFAULT_STALE_SENDING_MS = 5 * 60_000;
  * How long a campaign message is tried again. Resend and Unsent remember an idempotency key for 24 hours; after that
  * a retry could reach somebody twice.
  */
-const CAMPAIGN_RETRY_WINDOW_MS = 23 * 60 * 60_000;
+export const CAMPAIGN_RETRY_WINDOW_MS = 23 * 60 * 60_000;
 /** A round stops after this many retryable failures in a row: the provider is down, not the addresses. */
 const MAX_FAILURES_IN_A_ROW = 5;
 /** Stop starting new chunks above this many D1 queries so later cron steps still have room. */
@@ -88,7 +89,7 @@ export const BUSY_WAIT_MS = 30 * 60_000;
  * key, whenever the provider works again. Anything else may have arrived: only the same request under the same key is
  * safe, for as long as the provider remembers that key.
  */
-function neverTaken(error: string | null): boolean {
+export function neverTaken(error: string | null): boolean {
   return NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
 }
 
@@ -215,6 +216,8 @@ export interface SendImmediateInput {
   promotional?: boolean;
   /** Optional priority override (e.g., sequences always run at normal/bulk, never immediate). */
   priorityOverride?: "normal" | "bulk";
+  /** True for automated sequence (series) mails: enables newsletter-matching unclear/idempotency rules. */
+  isSequence?: boolean;
 }
 
 export interface SendImmediateOutcome {
@@ -228,6 +231,8 @@ export interface SendImmediateOutcome {
   error?: string;
   idempotentHit?: boolean;
   suppressed?: boolean;
+  /** True when a non-ok sequence send is a definite permanent refusal (do not retry forever). */
+  permanentRefusal?: boolean;
 }
 
 /**
@@ -376,6 +381,10 @@ export async function sendImmediateMessage(
   }
 
   // 3. Check idempotency key & 7.6 guard
+  const nowMs = opts.nowMs ?? Date.now();
+  const nowIso = opts.nowMs !== undefined ? new Date(nowMs).toISOString() : now();
+  const isSequence = Boolean(input.isSequence);
+  const hasIdempotency = target.adapter.capabilities.idempotency;
   const instance = await getInstance(env);
   const instanceId = instance?.id ?? "local";
   const messageId = input.messageId ?? uuid();
@@ -401,31 +410,96 @@ export async function sendImmediateMessage(
       };
     }
 
-    if (existing.status === "sending" && !target.adapter.capabilities.idempotency) {
-      return {
-        ok: false,
-        messageId: existing.id,
-        status: existing.status,
-        code: "in_flight",
-        error: "Message is currently sending on an adapter without service idempotency.",
-        connectionId: existing.connection_id,
-        adapterKind: target.adapter.kind,
-      };
-    }
+    const firstTryMs = Date.parse(existing.created_at);
+    const pastRetryWindow = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= CAMPAIGN_RETRY_WINDOW_MS;
 
-    if (existing.status === "unknown" && !target.adapter.capabilities.idempotency) {
-      // 7.6: System mail in unknown is resent ONCE; campaign mail in unknown is left alone.
-      const allowSystemResendOnce = target.categoryType === "system" && existing.attempts < 2;
-      if (!allowSystemResendOnce) {
+    if (existing.status === "sending") {
+      if (!hasIdempotency) {
         return {
           ok: false,
           messageId: existing.id,
           status: existing.status,
-          code: "unknown_not_resent",
-          error: "Message status is unknown and will not be automatically resent.",
+          code: "in_flight",
+          error: "Message is currently sending on an adapter without service idempotency.",
           connectionId: existing.connection_id,
           adapterKind: target.adapter.kind,
         };
+      }
+      if (isSequence && pastRetryWindow) {
+        await markMessageUnknownById(env, existing.id, existing.error, nowIso);
+        return {
+          ok: false,
+          messageId: existing.id,
+          status: "unknown",
+          code: "unknown_not_resent",
+          error: "Idempotency window expired before a clear answer arrived; will not automatically resend.",
+          connectionId: existing.connection_id,
+          adapterKind: target.adapter.kind,
+        };
+      }
+    }
+
+    if (existing.status === "unknown") {
+      if (isSequence) {
+        // On an idempotent adapter, a row recovered from a mid-send crash (`interrupted_while_sending`)
+        // may still be retried with the same key while inside the provider's idempotency window.
+        // Any other `unknown` (window expired, already_accepted, delivery_uncertain) is never resent automatically.
+        const allowInterruptedIdempotentRetry =
+          hasIdempotency && existing.error === "interrupted_while_sending" && !pastRetryWindow;
+        if (!allowInterruptedIdempotentRetry) {
+          return {
+            ok: false,
+            messageId: existing.id,
+            status: existing.status,
+            code: "unknown_not_resent",
+            error: "Message status is unknown and will not be automatically resent.",
+            connectionId: existing.connection_id,
+            adapterKind: target.adapter.kind,
+          };
+        }
+      } else if (!hasIdempotency) {
+        // 7.6: System mail in unknown is resent ONCE; campaign mail in unknown is left alone.
+        const allowSystemResendOnce = target.categoryType === "system" && existing.attempts < 2;
+        if (!allowSystemResendOnce) {
+          return {
+            ok: false,
+            messageId: existing.id,
+            status: existing.status,
+            code: "unknown_not_resent",
+            error: "Message status is unknown and will not be automatically resent.",
+            connectionId: existing.connection_id,
+            adapterKind: target.adapter.kind,
+          };
+        }
+      }
+    }
+
+    if (isSequence && existing.status === "failed") {
+      const safeRefusal = neverTaken(existing.error) || existing.error?.split(":")[0] === RECIPIENT_BUSY;
+      if (!safeRefusal) {
+        if (!hasIdempotency) {
+          return {
+            ok: false,
+            messageId: existing.id,
+            status: existing.status,
+            code: "unknown_not_resent",
+            error: "Previous attempt got no clear answer on a non-idempotent provider; will not automatically resend.",
+            connectionId: existing.connection_id,
+            adapterKind: target.adapter.kind,
+          };
+        }
+        if (pastRetryWindow) {
+          await markMessageUnknownById(env, existing.id, existing.error, nowIso);
+          return {
+            ok: false,
+            messageId: existing.id,
+            status: "unknown",
+            code: "unknown_not_resent",
+            error: "Idempotency window expired before a clear answer arrived; will not automatically resend.",
+            connectionId: existing.connection_id,
+            adapterKind: target.adapter.kind,
+          };
+        }
       }
     }
   }
@@ -501,11 +575,11 @@ export async function sendImmediateMessage(
 
   // 5. Write 'sending' BEFORE calling the adapter (7.6 guard)
   const startedMs = Date.now();
-  const createdAt = existing?.created_at ?? now();
+  const createdAt = existing?.created_at ?? nowIso;
   const activeMsgId = existing?.id ?? messageId;
 
   if (existing) {
-    await markMessageRetrySending(env, existing, now());
+    await markMessageRetrySending(env, existing, nowIso);
   } else {
     await createMessageSending(env, {
       id: activeMsgId,
@@ -563,16 +637,40 @@ export async function sendImmediateMessage(
   }
 
   // 7. Record outcome in a single D1 batch (messages + message_stats + message_latency + send_counts)
-  const finishedAt = now();
+  const finishedAt = opts.nowMs !== undefined ? new Date(nowMs).toISOString() : now();
   const latencyMs = Math.max(0, Date.now() - startedMs);
-  const newStatus: "handed" | "outbox" | "failed" = sendRes.ok
+  const rawErrorText = sendRes.ok
+    ? null
+    : [sendRes.code, sendRes.message].filter(Boolean).join(": ") || "send_failed";
+  const beforeRetry: CampaignRetryState | null = existing
+    ? { batchKey: null, idempotencyKey, error: existing.error, createdAt: existing.created_at, updatedAt: existing.updated_at }
+    : null;
+  const errStr = rawErrorText ?? "send_failed";
+  const definiteRefusal = !sendRes.ok && (neverTaken(errStr) || sendRes.code === RECIPIENT_BUSY);
+  const takenBefore = !sendRes.ok && Boolean(sendRes.already_accepted && existing);
+  const firstTryMs = Date.parse(createdAt);
+  const pastWindow = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= CAMPAIGN_RETRY_WINDOW_MS;
+  const markUnknownForSequence =
+    isSequence &&
+    !sendRes.ok &&
+    (takenBefore ||
+      (!definiteRefusal &&
+        ((Boolean(sendRes.retryable) && (!hasIdempotency || pastWindow)) ||
+          (!sendRes.retryable && Boolean(beforeRetry && !neverTaken(beforeRetry.error))))));
+  const permanentRefusal = isSequence && !sendRes.ok && !definiteRefusal && !sendRes.retryable && !markUnknownForSequence;
+  const errorText = sendRes.ok
+    ? null
+    : isSequence
+      ? errorAfter(beforeRetry, errStr, !sendRes.retryable || neverTaken(errStr))
+      : rawErrorText;
+
+  const newStatus: "handed" | "outbox" | "failed" | "unknown" = sendRes.ok
     ? target.adapter.kind === "outbox"
       ? "outbox"
       : "handed"
-    : "failed";
-  const errorText = sendRes.ok
-    ? null
-    : [sendRes.code, sendRes.message].filter(Boolean).join(": ") || "send_failed";
+    : markUnknownForSequence
+      ? "unknown"
+      : "failed";
 
   await finishMessageSend(env, {
     id: activeMsgId,
@@ -599,8 +697,9 @@ export async function sendImmediateMessage(
     status: newStatus,
     connectionId: target.connectionRow.id,
     adapterKind: target.adapter.kind,
-    code: sendRes.ok ? undefined : (sendRes.code ?? "send_failed"),
+    code: sendRes.ok ? undefined : markUnknownForSequence ? "unknown_not_resent" : (sendRes.code ?? "send_failed"),
     error: errorText ?? undefined,
+    ...(permanentRefusal ? { permanentRefusal: true } : {}),
   };
 }
 

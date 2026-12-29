@@ -1,0 +1,617 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { env, SELF } from "cloudflare:test";
+import { clearTestAdapters, getAdapter, registerTestAdapter } from "../src/adapters/registry";
+import type { Adapter, Connection, DeliveryEvent, OutgoingMessage, SendResult } from "../src/adapters/types";
+import { unsentAdapter } from "../src/adapters/unsent";
+import { DEFAULT_PROJECT_CONFIG } from "../src/config";
+import {
+  createProject,
+  getInstance,
+  getMessageByIdempotencyKey,
+  scope,
+  sequenceScope,
+} from "../src/data";
+import { createValidatedConnection, recoverStaleSending } from "../src/delivery";
+import { applyDeliveryEvent, pollPendingStatuses } from "../src/delivery/webhooks";
+import { seedProjectCategories } from "../src/email-config";
+import { runCron } from "../src/cron";
+import {
+  buildSequenceIdempotencyKey,
+  createValidatedSequence,
+  onSubscriberConfirmed,
+  runSequencesCron,
+} from "../src/sequences";
+import { firstRunCode, setupTestDb } from "./helpers";
+
+const MIN = 60_000;
+const HOUR = 3_600_000;
+const PID = "series-mail-proj";
+const TEST_PW = "series-mail-admin-pw-2026";
+const ADMIN_COOKIE_RE = /bydel_admin=([^;]+)/;
+
+const NON_IDEMPOTENT_KINDS = ["ses", "smtp", "mailgun", "sendgrid", "postmark"] as const;
+
+async function signInAdmin(): Promise<(path: string, init?: RequestInit) => Promise<Response>> {
+  let cookie = "";
+  const login = async (pw: string) => {
+    const res = await SELF.fetch("https://example.com/api/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: pw }),
+    });
+    const m = ADMIN_COOKIE_RE.exec(res.headers.get("set-cookie") ?? "");
+    if (res.ok && m) cookie = `bydel_admin=${m[1]}`;
+    return res.ok;
+  };
+  if (!(await login(TEST_PW))) {
+    const code = await firstRunCode();
+    expect(await login(code)).toBe(true);
+    const ch = await SELF.fetch("https://example.com/api/admin/password", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, "x-bydel-admin": "1" },
+      body: JSON.stringify({ current_password: code, new_password: TEST_PW }),
+    });
+    expect(ch.status).toBe(200);
+    const m = ADMIN_COOKIE_RE.exec(ch.headers.get("set-cookie") ?? "");
+    if (m) cookie = `bydel_admin=${m[1]}`;
+  }
+  return (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("cookie", cookie);
+    headers.set("x-bydel-admin", "1");
+    return SELF.fetch(`https://example.com${path}`, { ...init, headers });
+  };
+}
+
+async function seedProject(
+  connectionId: string,
+  configOverrides: Partial<typeof DEFAULT_PROJECT_CONFIG> = {},
+): Promise<void> {
+  const cfg = {
+    ...structuredClone(DEFAULT_PROJECT_CONFIG),
+    ...configOverrides,
+    defaults: {
+      sender_id: "default",
+      layout_id: "default",
+      connection_id: connectionId,
+    },
+  };
+  await createProject(env, {
+    id: PID,
+    name: "Series Mail Project",
+    status: "active",
+    config: JSON.stringify(cfg),
+  });
+  const db = scope(env, PID);
+  await db.createSender({
+    id: "default",
+    label: "Default Sender",
+    fromName: "Bydel Series",
+    fromAddress: "news@example.com",
+    replyTo: "reply@example.com",
+  });
+  await db.recordSenderCheck("default", "ok", "ok", "2026-12-10T00:00:00.000Z");
+  await db.createLayout({
+    id: "default",
+    name: "Default",
+    html: "{{content}}<p>{{footer_address}}</p><a href=\"{{unsubscribe_url}}\">Unsubscribe</a>",
+    text: "{{content}}\n\n{{footer_address}}\nUnsubscribe: {{unsubscribe_url}}",
+  });
+  await seedProjectCategories(env, PID, "default", "default");
+  await db.updateCategory("updates", {
+    sender_id: "default",
+    layout_id: "default",
+    connection_id: connectionId,
+  });
+}
+
+async function seedSubscriber(id: string, email: string): Promise<void> {
+  const at = "2026-12-10T00:00:00.000Z";
+  await scope(env, PID).createSubscriber({
+    id,
+    email,
+    name: "Reader",
+    status: "subscribed",
+    channel: "stable",
+    signupBuildChannel: "website",
+    source: "website",
+    signupVersion: null,
+    confirmHash: null,
+    confirmExpiresAt: null,
+    confirmedAt: at,
+    consentMethod: "double_opt_in",
+    consentSource: "website",
+    consentAt: at,
+    consentTextVersion: "v1",
+    at,
+  });
+}
+
+async function seedWrappedConnection(
+  kind: string,
+  sendFn: (msg: OutgoingMessage, conn: Connection) => Promise<SendResult>,
+  opts: { id?: string; maxPerMinute?: number } = {},
+): Promise<string> {
+  const id = opts.id ?? `conn-${kind}`;
+  const base = getAdapter(kind)!;
+  const wrapped: Adapter = {
+    ...base,
+    validate: () => [],
+    testConnection: async () => ({ ok: true, code: "ok", message: "ok" }),
+    checkSender: async () => ({ ok: true, code: "ok", message: "ok" }),
+    send: async (conn, msg) => sendFn(msg, conn),
+  };
+  registerTestAdapter(wrapped);
+  const made = await createValidatedConnection(env, {
+    id,
+    adapter: kind,
+    label: `Test ${kind}`,
+    settings: {},
+    secrets: {},
+    max_per_minute: opts.maxPerMinute ?? 60,
+  });
+  expect(made.ok).toBe(true);
+  return id;
+}
+
+describe("fix/series-mail: sequence delivery safety", () => {
+  beforeEach(async () => {
+    await setupTestDb();
+    clearTestAdapters();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM delivery_events"),
+      env.DB.prepare("DELETE FROM messages"),
+      env.DB.prepare("DELETE FROM send_counts"),
+      env.DB.prepare("DELETE FROM suppressions"),
+      env.DB.prepare("DELETE FROM sequence_pacing"),
+      env.DB.prepare("DELETE FROM sequence_step_stats"),
+      env.DB.prepare("DELETE FROM sequence_enrollments"),
+      env.DB.prepare("DELETE FROM sequence_steps"),
+      env.DB.prepare("DELETE FROM sequences"),
+      env.DB.prepare("DELETE FROM mail_outbox"),
+      env.DB.prepare("DELETE FROM subscribers"),
+      env.DB.prepare("DELETE FROM categories"),
+      env.DB.prepare("DELETE FROM layouts"),
+      env.DB.prepare("DELETE FROM senders"),
+      env.DB.prepare("DELETE FROM connections WHERE id != 'outbox-default'"),
+      env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(PID),
+    ]);
+  });
+
+  afterEach(() => {
+    clearTestAdapters();
+    vi.useRealTimers();
+  });
+
+  for (const kind of NON_IDEMPOTENT_KINDS) {
+    it(`${kind}: lost reply then 20 cron runs sends exactly once, marks unknown, moves person on`, async () => {
+      const seenKeys: string[] = [];
+      let callCount = 0;
+      const connId = await seedWrappedConnection(kind, async (msg) => {
+        callCount += 1;
+        seenKeys.push(msg.idempotency_key);
+        if (callCount === 1) {
+          // Lost reply: provider may have accepted the mail, answer never came back.
+          return { ok: false, code: "unreachable", message: "Connection dropped after send", retryable: true };
+        }
+        return { ok: true, remote_id: `${kind}-step2-ok` };
+      });
+      await seedProject(connId);
+      await createValidatedSequence(env, PID, {
+        id: "seq-lost",
+        name: "Lost Reply Test",
+        trigger: "confirmed",
+        status: "active",
+        steps: [
+          { delay_minutes: 0, category_id: "updates", subject: "Step 1", body_md: "First" },
+          { delay_minutes: 10, category_id: "updates", subject: "Step 2", body_md: "Second" },
+        ],
+      });
+      await seedSubscriber("sub-1", "alice@example.com");
+      const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+      await onSubscriberConfirmed(env, PID, "sub-1", new Date(t0).toISOString());
+
+      // Run 1: step 1 gets lost reply -> must be marked unknown and move person to step 2.
+      await runSequencesCron(env, { nowMs: t0 });
+      const inst = await getInstance(env);
+      const step1Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-lost", 1, "sub-1");
+      const step2Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-lost", 2, "sub-1");
+      expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("unknown");
+
+      // 20 subsequent cron runs (5 min apart): step 1 is never sent again, step 2 sends once.
+      for (let i = 1; i <= 20; i++) {
+        await runSequencesCron(env, { nowMs: t0 + i * 5 * MIN });
+      }
+
+      expect(seenKeys.filter((k) => k === step1Key)).toHaveLength(1);
+      expect(seenKeys.filter((k) => k === step2Key)).toHaveLength(1);
+      expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("unknown");
+      expect((await getMessageByIdempotencyKey(env, step2Key))?.status).toBe("handed");
+      expect((await sequenceScope(env, PID).getEnrollment("seq-lost", "sub-1"))?.status).toBe("finished");
+    });
+  }
+
+  it("non-idempotent provider: Worker dies between 'sending' and answer -> never resent, moves on", async () => {
+    const seen: string[] = [];
+    const connId = await seedWrappedConnection("ses", async (msg) => {
+      seen.push(msg.idempotency_key);
+      return { ok: true, remote_id: "ses-after-crash" };
+    });
+    await seedProject(connId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-die",
+      name: "Crash Test",
+      trigger: "confirmed",
+      status: "active",
+      steps: [
+        { delay_minutes: 0, category_id: "updates", subject: "Step 1", body_md: "First" },
+        { delay_minutes: 10, category_id: "updates", subject: "Step 2", body_md: "Second" },
+      ],
+    });
+    await seedSubscriber("sub-die", "die@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-die", new Date(t0).toISOString());
+
+    await expect(runSequencesCron(env, { nowMs: t0, simulateCrashAfterSend: true })).rejects.toThrow("simulated_crash_after_send");
+    const inst = await getInstance(env);
+    const step1Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-die", 1, "sub-die");
+    const step2Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-die", 2, "sub-die");
+    expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("sending");
+
+    // Before stale recovery: in_flight, never sent again.
+    await runSequencesCron(env, { nowMs: t0 + 1 * MIN });
+    expect(seen.filter((k) => k === step1Key)).toHaveLength(1);
+
+    // After stale recovery: marked unknown, never sent again, moves on to step 2.
+    await recoverStaleSending(env, { staleMs: 5 * MIN, nowMs: t0 + 10 * MIN });
+    expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("unknown");
+    await runSequencesCron(env, { nowMs: t0 + 10 * MIN });
+    await runSequencesCron(env, { nowMs: t0 + 25 * MIN });
+    expect(seen.filter((k) => k === step1Key)).toHaveLength(1);
+    expect(seen.filter((k) => k === step2Key)).toHaveLength(1);
+  });
+
+  for (const kind of ["resend", "unsent"] as const) {
+    it(`${kind}: lost reply repeats with same key inside 23h, marks unknown after 23h from first attempt`, async () => {
+      const seenKeys: string[] = [];
+      const connId = await seedWrappedConnection(kind, async (msg) => {
+        seenKeys.push(msg.idempotency_key);
+        return { ok: false, code: "unreachable", message: "timeout", retryable: true };
+      });
+      await seedProject(connId);
+      await createValidatedSequence(env, PID, {
+        id: `seq-idem-${kind}`,
+        name: "Idempotent Test",
+        trigger: "confirmed",
+        status: "active",
+        steps: [
+          { delay_minutes: 0, category_id: "updates", subject: "Step 1", body_md: "First" },
+          { delay_minutes: 10, category_id: "updates", subject: "Step 2", body_md: "Second" },
+        ],
+      });
+      await seedSubscriber("sub-i", "idem@example.com");
+      const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+      await onSubscriberConfirmed(env, PID, "sub-i", new Date(t0).toISOString());
+
+      const inst = await getInstance(env);
+      const step1Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, `seq-idem-${kind}`, 1, "sub-i");
+      const step2Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, `seq-idem-${kind}`, 2, "sub-i");
+
+      // First try at t0: unclear failure, stays retryable.
+      await runSequencesCron(env, { nowMs: t0 });
+      expect(seenKeys.filter((k) => k === step1Key)).toHaveLength(1);
+      expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("failed");
+
+      // Repeat inside 23h (at t0 + 22h): repeats with the exact same idempotency key.
+      await runSequencesCron(env, { nowMs: t0 + 22 * HOUR });
+      expect(seenKeys.filter((k) => k === step1Key)).toHaveLength(2);
+
+      // Past 23h from FIRST attempt (at t0 + 23h + 1m): no resend, marked unknown, advances to step 2.
+      await runSequencesCron(env, { nowMs: t0 + 23 * HOUR + MIN });
+      expect(seenKeys.filter((k) => k === step1Key)).toHaveLength(2);
+      expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("unknown");
+
+      // After delay, step 2 is attempted (once).
+      await runSequencesCron(env, { nowMs: t0 + 23 * HOUR + 15 * MIN });
+      expect(seenKeys.filter((k) => k === step2Key)).toHaveLength(1);
+    });
+  }
+
+  it("Friday evening lost reply with closed weekend window: no resend on Monday, marked unknown", async () => {
+    const seenKeys: string[] = [];
+    const connId = await seedWrappedConnection("resend", async (msg) => {
+      seenKeys.push(msg.idempotency_key);
+      if (seenKeys.length === 1) {
+        return { ok: false, code: "unreachable", message: "timeout", retryable: true };
+      }
+      return { ok: true, remote_id: "mon-ok" };
+    });
+    await seedProject(connId, {
+      send_window: {
+        enabled: true,
+        days: [1, 2, 3, 4, 5],
+        start_hour: 9,
+        end_hour: 18,
+        timezone: "UTC",
+      },
+    });
+    await createValidatedSequence(env, PID, {
+      id: "seq-weekend",
+      name: "Weekend Window",
+      trigger: "confirmed",
+      status: "active",
+      steps: [
+        { delay_minutes: 0, category_id: "updates", subject: "Step 1", body_md: "First" },
+        { delay_minutes: 10, category_id: "updates", subject: "Step 2", body_md: "Second" },
+      ],
+    });
+    await seedSubscriber("sub-wk", "wk@example.com");
+    // Friday 2026-12-18 17:55 UTC (window closes at 18:00 until Monday 09:00 = 63h).
+    const fri = Date.parse("2026-12-18T17:55:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-wk", new Date(fri).toISOString());
+
+    const inst = await getInstance(env);
+    const step1Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-weekend", 1, "sub-wk");
+    const step2Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-weekend", 2, "sub-wk");
+
+    await runSequencesCron(env, { nowMs: fri });
+    expect(seenKeys).toEqual([step1Key]);
+
+    // Window just closed (18:05 UTC): next open is Monday 09:00 (> 23h) -> mark unknown immediately, no resend.
+    await runSequencesCron(env, { nowMs: Date.parse("2026-12-18T18:05:00.000Z") });
+    expect((await getMessageByIdempotencyKey(env, step1Key))?.status).toBe("unknown");
+
+    // Monday 09:05 UTC: step 1 is NOT resent; step 2 goes out once.
+    await runSequencesCron(env, { nowMs: Date.parse("2026-12-21T09:05:00.000Z") });
+    expect(seenKeys.filter((k) => k === step1Key)).toHaveLength(1);
+    expect(seenKeys.filter((k) => k === step2Key)).toHaveLength(1);
+  });
+
+  it("manual resend warns of duplicate, requires confirm: true, works once, and is never automatic", async () => {
+    const sent: OutgoingMessage[] = [];
+    const connId = await seedWrappedConnection("ses", async (msg) => {
+      sent.push(msg);
+      if (sent.length === 1) {
+        return { ok: false, code: "unreachable", message: "dropped reply", retryable: true };
+      }
+      return { ok: true, remote_id: `ok-${sent.length}` };
+    });
+    await seedProject(connId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-manual",
+      name: "Manual Resend",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "Hello", body_md: "Body text" }],
+    });
+    await seedSubscriber("sub-m", "manual@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-m", new Date(t0).toISOString());
+
+    await runSequencesCron(env, { nowMs: t0 });
+    const inst = await getInstance(env);
+    const step1Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-manual", 1, "sub-m");
+    const msg = await getMessageByIdempotencyKey(env, step1Key);
+    expect(msg?.status).toBe("unknown");
+    expect(sent).toHaveLength(1);
+
+    // Extra cron runs never resend.
+    await runSequencesCron(env, { nowMs: t0 + 10 * MIN });
+    expect(sent).toHaveLength(1);
+
+    const admin = await signInAdmin();
+    const unconfirmed = await admin(`/api/admin/email/messages/${encodeURIComponent(msg!.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: false }),
+    });
+    expect(unconfirmed.status).toBe(409);
+    const warnJson = (await unconfirmed.json()) as { error: string; warning?: string };
+    expect(warnJson.error).toBe("campaign_unknown_warning");
+    expect(warnJson.warning?.toLowerCase()).toContain("may have arrived");
+    expect(sent).toHaveLength(1);
+
+    const confirmed = await admin(`/api/admin/email/messages/${encodeURIComponent(msg!.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    expect(confirmed.status).toBe(200);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.idempotency_key).not.toBe(step1Key);
+  });
+
+  it("definite refusal: rate_limited retries later; permanent refusal stops and moves on without retrying forever", async () => {
+    const calls: string[] = [];
+    let mode: "rate_limited" | "ok" | "permanent" = "rate_limited";
+    const connId = await seedWrappedConnection("ses", async (msg) => {
+      calls.push(msg.idempotency_key);
+      if (mode === "rate_limited") return { ok: false, code: "rate_limited", message: "429", retryable: true };
+      if (mode === "permanent") return { ok: false, code: "rejected", message: "bad request", retryable: false };
+      return { ok: true, remote_id: "ok" };
+    });
+    await seedProject(connId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-def",
+      name: "Definite Refusal",
+      trigger: "confirmed",
+      status: "active",
+      steps: [
+        { delay_minutes: 0, category_id: "updates", subject: "Step 1", body_md: "One" },
+        { delay_minutes: 10, category_id: "updates", subject: "Step 2", body_md: "Two" },
+      ],
+    });
+    await seedSubscriber("sub-d1", "d1@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-d1", new Date(t0).toISOString());
+
+    await runSequencesCron(env, { nowMs: t0 });
+    expect(calls).toHaveLength(1);
+    mode = "ok";
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(calls).toHaveLength(2); // rate_limited retried and succeeded
+
+    // Permanent refusal on step 2 (next UTC day so per-person daily pacing cap allows step 2): fails once, moves on, never retries every 5 minutes forever.
+    mode = "permanent";
+    const day2 = t0 + 24 * HOUR;
+    for (let i = 0; i < 6; i++) {
+      await runSequencesCron(env, { nowMs: day2 + i * 5 * MIN });
+    }
+    const inst = await getInstance(env);
+    const step2Key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-def", 2, "sub-d1");
+    expect(calls.filter((k) => k === step2Key)).toHaveLength(1);
+    expect((await getMessageByIdempotencyKey(env, step2Key))?.status).toBe("failed");
+    expect((await sequenceScope(env, PID).getEnrollment("seq-def", "sub-d1"))?.status).toBe("finished");
+  });
+
+  it("Unsent 2.0.0: delivery_uncertain maps to unknown, replaced by delivered/bounced; old webhook without field works", async () => {
+    const made = await createValidatedConnection(env, {
+      id: "conn-unsent-2",
+      adapter: "unsent",
+      label: "Unsent 2.0.0",
+      settings: { base_url: "https://unsent.example.com" },
+      secrets: { api_key: "unk_test", api_secret: "uns_test", webhook_secret: "whsec_test" },
+    });
+    expect(made.ok).toBe(true);
+
+    // Seed two messages in 'handed' status
+    const nowIso = "2026-12-15T10:00:00.000Z";
+    await seedProject("conn-unsent-2");
+    for (const [id, rid] of [["m-wh", "101"], ["m-poll", "102"], ["m-old", "103"]] as const) {
+      await env.DB.prepare(
+        `INSERT INTO messages (id, project_id, category_id, sender_id, connection_id, idempotency_key, remote_id, status, attempts, to_address, subject, created_at, updated_at, handed_at)
+         VALUES (?, ?, 'updates', 'default', 'conn-unsent-2', ?, ?, 'handed', 1, 'u@example.com', 'Subj', ?, ?, ?)`,
+      ).bind(id, PID, `bydel:test:${id}`, rid, nowIso, nowIso, nowIso).run();
+    }
+
+    const runtimeConn: Connection = {
+      id: "conn-unsent-2",
+      kind: "unsent",
+      settings: { base_url: "https://unsent.example.com" },
+      secrets: { api_key: "unk_test", api_secret: "uns_test", webhook_secret: "whsec_test" },
+    };
+
+    // 1. Webhook with delivery_uncertain: true -> status 'unknown'
+    const uncertainEvent: DeliveryEvent = {
+      type: "failed",
+      remote_id: "101",
+      email: "u@example.com",
+      at: "2026-12-15T10:05:00.000Z",
+      event_id: "ev-1",
+      detail: "provider timeout",
+      delivery_uncertain: true,
+    };
+    await applyDeliveryEvent(env, "conn-unsent-2", runtimeConn, uncertainEvent);
+    expect((await env.DB.prepare("SELECT status FROM messages WHERE id = 'm-wh'").first<{ status: string }>())!.status).toBe("unknown");
+
+    // 2. Later clear answer (delivered) replaces 'unknown'
+    await applyDeliveryEvent(env, "conn-unsent-2", runtimeConn, {
+      type: "delivered",
+      remote_id: "101",
+      email: "u@example.com",
+      at: "2026-12-15T10:10:00.000Z",
+      event_id: "ev-2",
+    });
+    expect((await env.DB.prepare("SELECT status FROM messages WHERE id = 'm-wh'").first<{ status: string }>())!.status).toBe("delivered");
+
+    // 3. Old webhook without delivery_uncertain -> still 'failed'
+    await applyDeliveryEvent(env, "conn-unsent-2", runtimeConn, {
+      type: "failed",
+      remote_id: "103",
+      email: "u@example.com",
+      at: "2026-12-15T10:06:00.000Z",
+      event_id: "ev-3",
+      detail: "rejected",
+    });
+    expect((await env.DB.prepare("SELECT status FROM messages WHERE id = 'm-old'").first<{ status: string }>())!.status).toBe("failed");
+
+    // 4. Status poll returning delivery_uncertain: true -> 'unknown'
+    //    (pollPendingStatuses runs for adapters with statusLookup && !webhooks; wrap unsentAdapter.status to test the full path)
+    const fakeFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ email: { id: 102, status: "failed", delivery_uncertain: true, error: "lost reply", updated_at: Date.parse("2026-12-15T10:07:00.000Z") } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    const statusUpdates = await unsentAdapter.status!({ ...runtimeConn, fetch: fakeFetch }, ["102"]);
+    expect(statusUpdates).toEqual([
+      expect.objectContaining({ remote_id: "102", state: "failed", delivery_uncertain: true }),
+    ]);
+    const pollConn: Adapter = {
+      ...unsentAdapter,
+      capabilities: { ...unsentAdapter.capabilities, webhooks: false, statusLookup: true },
+    };
+    registerTestAdapter(pollConn);
+    await pollPendingStatuses(env, { fetch: fakeFetch, sinceIso: "2026-12-15T00:00:00.000Z" });
+    clearTestAdapters();
+    expect((await env.DB.prepare("SELECT status FROM messages WHERE id = 'm-poll'").first<{ status: string }>())!.status).toBe("unknown");
+  });
+
+  it("Unsent 2.0.0: pre-send validation rejects bad display name/address/reply-to/header without retrying; checkSender rejects direct_only without route", async () => {
+    let fetchCalls = 0;
+    const baseConn: Connection = {
+      id: "u2",
+      kind: "unsent",
+      settings: { base_url: "https://unsent.example.com" },
+      secrets: { api_key: "unk_test", api_secret: "uns_test" },
+      fetch: async () => {
+        fetchCalls += 1;
+        return new Response(
+          JSON.stringify({
+            senders: [
+              {
+                email: "direct@example.com",
+                requires_provider_id: true,
+                providers: [{ id: "prov_direct", name: "Direct", type: "resend", routing_policy: "direct_only" }],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    };
+
+    const badName = await unsentAdapter.send(baseConn, {
+      to: "ok@example.com",
+      from: 'Bad "Quote" <news@example.com>',
+      subject: "Hi",
+      html: "<p>Hi</p>",
+      idempotency_key: "k1",
+    });
+    expect(badName.ok).toBe(false);
+    expect(badName.retryable).toBe(false);
+    expect(badName.code).toBe("validation_error");
+
+    const badReply = await unsentAdapter.send(baseConn, {
+      to: "ok@example.com",
+      from: "Good <news@example.com>",
+      reply_to: "bad(comment)@example.com",
+      subject: "Hi",
+      html: "<p>Hi</p>",
+      idempotency_key: "k2",
+    });
+    expect(badReply.ok).toBe(false);
+    expect(badReply.retryable).toBe(false);
+    expect(badReply.code).toBe("validation_error");
+
+    const badHeader = await unsentAdapter.send(baseConn, {
+      to: "ok@example.com",
+      from: "Good <news@example.com>",
+      subject: "Hi",
+      html: "<p>Hi</p>",
+      headers: { "List-Id": "bad\u2028value" },
+      idempotency_key: "k3",
+    });
+    expect(badHeader.ok).toBe(false);
+    expect(badHeader.retryable).toBe(false);
+    expect(badHeader.code).toBe("validation_error");
+    expect(fetchCalls).toBe(0);
+
+    // checkSender: direct_only without route -> ok: false; with matching route -> ok: true
+    const noRoute = await unsentAdapter.checkSender(baseConn, "direct@example.com");
+    expect(noRoute.ok).toBe(false);
+    expect(noRoute.code).toBe("sender_requires_route");
+
+    const withRoute = await unsentAdapter.checkSender(baseConn, "direct@example.com", { route: "prov_direct" });
+    expect(withRoute.ok).toBe(true);
+  });
+});

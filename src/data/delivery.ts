@@ -250,7 +250,7 @@ export async function finishMessageSend(
     connectionId: string;
     createdAt: string;
     finishedAt: string;
-    newStatus: "handed" | "outbox" | "failed";
+    newStatus: "handed" | "outbox" | "failed" | "unknown";
     remoteId?: string | null;
     error?: string | null;
     isImmediate?: boolean;
@@ -878,6 +878,29 @@ export async function markMessagesUnknown(
     ).bind(list),
     statsOfStmt(env.DB, ids, 1),
   ]);
+}
+
+/**
+ * Mark a single in-flight or failed non-campaign message as 'unknown' (may have arrived),
+ * updating message_stats in the same transaction. Never overwrites handed/sent/delivered/bounced/complained.
+ */
+export async function markMessageUnknownById(
+  env: Env,
+  id: string,
+  error: string | null,
+  at = now(),
+): Promise<boolean> {
+  const ids = [id];
+  const [, upd] = await env.DB.batch([
+    statsOfStmt(env.DB, ids, -1),
+    env.DB.prepare(
+      `UPDATE messages
+       SET status = 'unknown', error = COALESCE(?, error, '${INTERRUPTED}'), updated_at = ?
+       WHERE id = ? AND status IN ('sending', 'failed')`,
+    ).bind(error, at, id),
+    statsOfStmt(env.DB, ids, 1),
+  ]);
+  return (upd?.meta.changes ?? 0) > 0;
 }
 
 /**

@@ -9,15 +9,18 @@ import { parseProjectConfig, type ProjectConfig } from "../config";
 import { isInsideSendWindow, nextWindowOpenIso } from "../send-window";
 import {
   getInstance,
+  getMessageByIdempotencyKey,
   getProject,
   isSuppressed,
   LIMITS,
   listDueSequenceEnrollments,
+  markMessageUnknownById,
   recordConfigHistory,
   scope,
   sequenceScope,
   type DueSequenceEnrollmentRow,
   type ManualEnrollmentFilter,
+  type MessageRow,
   type OutboxInsert,
   type SequenceRow,
   type SequenceStatus,
@@ -33,6 +36,8 @@ import {
 } from "../email-config";
 import { buildSubscriberEmailLinks } from "../email-links";
 import {
+  CAMPAIGN_RETRY_WINDOW_MS,
+  neverTaken,
   resolveDeliveryTarget,
   sendImmediateMessage,
   type PipelineOptions,
@@ -41,6 +46,7 @@ import { listUnsubscribeHeaders } from "../delivery/list-unsubscribe";
 import {
   buildSequenceIdempotencyKey,
   parseExitChannels,
+  parseSequenceIdempotencyKey,
   parseStepConditions,
   parseTriggerFilter,
   SEQUENCE_ID_RE,
@@ -906,6 +912,59 @@ function orderDueRoundRobin(rows: DueSequenceEnrollmentRow[]): DueSequenceEnroll
   return ordered;
 }
 
+async function advanceEnrollmentPastStep(
+  seqDb: ReturnType<typeof sequenceScope>,
+  sequenceId: string,
+  subscriberId: string,
+  stepPosition: number,
+  lastSentStep: number | null,
+  nowMs: number,
+  nowIso: string,
+): Promise<boolean> {
+  const following = await seqDb.getNextStepAfter(sequenceId, stepPosition);
+  if (!following) {
+    await seqDb.updateEnrollmentProgress(sequenceId, subscriberId, {
+      currentStep: stepPosition,
+      lastSentStep,
+      nextDueAt: null,
+      status: "finished",
+      endedAt: nowIso,
+      endReason: "finished",
+    });
+    return true;
+  }
+  await seqDb.updateEnrollmentProgress(sequenceId, subscriberId, {
+    currentStep: stepPosition,
+    lastSentStep,
+    nextDueAt: addMinutesIso(nowMs, following.delay_minutes),
+  });
+  return false;
+}
+
+/** Re-render a sequence message from its step definition so an operator can manually resend it without mail_outbox. */
+export async function renderSequenceMessageForResend(
+  env: Env,
+  msg: Pick<MessageRow, "project_id" | "subscriber_id" | "idempotency_key">,
+): Promise<{ subject: string; html: string; text: string; headers: Record<string, string> } | null> {
+  const parsed = parseSequenceIdempotencyKey(msg.idempotency_key);
+  if (!parsed || parsed.projectId !== msg.project_id) return null;
+  const subId = msg.subscriber_id ?? parsed.subscriberId;
+  const [candidateStep, sub] = await Promise.all([
+    sequenceScope(env, parsed.projectId).getNextStepAfter(parsed.sequenceId, parsed.stepPosition - 1),
+    scope(env, parsed.projectId).subscriberById(subId),
+  ]);
+  const step = candidateStep && candidateStep.position === parsed.stepPosition ? candidateStep : null;
+  if (!step || !sub) return null;
+  const target = await resolveDeliveryTarget(env, parsed.projectId, step.category_id);
+  return renderSequenceStepEmail(
+    env,
+    parsed.projectId,
+    { id: sub.id, email: sub.email, name: sub.name },
+    step,
+    target,
+  );
+}
+
 export async function runSequencesCron(
   env: Env,
   opts: SequencesCronOptions = {},
@@ -967,11 +1026,47 @@ export async function runSequencesCron(
         await seqDb.exitEnrollment(row.sequence_id, row.subscriber_id, "unsubscribed", nowIso);
         result.exited += 1;
       } else {
-        await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
-          currentStep: row.current_step,
-          nextDueAt: nextWindowOpenIso(nowMs, sendWindow),
-        });
-        result.deferredByWindow += 1;
+        const nextOpenIso = nextWindowOpenIso(nowMs, sendWindow);
+        const nextOpenMs = Date.parse(nextOpenIso);
+        const nextStep = await seqDb.getNextStepAfter(row.sequence_id, row.current_step);
+        let expiredOverClosedWindow = false;
+        if (nextStep && Number.isFinite(nextOpenMs)) {
+          const key = buildSequenceIdempotencyKey(
+            instanceId,
+            row.project_id,
+            row.sequence_id,
+            nextStep.position,
+            row.subscriber_id,
+            row.run_number,
+          );
+          const existing = await getMessageByIdempotencyKey(env, key);
+          if (
+            existing &&
+            (existing.status === "failed" || existing.status === "sending") &&
+            !neverTaken(existing.error) &&
+            nextOpenMs - Date.parse(existing.created_at) >= CAMPAIGN_RETRY_WINDOW_MS
+          ) {
+            await markMessageUnknownById(env, existing.id, existing.error, nowIso);
+            const finished = await advanceEnrollmentPastStep(
+              seqDb,
+              row.sequence_id,
+              row.subscriber_id,
+              nextStep.position,
+              row.last_sent_step,
+              nowMs,
+              nowIso,
+            );
+            if (finished) result.finished += 1;
+            expiredOverClosedWindow = true;
+          }
+        }
+        if (!expiredOverClosedWindow) {
+          await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
+            currentStep: row.current_step,
+            nextDueAt: nextOpenIso,
+          });
+          result.deferredByWindow += 1;
+        }
       }
       continue;
     }
@@ -1179,6 +1274,7 @@ export async function runSequencesCron(
             subscriberId: row.subscriber_id,
             idempotencyKey,
             priorityOverride,
+            isSequence: true,
           },
           opts,
         );
@@ -1263,26 +1359,20 @@ export async function runSequencesCron(
         continue;
       }
       if (sendOutcome.code === "unknown_not_resent") {
-        // 7.6 guard: message was left in `unknown` on a non-idempotent adapter; never double-send.
+        // 7.6 guard: outcome is unknown (may have arrived) and will not be resent automatically.
         // Advance enrollment past this step so it does not retry forever.
         cursorStep = step.position;
-        const following = await seqDb.getNextStepAfter(row.sequence_id, cursorStep);
-        if (!following) {
-          await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
-            currentStep: cursorStep,
-            lastSentStep,
-            nextDueAt: null,
-            status: "finished",
-            endedAt: nowIso,
-            endReason: "finished",
-          });
+        if (await advanceEnrollmentPastStep(seqDb, row.sequence_id, row.subscriber_id, cursorStep, lastSentStep, nowMs, nowIso)) {
           result.finished += 1;
-        } else {
-          await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
-            currentStep: cursorStep,
-            lastSentStep,
-            nextDueAt: addMinutesIso(nowMs, following.delay_minutes),
-          });
+        }
+        break;
+      }
+      if (sendOutcome.permanentRefusal) {
+        // Definite permanent refusal (e.g. 400 validation_error/rejected): match newsletter behavior and stop retrying forever.
+        cursorStep = step.position;
+        result.errors += 1;
+        if (await advanceEnrollmentPastStep(seqDb, row.sequence_id, row.subscriber_id, cursorStep, lastSentStep, nowMs, nowIso)) {
+          result.finished += 1;
         }
         break;
       }
