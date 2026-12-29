@@ -120,6 +120,8 @@ export interface StatusUpdate {
   state: MessageState;
   at?: string;
   detail?: string;
+  /** True when the provider returned `failed` with `delivery_uncertain: true` (mail may have arrived). */
+  delivery_uncertain?: boolean;
 }
 
 export type DeliveryEventType = "sent" | "delivered" | "bounced" | "complained" | "failed" | "deferred" | "opened" | "clicked";
@@ -136,6 +138,8 @@ export interface DeliveryEvent {
   detail?: string;
   /** The service's own event id, for de-duplication. */
   event_id?: string;
+  /** True when `failed` means delivery is uncertain (mail may have arrived). */
+  delivery_uncertain?: boolean;
 }
 
 /** Thrown (or returned as a 401 by the router) when a webhook signature does not verify. */
@@ -156,7 +160,7 @@ export interface Adapter {
   /** The "Test" button: reach the service and check credentials. */
   testConnection(conn: Connection): Promise<CheckResult>;
   /** Is this from address allowed to send? */
-  checkSender(conn: Connection, sender: string): Promise<CheckResult>;
+  checkSender(conn: Connection, sender: string, opts?: { route?: string | null }): Promise<CheckResult>;
   send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>;
   /**
    * When the service has a batch API (capabilities.batchSize > 1). Results are in input order.

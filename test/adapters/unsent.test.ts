@@ -387,13 +387,61 @@ describe("unsentAdapter", () => {
       expect(okRes.details).toMatchObject({ email: "news@example.com", requires_provider_id: false });
 
       const directOnlyRes = await unsentAdapter.checkSender(makeConn(fetch), "alerts@example.com");
-      expect(directOnlyRes.ok).toBe(true);
+      expect(directOnlyRes.ok).toBe(false);
+      expect(directOnlyRes.code).toBe("sender_requires_route");
       expect(directOnlyRes.message).toMatch(/provider_id/i);
       expect(directOnlyRes.details).toMatchObject({ requires_provider_id: true });
+
+      const directWithRoute = await unsentAdapter.checkSender(makeConn(fetch), "alerts@example.com", { route: "prov_2" });
+      expect(directWithRoute.ok).toBe(true);
+      expect(directWithRoute.code).toBe("ok");
 
       const missingRes = await unsentAdapter.checkSender(makeConn(fetch), "other@example.com");
       expect(missingRes.ok).toBe(false);
       expect(missingRes.code).toBe("sender_not_verified");
+    });
+
+    it("parses delivery_uncertain on email.failed webhook and leaves older payloads unchanged", async () => {
+      const ts = String(Math.floor(Date.now() / 1000));
+      const uncertainBody = JSON.stringify({
+        id: "wh_u1",
+        type: "email.failed",
+        created_at: Date.now(),
+        data: { email_id: 501, to: ["a@example.com"], error: "lost reply", delivery_uncertain: true },
+      });
+      const req1 = new Request("https://bydel.example.com/api/webhooks/u", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "unsent-webhook-id": "wh_u1",
+          "unsent-webhook-timestamp": ts,
+          "unsent-signature": await signWebhook(TEST_WEBHOOK_SECRET, "wh_u1", ts, uncertainBody),
+        },
+        body: uncertainBody,
+      });
+      const ev1 = await unsentAdapter.parseWebhook!(makeConn(), req1);
+      expect(ev1[0]?.type).toBe("failed");
+      expect(ev1[0]?.delivery_uncertain).toBe(true);
+
+      const oldBody = JSON.stringify({
+        id: "wh_u2",
+        type: "email.failed",
+        created_at: Date.now(),
+        data: { email_id: 502, to: ["a@example.com"], error: "rejected" },
+      });
+      const req2 = new Request("https://bydel.example.com/api/webhooks/u", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "unsent-webhook-id": "wh_u2",
+          "unsent-webhook-timestamp": ts,
+          "unsent-signature": await signWebhook(TEST_WEBHOOK_SECRET, "wh_u2", ts, oldBody),
+        },
+        body: oldBody,
+      });
+      const ev2 = await unsentAdapter.parseWebhook!(makeConn(), req2);
+      expect(ev2[0]?.type).toBe("failed");
+      expect(ev2[0]?.delivery_uncertain).toBeUndefined();
     });
 
     it("falls back to explaining a test send is needed when the server lacks U2 (404)", async () => {

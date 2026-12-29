@@ -338,7 +338,7 @@ export async function checkSenderThroughAdapter(
   const runtimeConn = await loadRuntimeConnection(env, connectionRow, { fetch: opts.fetch });
   let check: CheckResult;
   try {
-    check = await adapter.checkSender(runtimeConn, sender.from_address);
+    check = await adapter.checkSender(runtimeConn, sender.from_address, { route: sender.route });
   } catch (err) {
     check = {
       ok: false,

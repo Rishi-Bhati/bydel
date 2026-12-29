@@ -42,6 +42,7 @@ export interface UnsentEmailRecord {
   status?: string;
   error?: string | null;
   error_message?: string | null;
+  delivery_uncertain?: boolean;
   updated_at?: number;
   created_at?: number;
   events?: UnsentEmailEvent[];
@@ -79,13 +80,64 @@ export function extractEmailAddress(raw: string): string {
   return parseAddress(raw).email.toLowerCase();
 }
 
-/** Validate that a string looks like a bare email address with a domain and no control characters. */
+/** Unsent v2.0.0 mailbox, display-name, and header control-char rules. */
+const UNSENT_MAILBOX_RE =
+  /^[^\s@<>,;"()[\]\\\x00-\x1f\x7f\u0085\u2028\u2029]+@[^\s@<>,;"()[\]\\\x00-\x1f\x7f\u0085\u2028\u2029]+$/;
+const UNSENT_BAD_DISPLAY_NAME_RE = /["\\<>\x00-\x1f\x7f\u0085\u2028\u2029]/;
+const UNSENT_HEADER_CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]/;
+
+/** Validate that a string looks like a bare email address accepted by Unsent v2.0.0. */
 export function isValidBareEmail(addr: string): boolean {
-  if (!addr || addr.length > 254 || /[\x00-\x20\x7f<>,"]/.test(addr)) return false;
+  if (!addr || addr.length > 254 || !UNSENT_MAILBOX_RE.test(addr)) return false;
   const at = addr.indexOf("@");
   if (at <= 0 || at !== addr.lastIndexOf("@") || at === addr.length - 1) return false;
   const domain = addr.slice(at + 1);
   return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
+}
+
+/** Validate OutgoingMessage fields against Unsent v2.0.0 rules before sending (returns a clear error string or null). */
+export function validateUnsentOutgoing(msg: OutgoingMessage): string | null {
+  try {
+    const safeTo = assertSingleRecipientAddress(msg.to);
+    const toBare = parseAddress(safeTo).email;
+    if (!toBare || toBare.length > 320 || !UNSENT_MAILBOX_RE.test(toBare)) {
+      return `Recipient address "${msg.to}" is rejected by Unsent 2.0.0 (must be a single bare email address).`;
+    }
+  } catch (err) {
+    return err instanceof Error ? err.message : "Recipient address is invalid for Unsent 2.0.0.";
+  }
+
+  const from = parseAddress(msg.from);
+  if (!from.email || from.email.length > 254 || !UNSENT_MAILBOX_RE.test(from.email)) {
+    return `From address "${from.email}" is rejected by Unsent 2.0.0 (must be one bare email address without special characters).`;
+  }
+  if (from.name && UNSENT_BAD_DISPLAY_NAME_RE.test(from.name)) {
+    return `From name "${from.name}" contains characters rejected by Unsent 2.0.0 (quotes, backslashes, angle brackets, or control characters).`;
+  }
+
+  if (msg.reply_to) {
+    const replyBare = parseAddress(msg.reply_to).email;
+    if (!replyBare || replyBare.length > 254 || !UNSENT_MAILBOX_RE.test(replyBare)) {
+      return `Reply-To address "${msg.reply_to}" is rejected by Unsent 2.0.0 (must be one bare email address).`;
+    }
+  }
+
+  if (msg.headers) {
+    for (const [rawName, rawValue] of Object.entries(msg.headers)) {
+      const canonical = Object.hasOwn(ALLOWED_HEADERS, rawName.trim().toLowerCase())
+        ? ALLOWED_HEADERS[rawName.trim().toLowerCase()]
+        : undefined;
+      if (!canonical) continue;
+      if (UNSENT_HEADER_CONTROL_RE.test(rawName)) {
+        return `Header name "${rawName}" contains control characters rejected by Unsent 2.0.0.`;
+      }
+      if (typeof rawValue !== "string" || !rawValue.trim() || rawValue.length > 998 || UNSENT_HEADER_CONTROL_RE.test(rawValue)) {
+        return `Header "${canonical}" has a value rejected by Unsent 2.0.0 (empty, over 998 characters, or contains control/line-separator characters).`;
+      }
+    }
+  }
+
+  return null;
 }
 
 function escapeHtml(text: string): string {
@@ -342,6 +394,7 @@ export function mapUnsentEmailStatus(email: UnsentEmailRecord): {
   state: MessageState;
   at?: string;
   detail?: string;
+  delivery_uncertain?: boolean;
 } | null {
   const events = Array.isArray(email.events) ? email.events : [];
   if (events.length > 0) {
@@ -385,5 +438,6 @@ export function mapUnsentEmailStatus(email: UnsentEmailRecord): {
     state,
     ...(at ? { at } : {}),
     ...(detail ? { detail } : {}),
+    ...(state === "failed" && email.delivery_uncertain === true ? { delivery_uncertain: true } : {}),
   };
 }

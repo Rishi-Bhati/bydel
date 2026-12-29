@@ -106,6 +106,7 @@ export interface WebhookHandleResult {
 function nextStatusForEvent(
   current: MessageStatus,
   eventType: StoredDeliveryEventType,
+  deliveryUncertain?: boolean,
 ): { next: MessageStatus | null; deliveredAt?: string; recipientStatus?: "sent" | "failed" | null } {
   switch (eventType) {
     case "sent":
@@ -123,6 +124,12 @@ function nextStatusForEvent(
     case "complained":
       return { next: "complained", recipientStatus: "failed" };
     case "failed":
+      if (deliveryUncertain) {
+        if (current !== "delivered" && current !== "bounced" && current !== "complained") {
+          return { next: "unknown", recipientStatus: null };
+        }
+        return { next: null };
+      }
       if (current !== "delivered") {
         return { next: "failed", recipientStatus: "failed" };
       }
@@ -180,7 +187,7 @@ export async function applyDeliveryEvent(
   // 4. Standard delivery event
   const storedType: StoredDeliveryEventType = event.type;
   const transition = matched
-    ? nextStatusForEvent(matched.status, storedType)
+    ? nextStatusForEvent(matched.status, storedType, event.delivery_uncertain)
     : { next: null, deliveredAt: undefined, recipientStatus: null };
 
   const rec = await recordEventAndApplyMessageUpdate(env, {
@@ -206,7 +213,7 @@ export async function applyDeliveryEvent(
       await applyBounceOrComplaintForProject(env, email, "bounced", projectId, event.at || now());
     } else if (storedType === "complained") {
       await applyBounceOrComplaintForProject(env, email, "complained", projectId, event.at || now());
-    } else if (storedType === "failed") {
+    } else if (storedType === "failed" && !event.delivery_uncertain) {
       await suppressIfThreeConsecutiveFailures(env, [email], projectId);
     }
   }
@@ -350,7 +357,8 @@ export async function pollPendingStatuses(
         remote_id: u.remote_id,
         at: u.at ?? now(),
         detail: u.detail,
-        event_id: `poll:${u.remote_id}:${u.state}`,
+        event_id: `poll:${u.remote_id}:${u.state}${u.delivery_uncertain ? ":uncertain" : ""}`,
+        ...(u.delivery_uncertain ? { delivery_uncertain: true } : {}),
       });
       if (!res.duplicate) updated += 1;
     }

@@ -19,6 +19,7 @@ import {
   mapUnsentEmailStatus,
   mapUnsentError,
   UNSENT_NOT_FOUND,
+  validateUnsentOutgoing,
   type UnsentEmailRecord,
   type UnsentErrorBody,
 } from "./map";
@@ -713,7 +714,7 @@ async function testConnection(conn: Connection): Promise<CheckResult> {
   };
 }
 
-async function checkSender(conn: Connection, sender: string): Promise<CheckResult> {
+async function checkSender(conn: Connection, sender: string, opts?: { route?: string | null }): Promise<CheckResult> {
   const addr = extractEmailAddress(sender);
   if (!isValidBareEmail(addr)) {
     return {
@@ -790,11 +791,39 @@ async function checkSender(conn: Connection, sender: string): Promise<CheckResul
   }
 
   const requiresProviderId = Boolean(matched.requires_provider_id);
+  const route = opts?.route?.trim() || "";
+  if (requiresProviderId && !route) {
+    return {
+      ok: false,
+      code: "sender_requires_route",
+      message: `Sender ${addr} cannot send without a route (provider_id): all of its providers in Unsent are direct_only.`,
+      details: {
+        email: matched.email,
+        requires_provider_id: true,
+        providers: matched.providers ?? [],
+      },
+    };
+  }
+  if (requiresProviderId && route && Array.isArray(matched.providers) && matched.providers.length > 0) {
+    const matchedProv = matched.providers.find((p) => p.id === route);
+    if (!matchedProv) {
+      return {
+        ok: false,
+        code: "sender_route_not_found",
+        message: `Sender ${addr} has no active provider with route (provider_id) "${route}" in Unsent.`,
+        details: {
+          email: matched.email,
+          requires_provider_id: true,
+          providers: matched.providers,
+        },
+      };
+    }
+  }
   return {
     ok: true,
     code: "ok",
     message: requiresProviderId
-      ? `Sender ${addr} is active in Unsent, but requires a route (provider_id) because all of its providers are direct-only.`
+      ? `Sender ${addr} is active in Unsent via route "${route}".`
       : `Sender ${addr} is active in Unsent.`,
     details: {
       email: matched.email,
@@ -813,6 +842,11 @@ async function send(conn: Connection, msg: OutgoingMessage): Promise<SendResult>
   const apiKey = conn.secrets.api_key?.trim();
   if (!apiKey) {
     return { ok: false, code: "bad_credentials", message: "Missing Unsent API key.", retryable: false };
+  }
+
+  const validationErr = validateUnsentOutgoing(msg);
+  if (validationErr) {
+    return { ok: false, code: "validation_error", message: validationErr, retryable: false };
   }
 
   const payload = mapUnsentEmail(msg);
@@ -917,6 +951,7 @@ async function status(conn: Connection, remoteIds: string[]): Promise<StatusUpda
         state: mapped.state,
         ...(mapped.at ? { at: mapped.at } : {}),
         ...(mapped.detail ? { detail: mapped.detail } : {}),
+        ...(mapped.delivery_uncertain ? { delivery_uncertain: true } : {}),
       });
     }
   }

@@ -89,6 +89,7 @@ interface UnsentWebhookPayload {
     metadata?: Record<string, string>;
     to?: string[] | string;
     error?: string | null;
+    delivery_uncertain?: boolean;
     event?: UnsentWebhookEventDetail | null;
   };
 }
@@ -170,6 +171,7 @@ export async function parseUnsentWebhook(conn: Connection, request: Request): Pr
     ...(remoteId ? { remote_id: remoteId } : {}),
     ...(bounceKind ? { bounce_kind: bounceKind } : {}),
     ...(detail ? { detail } : {}),
+    ...(mappedType === "failed" && data.delivery_uncertain === true ? { delivery_uncertain: true } : {}),
   };
 
   if (typeof ev?.recipient === "string" && ev.recipient.trim()) {
