@@ -218,26 +218,28 @@ export async function createMessageSending(env: Env, input: NewSendingMessage): 
   ]);
 }
 
-/** Transition an existing message (e.g. 'unknown' system mail or retryable idempotent send) back to 'sending'. */
+/** Transition an existing message (e.g. 'unknown' system mail or retryable idempotent send) back to 'sending'.
+ *  Returns false if another concurrent worker already changed the row's status or updated_at. */
 export async function markMessageRetrySending(
   env: Env,
   msg: MessageRow,
   at: string,
-): Promise<void> {
-  const bucket = bucketHour(msg.created_at);
-  const stmts: D1PreparedStatement[] = [
-    env.DB.prepare(
-      `UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, updated_at = ?
-       WHERE id = ?`,
-    ).bind(at, msg.id),
-  ];
+): Promise<boolean> {
+  const claim = await env.DB.prepare(
+    `UPDATE messages SET status = 'sending', attempts = attempts + 1, error = NULL, updated_at = ?
+     WHERE id = ? AND status = ? AND updated_at = ?`,
+  )
+    .bind(at, msg.id, msg.status, msg.updated_at)
+    .run();
+  if ((claim.meta?.changes ?? 0) === 0) return false;
   if (msg.status !== "sending") {
-    stmts.push(
+    const bucket = bucketHour(msg.created_at);
+    await env.DB.batch([
       statsDeltaStmt(env.DB, bucket, msg.project_id, msg.category_id, msg.connection_id, msg.status, -1),
       statsDeltaStmt(env.DB, bucket, msg.project_id, msg.category_id, msg.connection_id, "sending", 1),
-    );
+    ]);
   }
-  await env.DB.batch(stmts);
+  return true;
 }
 
 /** Complete a single message send in one D1 batch (messages + message_stats + message_latency + send_counts). */

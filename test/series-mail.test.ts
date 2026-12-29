@@ -419,7 +419,8 @@ describe("fix/series-mail: sequence delivery safety", () => {
     expect(unconfirmed.status).toBe(409);
     const warnJson = (await unconfirmed.json()) as { error: string; warning?: string };
     expect(warnJson.error).toBe("campaign_unknown_warning");
-    expect(warnJson.warning?.toLowerCase()).toContain("may have arrived");
+    expect(warnJson.warning?.toLowerCase()).toContain("already have this mail");
+    expect(warnJson.warning?.toLowerCase()).not.toContain("confirm: true");
     expect(sent).toHaveLength(1);
 
     const confirmed = await admin(`/api/admin/email/messages/${encodeURIComponent(msg!.id)}/resend`, {
@@ -932,5 +933,155 @@ describe("fix/series-mail: sequence delivery safety", () => {
       idempotency_key: "e3",
     });
     expect(okLong.ok).toBe(true);
+  });
+
+  it("connection check, setDefault and label/limit edits do NOT block same-key retries; delivery setting edits DO", async () => {
+    const { recordConnectionCheck, setDefaultConnection, updateConnection } = await import("../src/data");
+    const deliveries: string[] = [];
+    let failFirst = true;
+    const t0 = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(t0);
+      const connId = await seedWrappedConnection("resend", async (msg) => {
+        deliveries.push(msg.idempotency_key);
+        if (failFirst) {
+          failFirst = false;
+          return { ok: false, code: "unreachable", message: "lost reply", retryable: true };
+        }
+        return { ok: true, remote_id: "ok-retry" };
+      }, { id: "conn-chk" });
+      await seedProject(connId);
+      await createValidatedSequence(env, PID, {
+        id: "seq-chk",
+        name: "Check",
+        trigger: "confirmed",
+        status: "active",
+        steps: [{ delay_minutes: 0, category_id: "updates", subject: "S1", body_md: "Hi" }],
+      });
+      await seedSubscriber("sub-chk", "chk@example.com");
+      await onSubscriberConfirmed(env, PID, "sub-chk", new Date(t0).toISOString());
+
+      await runSequencesCron(env, { nowMs: t0 });
+      expect(deliveries).toHaveLength(1);
+
+      // Health check, default flip, and label/cap edits must NOT mark the retry unknown.
+      vi.setSystemTime(t0 + MIN);
+      await recordConnectionCheck(env, connId, "ok", "checked", new Date(t0 + MIN).toISOString());
+      await setDefaultConnection(env, connId);
+      await updateConnection(env, connId, { label: "Renamed", maxPerMinute: 30, dailyCap: 500 });
+      vi.setSystemTime(t0 + 5 * MIN);
+      await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+      expect(deliveries).toHaveLength(2);
+      const inst = await getInstance(env);
+      const key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-chk", 1, "sub-chk");
+      expect((await getMessageByIdempotencyKey(env, key))?.status).toBe("handed");
+
+      // Delivery setting edit (settings/secrets) MUST mark an unclear retry unknown and not resend.
+      failFirst = true;
+      await seedSubscriber("sub-chk2", "chk2@example.com");
+      await onSubscriberConfirmed(env, PID, "sub-chk2", new Date(t0 + 5 * MIN).toISOString());
+      await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+      expect(deliveries).toHaveLength(3);
+      vi.setSystemTime(t0 + 6 * MIN);
+      await updateConnection(env, connId, { settings: JSON.stringify({ base_url: "https://other.example.com" }) });
+      vi.setSystemTime(t0 + 10 * MIN);
+      await runSequencesCron(env, { nowMs: t0 + 10 * MIN });
+      expect(deliveries).toHaveLength(3);
+      const key2 = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-chk", 1, "sub-chk2");
+      expect((await getMessageByIdempotencyKey(env, key2))?.status).toBe("unknown");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("generic rejected retries hourly consistently; SES RequestTimeout is unclear and RequestExpired is not taken", async () => {
+    const { classifyFailure } = await import("../src/adapters/ses/map");
+    expect(classifyFailure(400, { type: "RequestTimeout", message: "timed out" }).code).toBe("timeout");
+    expect(classifyFailure(400, { type: "RequestExpired", message: "expired" }).code).toBe("request_expired");
+
+    let calls = 0;
+    let recover = false;
+    const connId = await seedWrappedConnection("ses", async () => {
+      calls += 1;
+      if (recover) return { ok: true, remote_id: "ses-rec" };
+      return { ok: false, code: "rejected", message: "generic rejection", retryable: false };
+    }, { id: "conn-rej" });
+    await seedProject(connId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-rej",
+      name: "Rej",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "S1", body_md: "Hi" }],
+    });
+    await seedSubscriber("sub-rej", "rej@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-rej", new Date(t0).toISOString());
+
+    await runSequencesCron(env, { nowMs: t0 });
+    expect(calls).toBe(1);
+    recover = true;
+    await runSequencesCron(env, { nowMs: t0 + 61 * MIN });
+    expect(calls).toBe(2);
+    const inst = await getInstance(env);
+    const key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-rej", 1, "sub-rej");
+    expect((await getMessageByIdempotencyKey(env, key))?.status).toBe("handed");
+  });
+
+  it("manual resend after a definite failure really sends again once fixed (still requires confirm)", async () => {
+    let calls = 0;
+    let failResend = false;
+    const connId = await seedWrappedConnection("ses", async () => {
+      calls += 1;
+      if (calls === 1) return { ok: false, code: "unreachable", message: "lost", retryable: true };
+      if (failResend) return { ok: false, code: "bad_credentials", message: "bad key", retryable: false };
+      return { ok: true, remote_id: `ok-${calls}` };
+    }, { id: "conn-rf" });
+    await seedProject(connId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-rf",
+      name: "RF",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "Hello", body_md: "Body" }],
+    });
+    await seedSubscriber("sub-rf", "rf@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-rf", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    const inst = await getInstance(env);
+    const key = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-rf", 1, "sub-rf");
+    const msg = (await getMessageByIdempotencyKey(env, key))!;
+
+    const admin = await signInAdmin();
+    failResend = true;
+    const failed = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, resend_number: 1 }),
+    });
+    expect(failed.status).toBe(502);
+    expect(calls).toBe(2);
+
+    // Retry without confirm must ask for confirmation.
+    failResend = false;
+    const noConf = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: false, resend_number: 1 }),
+    });
+    expect(noConf.status).toBe(409);
+
+    // Retry with confirm really sends again instead of returning duplicate:true no-op.
+    const retried = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, resend_number: 1 }),
+    });
+    expect(retried.status).toBe(200);
+    const body = (await retried.json()) as { duplicate?: boolean };
+    expect(body.duplicate).toBe(false);
+    expect(calls).toBe(3);
   });
 });

@@ -170,9 +170,15 @@ export async function updateConnection(
   }
   if (!sets.length) return getConnection(env, id);
 
-  const at = now();
-  sets.push("updated_at = ?");
-  args.push(at, id);
+  const deliveryChanged =
+    patch.settings !== undefined ||
+    patch.secretsEnc !== undefined ||
+    patch.webhookSecretEnc !== undefined;
+  if (deliveryChanged) {
+    sets.push("updated_at = ?");
+    args.push(now());
+  }
+  args.push(id);
 
   const statements: D1PreparedStatement[] = [];
   if (patch.isDefault) {
@@ -197,10 +203,9 @@ export async function deleteConnection(env: Env, id: string): Promise<boolean> {
 }
 
 export async function setDefaultConnection(env: Env, id: string): Promise<void> {
-  const at = now();
   await env.DB.batch([
     env.DB.prepare("UPDATE connections SET is_default = 0 WHERE is_default = 1"),
-    env.DB.prepare("UPDATE connections SET is_default = 1, updated_at = ? WHERE id = ?").bind(at, id),
+    env.DB.prepare("UPDATE connections SET is_default = 1 WHERE id = ?").bind(id),
     env.DB.prepare(
       `INSERT INTO instance_defaults (key, value) VALUES ('default_connection_id', ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -216,9 +221,9 @@ export async function recordConnectionCheck(
   checkedAt = now(),
 ): Promise<void> {
   await env.DB.prepare(
-    `UPDATE connections SET status = ?, status_detail = ?, checked_at = ?, updated_at = ?
+    `UPDATE connections SET status = ?, status_detail = ?, checked_at = ?
      WHERE id = ?`,
   )
-    .bind(status, detail, checkedAt, checkedAt, id)
+    .bind(status, detail, checkedAt, id)
     .run();
 }

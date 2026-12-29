@@ -25,7 +25,7 @@ import {
   type DashboardFilter,
 } from "../data";
 import { getAdapter, listAdapters } from "../adapters/registry";
-import { loadRuntimeConnection, sendImmediateMessage } from "../delivery";
+import { loadRuntimeConnection, neverTaken, sendImmediateMessage } from "../delivery";
 import { getConnection } from "../data";
 import { redactEmailBodyTokens, shouldRedactEmailTokens, type AdminPrincipal } from "../admin-scopes";
 import { renderSequenceMessageForResend } from "../sequences";
@@ -188,10 +188,14 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
       : null;
 
   // Two quick clicks for the same resend number hit the exact same fixed key -> send at most once.
+  // If that prior resend clearly failed (never accepted), allow retrying it after fresh confirmation.
   const resendNumber = requestedNum ?? resendCount + 1;
   const resendKey = `bydel:resend:${msg.id}:${resendNumber}`;
   const priorSame = await getMessageByIdempotencyKey(env, resendKey);
-  if (priorSame) {
+  const priorDefiniteFailure = Boolean(
+    priorSame && priorSame.status === "failed" && neverTaken(priorSame.error),
+  );
+  if (priorSame && !priorDefiniteFailure) {
     return ok({
       resent: true,
       duplicate: true,
@@ -202,12 +206,12 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
     });
   }
 
-  // Require explicit confirmation for any unknown message or any repeat resend after an earlier resend.
-  if (!confirm && (msg.status === "unknown" || resendCount > 0)) {
+  // Require explicit confirmation for any unknown message, any repeat resend, or retrying a clearly failed resend.
+  if (!confirm && (msg.status === "unknown" || resendCount > 0 || priorDefiniteFailure)) {
     const warning =
-      resendCount > 0
-        ? `This mail was already sent again at ${lastResentAt}. Sending it again may deliver another duplicate. Pass confirm: true to resend anyway.`
-        : "The mail service gave no clear answer, so this mail may have arrived. Sending it again may deliver it twice. Pass confirm: true to resend anyway.";
+      resendCount > 0 && !priorDefiniteFailure
+        ? `This mail was already sent again at ${lastResentAt}. Sending it again can give this person another copy.`
+        : "This person may already have this mail. Sending it again can give them two.";
     return fail("campaign_unknown_warning", 409, {
       warning,
       resend_count: resendCount,
@@ -254,7 +258,20 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
     }
     throw err;
   }
-  if (!result.ok) return fail("resend_failed", 502, { error: result.error ?? "send failed" });
+  if (!result.ok) {
+    if (result.code === "in_flight") {
+      const winner = await getMessageByIdempotencyKey(env, resendKey);
+      return ok({
+        resent: true,
+        duplicate: true,
+        message_id: winner?.id ?? result.messageId,
+        status: winner?.status ?? result.status,
+        resend_count: resendCount,
+        last_resent_at: lastResentAt,
+      });
+    }
+    return fail("resend_failed", 502, { error: result.error ?? "send failed" });
+  }
   const updatedResends = await listMessageResends(env, msg.id);
   return ok({
     resent: true,

@@ -171,7 +171,8 @@ export function classifyFailure(status: number, err: SesError): { code: string; 
     return { code: "rate_limited", retryable: true, recipient: false };
   }
   if (t === "LimitExceededException") return { code: "quota_exceeded", retryable: true, recipient: false };
-  if (t === "RequestExpired" || t === "RequestTimeout") return { code: "request_expired", retryable: true, recipient: false };
+  if (t === "RequestExpired") return { code: "request_expired", retryable: true, recipient: false };
+  if (t === "RequestTimeout") return { code: "timeout", retryable: true, recipient: false };
   if (CREDENTIAL_ERRORS.has(t)) return { code: "bad_credentials", retryable: false, recipient: false };
   if (t === "AccessDeniedException" || t === "AccessDenied") return { code: "access_denied", retryable: false, recipient: false };
   if (t === "AccountSuspendedException") return { code: "account_suspended", retryable: false, recipient: false };

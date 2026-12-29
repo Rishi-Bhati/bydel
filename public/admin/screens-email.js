@@ -143,6 +143,10 @@ function fmtMs(ms) {
   return `${(n / 60_000).toFixed(1)} min`;
 }
 
+function msgStatusLabel(s) {
+  return s === "unknown" ? "May have arrived" : s;
+}
+
 function msgStatusTone(s) {
   if (s === "delivered" || s === "sent" || s === "outbox") return "ok";
   if (s === "bounced" || s === "complained" || s === "failed") return "fail";
@@ -933,7 +937,7 @@ async function openMessageDrawer(messageId, triggerEl) {
         { class: "drawer-section" },
         el("h3", { class: "caption" }, "Envelope"),
         kvList([
-          ["Status", tag(m.status, msgStatusTone(m.status))],
+          ["Status", tag(msgStatusLabel(m.status), msgStatusTone(m.status))],
           ["To", el("span", { class: "kv-val mono" }, m.to_address || "—")],
           ["Subject", m.subject || "—"],
           ["Project", el("span", { class: "kv-val mono" }, m.project_id)],
@@ -1048,7 +1052,7 @@ async function openMessageDrawer(messageId, triggerEl) {
           actionOut.textContent = "";
           openModal({
             title: "Resend mail that may have arrived?",
-            body: el("p", { class: "prose-note" }, ex.data?.warning || "The mail service gave no clear answer, so this mail may have arrived. Sending it again may deliver it twice."),
+            body: el("p", { class: "prose-note" }, ex.data?.warning || "This person may already have this mail. Sending it again can give them two."),
             actions: [
               { label: "Cancel", onClick: (close) => close() },
               { label: "Resend anyway", kind: "danger", onClick: (close) => { close(); doResend(true); } },
@@ -1153,7 +1157,7 @@ function renderMessagesTab(canvas, f) {
     ["Recipient", false, (m) => el("div", { class: "cell-primary mono" }, m.to_address || "—")],
     ["Subject", false, (m) => el("div", { class: "cell-primary" }, m.subject || "—")],
     ["Connection", false, (m) => el("span", { class: "cell-mono" }, m.connection_id || "—")],
-    ["State", false, (m) => tag(m.status, msgStatusTone(m.status))],
+    ["State", false, (m) => tag(msgStatusLabel(m.status), msgStatusTone(m.status))],
     ["Att.", true, (m) => fmtNum(m.attempts)],
     ["Last event", true, (m) => fmtWhen(m.last_event_at || m.delivered_at || m.handed_at)],
   ];

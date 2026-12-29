@@ -107,6 +107,7 @@ Sequence steps follow the same pacing rules as [Campaigns](10-campaigns.md#how-f
 - **Clearly not handed over:** connection refused, DNS lookup failure, or an SMTP drop before message data is sent is retried later instead of being marked **May have arrived**.
 - **Resending by hand:** open the message in the email dashboard to resend it. Bydel warns that it may have arrived and may be delivered twice, and waits for your confirmation. Two quick clicks send only one mail. After a resend, the original shows when it was sent again, and sending it again requires a new confirmation.
 - **Definite refusals:** only refusals about this one recipient or message (invalid address, blocked recipient, message too large, validation error) stop immediately as `failed` and move on. Account, setup, quota and unknown refusal codes (such as `access_denied`, `account_suspended`, `sending_paused`, `forbidden`, `quota_exceeded`, `server_misconfigured`) keep the subscriber on the step and retry once an hour for up to 7 days, then stop as `failed` and appear under **Problems**. One failing connection does not hold up other projects or series in the same run.
+- **Known limit:** the 23-hour unclear-retry window runs from the first try of any kind. Earlier setup-fault retries (for example wrong credentials fixed after 20+ hours) use up that time, so if a later lost reply runs out of time the mail is marked **May have arrived** instead of retrying; send it again by hand from the email dashboard if needed.
 
 ## Managing sequences from the CLI
 

@@ -131,6 +131,12 @@ const LAST_TRY = "; last try: ";
 /** How long somebody whose mailbox is full or busy is left alone between two tries. */
 export const BUSY_WAIT_MS = 30 * 60_000;
 
+/** Sequence-only shared classification for first try and retry guard (includes generic non-recipient `rejected`). */
+const SEQUENCE_NOT_TAKEN_CODES = new Set([...NOT_TAKEN_CODES, RECIPIENT_BUSY, "rejected"]);
+function isSequenceNotTaken(error: string | null): boolean {
+  return SEQUENCE_NOT_TAKEN_CODES.has(error?.split(":")[0] ?? "");
+}
+
 /**
  * From the error of a failed message: the provider certainly never took it. It can go out in another batch, under a new
  * key, whenever the provider works again. Anything else may have arrived: only the same request under the same key is
@@ -463,7 +469,7 @@ export async function sendImmediateMessage(
 
     const firstTryMs = Date.parse(existing.created_at);
     const pastRetryWindow = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= CAMPAIGN_RETRY_WINDOW_MS;
-    const isSafeNotTaken = neverTaken(existing.error) || existing.error?.split(":")[0] === RECIPIENT_BUSY;
+    const isSafeNotTaken = isSequenceNotTaken(existing.error);
     const sameConnection = existing.connection_id === target.connectionRow.id;
     const connUpdatedMs = Date.parse(target.connectionRow.updated_at);
     const connWasEdited = target.connectionRow.updated_at !== target.connectionRow.created_at;
@@ -686,7 +692,18 @@ export async function sendImmediateMessage(
   const activeMsgId = existing?.id ?? messageId;
 
   if (existing) {
-    await markMessageRetrySending(env, existing, nowIso);
+    const claimed = await markMessageRetrySending(env, existing, nowIso);
+    if (!claimed) {
+      return {
+        ok: false,
+        messageId: existing.id,
+        status: existing.status,
+        code: "in_flight",
+        error: "Another attempt already claimed this message.",
+        connectionId: existing.connection_id,
+        adapterKind: target.adapter.kind,
+      };
+    }
   } else {
     await createMessageSending(env, {
       id: activeMsgId,
@@ -762,14 +779,12 @@ export async function sendImmediateMessage(
   const definiteNotTaken =
     !sendRes.ok &&
     !isInvalidResponse &&
-    (neverTaken(errStr) ||
-      sendRes.code === RECIPIENT_BUSY ||
-      (!sendRes.retryable && !isSingleMessageRefusal));
+    (isSequenceNotTaken(errStr) || (!sendRes.retryable && !isSingleMessageRefusal));
   const takenBefore = !sendRes.ok && Boolean(sendRes.already_accepted && existing);
   const firstTryMs = Date.parse(createdAt);
   const pastWindow = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= CAMPAIGN_RETRY_WINDOW_MS;
   const pastSetupMax = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= SEQUENCE_SETUP_RETRY_MAX_MS;
-  const priorWasUnclear = Boolean(beforeRetry && !neverTaken(beforeRetry.error) && beforeRetry.error?.split(":")[0] !== RECIPIENT_BUSY);
+  const priorWasUnclear = Boolean(beforeRetry && !isSequenceNotTaken(beforeRetry.error));
 
   const markUnknownForSequence =
     isSequence &&
