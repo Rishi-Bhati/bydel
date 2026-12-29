@@ -1079,6 +1079,8 @@ export async function runSequencesCron(
     return result;
   }
 
+  const blockedConnections = new Set<string>();
+
   for (const row of ordered) {
     if (enough()) {
       result.deferredByLimit += 1;
@@ -1219,8 +1221,12 @@ export async function runSequencesCron(
         }
       }
 
-      // 5. Connection per-minute budget check
+      // 5. Connection per-minute budget check (and skip connections already known failing this run)
       const connId = target.connectionRow.id;
+      if (blockedConnections.has(connId)) {
+        result.deferredByLimit += 1;
+        break;
+      }
       const alreadyUsed = usedPerConnection.get(connId) ?? 0;
       if (alreadyUsed >= target.connectionRow.max_per_minute) {
         result.deferredByLimit += 1;
@@ -1374,6 +1380,18 @@ export async function runSequencesCron(
         if (await advanceEnrollmentPastStep(seqDb, row.sequence_id, row.subscriber_id, cursorStep, lastSentStep, nowMs, nowIso)) {
           result.finished += 1;
         }
+        break;
+      }
+      if (sendOutcome.connectionBlocked) {
+        blockedConnections.add(connId);
+      }
+      if (sendOutcome.retryAfterMs && !sendOutcome.permanentRefusal && sendOutcome.code !== "unknown_not_resent") {
+        // Account/setup/unknown refusal (clearly not taken): wait before trying again (default 1 hour) without dropping the step.
+        await seqDb.updateEnrollmentProgress(row.sequence_id, row.subscriber_id, {
+          currentStep: cursorStep,
+          nextDueAt: new Date(nowMs + sendOutcome.retryAfterMs).toISOString(),
+        });
+        result.deferredByLimit += 1;
         break;
       }
       if (sendOutcome.code === "daily_limit_reached" || sendOutcome.code === "in_flight") {

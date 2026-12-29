@@ -15,10 +15,12 @@ import {
   getDashboardMessageDetail,
   getDashboardProblems,
   getDashboardSeries,
+  getMessageByIdempotencyKey,
   getRecipientDomainStats,
   getSendingDomainStats,
   listDashboardEvents,
   listDashboardMessages,
+  listMessageResends,
   resetCampaignRecipientForResend,
   type DashboardFilter,
 } from "../data";
@@ -154,11 +156,16 @@ async function messageDetailRoute(
           text: redactEmailBodyTokens(detail.body.text),
         }
       : detail.body;
+  const resends = await listMessageResends(env, id);
+  const lastResentAt = resends.length ? resends[resends.length - 1]!.created_at : null;
   return json({
     ok: true,
     message: detail.message,
     events: detail.events,
     body,
+    resends,
+    resend_count: resends.length,
+    last_resent_at: lastResentAt,
     body_note: body ? null : "Bydel does not keep email bodies for this connection. Render again from the template to preview.",
   });
 }
@@ -172,9 +179,39 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
   }
   const body = (await readJson(request)) ?? {};
   const confirm = body.confirm === true;
-  if (msg.status === "unknown" && !confirm) {
+  const resends = await listMessageResends(env, msg.id);
+  const resendCount = resends.length;
+  const lastResentAt = resendCount ? resends[resendCount - 1]!.created_at : null;
+  const requestedNum =
+    typeof body.resend_number === "number" && Number.isInteger(body.resend_number) && body.resend_number >= 1
+      ? body.resend_number
+      : null;
+
+  // Two quick clicks for the same resend number hit the exact same fixed key -> send at most once.
+  const resendNumber = requestedNum ?? resendCount + 1;
+  const resendKey = `bydel:resend:${msg.id}:${resendNumber}`;
+  const priorSame = await getMessageByIdempotencyKey(env, resendKey);
+  if (priorSame) {
+    return ok({
+      resent: true,
+      duplicate: true,
+      message_id: priorSame.id,
+      status: priorSame.status,
+      resend_count: resendCount,
+      last_resent_at: lastResentAt,
+    });
+  }
+
+  // Require explicit confirmation for any unknown message or any repeat resend after an earlier resend.
+  if (!confirm && (msg.status === "unknown" || resendCount > 0)) {
+    const warning =
+      resendCount > 0
+        ? `This mail was already sent again at ${lastResentAt}. Sending it again may deliver another duplicate. Pass confirm: true to resend anyway.`
+        : "The mail service gave no clear answer, so this mail may have arrived. Sending it again may deliver it twice. Pass confirm: true to resend anyway.";
     return fail("campaign_unknown_warning", 409, {
-      warning: "The mail service gave no clear answer, so this mail may have arrived. Sending it again may deliver it twice. Pass confirm: true to resend anyway.",
+      warning,
+      resend_count: resendCount,
+      last_resent_at: lastResentAt,
     });
   }
   if (msg.campaign_id && msg.subscriber_id) {
@@ -189,18 +226,43 @@ async function messageResendRoute(request: Request, env: Env, id: string, forced
       warning: "Bydel does not keep the body of this email, so it cannot be resent. Render again from the template and send as a new message.",
     });
   }
-  const result = await sendImmediateMessage(env, {
-    projectId: msg.project_id,
-    categoryId: msg.category_id,
-    to: msg.to_address ?? "",
-    subject: renderedSeq ? renderedSeq.subject : (msg.subject ?? ""),
-    html: resendBody.html,
-    text: resendBody.text,
-    headers: renderedSeq ? renderedSeq.headers : undefined,
-    subscriberId: msg.subscriber_id ?? null,
-  });
+  let result;
+  try {
+    result = await sendImmediateMessage(env, {
+      projectId: msg.project_id,
+      categoryId: msg.category_id,
+      to: msg.to_address ?? "",
+      subject: renderedSeq ? renderedSeq.subject : (msg.subject ?? ""),
+      html: resendBody.html,
+      text: resendBody.text,
+      headers: renderedSeq ? renderedSeq.headers : undefined,
+      subscriberId: msg.subscriber_id ?? null,
+      idempotencyKey: resendKey,
+    });
+  } catch (err) {
+    // True concurrent double-click race on UNIQUE(idempotency_key): return the winning row.
+    const winner = await getMessageByIdempotencyKey(env, resendKey);
+    if (winner) {
+      return ok({
+        resent: true,
+        duplicate: true,
+        message_id: winner.id,
+        status: winner.status,
+        resend_count: resendCount + 1,
+        last_resent_at: winner.created_at,
+      });
+    }
+    throw err;
+  }
   if (!result.ok) return fail("resend_failed", 502, { error: result.error ?? "send failed" });
-  return ok({ resent: true, message_id: result.messageId ?? null });
+  const updatedResends = await listMessageResends(env, msg.id);
+  return ok({
+    resent: true,
+    duplicate: Boolean(result.idempotentHit),
+    message_id: result.messageId ?? null,
+    resend_count: updatedResends.length,
+    last_resent_at: updatedResends.length ? updatedResends[updatedResends.length - 1]!.created_at : null,
+  });
 }
 
 async function connectionsRoute(env: Env, url: URL, forcedProjectId?: string): Promise<Response> {
@@ -254,6 +316,7 @@ async function problemsRoute(env: Env, url: URL, forcedProjectId?: string): Prom
   const problems = await getDashboardProblems(env, { projectId: (forcedProjectId ?? str(url.searchParams.get("project"), 64)) || undefined, nowIso: now() });
   const count =
     problems.unknown_stuck.count +
+    problems.series_failed.count +
     problems.connections.length +
     problems.high_bounce_rate.length +
     problems.high_complaint_rate.length +

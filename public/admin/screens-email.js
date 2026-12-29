@@ -1011,13 +1011,37 @@ async function openMessageDrawer(messageId, triggerEl) {
     parts.push(el("section", { class: "drawer-section" }, el("h3", { class: "caption" }, "Preview"), ...previewParts));
 
     // Actions (21.4)
+    const resendHistory = Array.isArray(res.resends) ? res.resends : [];
+    const resendCount = Number(res.resend_count || resendHistory.length || 0);
+    const lastResentAt = res.last_resent_at || null;
+    if (resendCount > 0) {
+      parts.push(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("p", { class: "prose-note" }, `Sent again ${resendCount === 1 ? "once" : `${resendCount} times`}${lastResentAt ? ` (last at ${fmtDateTime(lastResentAt)})` : ""}.`),
+        ),
+      );
+    }
     const actionOut = el("p", { class: "result-line", "aria-live": "polite" });
+    let nextResendNumber = resendCount + 1;
+    let resendBusy = false;
     const doResend = async (confirm = false) => {
+      if (resendBusy) return;
+      resendBusy = true;
       actionOut.textContent = "Resending…";
       try {
-        const r = await api(`${emailApiBase()}/messages/${encodeURIComponent(m.id)}/resend`, { method: "POST", body: { confirm } });
-        toast(r.queued ? "Message re-queued for next batch." : "Message resent.", "success");
-        actionOut.textContent = r.queued ? "Re-queued for delivery." : `Resent${r.message_id ? ` (${r.message_id})` : ""}.`;
+        const r = await api(`${emailApiBase()}/messages/${encodeURIComponent(m.id)}/resend`, {
+          method: "POST",
+          body: { confirm, resend_number: nextResendNumber },
+        });
+        if (typeof r.resend_count === "number") nextResendNumber = r.resend_count + 1;
+        toast(r.queued ? "Message re-queued for next batch." : r.duplicate ? "Already sent again." : "Message resent.", "success");
+        actionOut.textContent = r.queued
+          ? "Re-queued for delivery."
+          : r.duplicate
+            ? "Already sent again (no duplicate sent)."
+            : `Sent again${r.last_resent_at ? ` at ${fmtDateTime(r.last_resent_at)}` : ""}${r.message_id ? ` (${r.message_id})` : ""}.`;
         await loadActiveTab({ quiet: true });
       } catch (ex) {
         if (ex.code === "campaign_unknown_warning") {
@@ -1033,6 +1057,8 @@ async function openMessageDrawer(messageId, triggerEl) {
           return;
         }
         actionOut.textContent = ex.data?.warning || errText(ex, "Resend failed");
+      } finally {
+        resendBusy = false;
       }
     };
 
@@ -1467,6 +1493,26 @@ function renderProblemsTab(canvas, f) {
             el("p", { class: "prose-note" }, `Oldest: ${fmtDateTime(p.unknown_stuck.oldest_at)}. The mail service gave no clear answer. Check before resending, because resending may deliver it twice.`),
           ),
           el("a", { class: "btn btn-sm", href: emailHash("messages", { state: "unknown" }) }, "See which"),
+        ),
+        { node: "error" },
+      ),
+    );
+  }
+
+  if (p.series_failed?.count > 0) {
+    canvas.appendChild(
+      row(
+        "SEQ",
+        el(
+          "div",
+          { class: "alert is-warn", role: "alert" },
+          el(
+            "div",
+            {},
+            el("p", { class: "alert-title" }, `${fmtNum(p.series_failed.count)} series ${p.series_failed.count === 1 ? "mail" : "mails"} failed`),
+            el("p", { class: "prose-note" }, `Oldest: ${fmtDateTime(p.series_failed.oldest_at)}. Check the connection and error before resending.`),
+          ),
+          el("a", { class: "btn btn-sm", href: emailHash("messages", { state: "failed" }) }, "See which"),
         ),
         { node: "error" },
       ),

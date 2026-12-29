@@ -89,6 +89,7 @@ async function seedProject(
     fromName: "Bydel Series",
     fromAddress: "news@example.com",
     replyTo: "reply@example.com",
+    connectionId,
   });
   await db.recordSenderCheck("default", "ok", "ok", "2026-12-10T00:00:00.000Z");
   await db.createLayout({
@@ -98,11 +99,12 @@ async function seedProject(
     text: "{{content}}\n\n{{footer_address}}\nUnsubscribe: {{unsubscribe_url}}",
   });
   await seedProjectCategories(env, PID, "default", "default");
-  await db.updateCategory("updates", {
-    sender_id: "default",
-    layout_id: "default",
-    connection_id: connectionId,
-  });
+}
+
+async function switchProjectConnection(connectionId: string): Promise<void> {
+  await env.DB.prepare("UPDATE senders SET connection_id = ? WHERE project_id = ? AND id = 'default'")
+    .bind(connectionId, PID)
+    .run();
 }
 
 async function seedSubscriber(id: string, email: string): Promise<void> {
@@ -140,6 +142,15 @@ async function seedWrappedConnection(
     testConnection: async () => ({ ok: true, code: "ok", message: "ok" }),
     checkSender: async () => ({ ok: true, code: "ok", message: "ok" }),
     send: async (conn, msg) => sendFn(msg, conn),
+    ...(base.sendBatch
+      ? {
+          sendBatch: async (conn, msgs) => {
+            const out: SendResult[] = [];
+            for (const m of msgs) out.push(await sendFn(m, conn));
+            return out;
+          },
+        }
+      : {}),
   };
   registerTestAdapter(wrapped);
   const made = await createValidatedConnection(env, {
@@ -427,7 +438,7 @@ describe("fix/series-mail: sequence delivery safety", () => {
     const connId = await seedWrappedConnection("ses", async (msg) => {
       calls.push(msg.idempotency_key);
       if (mode === "rate_limited") return { ok: false, code: "rate_limited", message: "429", retryable: true };
-      if (mode === "permanent") return { ok: false, code: "rejected", message: "bad request", retryable: false };
+      if (mode === "permanent") return { ok: false, code: "validation_error", message: "bad address", retryable: false };
       return { ok: true, remote_id: "ok" };
     });
     await seedProject(connId);
@@ -447,9 +458,12 @@ describe("fix/series-mail: sequence delivery safety", () => {
 
     await runSequencesCron(env, { nowMs: t0 });
     expect(calls).toHaveLength(1);
-    mode = "ok";
+    // Does not hammer every 5 minutes: waits 1 hour before retrying.
     await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
-    expect(calls).toHaveLength(2); // rate_limited retried and succeeded
+    expect(calls).toHaveLength(1);
+    mode = "ok";
+    await runSequencesCron(env, { nowMs: t0 + 60 * MIN });
+    expect(calls).toHaveLength(2); // rate_limited retried after 1 hour and succeeded
 
     // Permanent refusal on step 2 (next UTC day so per-person daily pacing cap allows step 2): fails once, moves on, never retries every 5 minutes forever.
     mode = "permanent";
@@ -613,5 +627,310 @@ describe("fix/series-mail: sequence delivery safety", () => {
 
     const withRoute = await unsentAdapter.checkSender(baseConn, "direct@example.com", { route: "prov_direct" });
     expect(withRoute.ok).toBe(true);
+  });
+
+  it("same-connection rule: switching Resend->Unsent, UnsentA->UnsentB, Resend->SES, or editing connection marks unknown (1 delivery)", async () => {
+    const deliveries: string[] = [];
+    const makeIdem = (id: string, kind: string, loseFirst: boolean) =>
+      seedWrappedConnection(
+        kind,
+        async (msg) => {
+          if (loseFirst && deliveries.length === 0) {
+            deliveries.push(`${id}:${msg.idempotency_key}`);
+            return { ok: false, code: "unreachable", message: "lost reply", retryable: true };
+          }
+          deliveries.push(`${id}:${msg.idempotency_key}`);
+          return { ok: true, remote_id: `${id}-ok` };
+        },
+        { id },
+      );
+
+    // Resend -> Unsent
+    const r1 = await makeIdem("conn-r1", "resend", true);
+    const u1 = await makeIdem("conn-u1", "unsent", false);
+    await seedProject(r1);
+    await createValidatedSequence(env, PID, {
+      id: "seq-sw",
+      name: "Switch",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "S1", body_md: "Body" }],
+    });
+    await seedSubscriber("sub-sw", "sw@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-sw", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    expect(deliveries).toHaveLength(1);
+
+    await switchProjectConnection(u1);
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(deliveries).toHaveLength(1);
+    const inst = await getInstance(env);
+    const k1 = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-sw", 1, "sub-sw");
+    expect((await getMessageByIdempotencyKey(env, k1))?.status).toBe("unknown");
+
+    // Resend -> SES also ends as 'unknown' (not 'failed') and never delivers twice
+    deliveries.length = 0;
+    const r2 = await makeIdem("conn-r2", "resend", true);
+    const s2 = await seedWrappedConnection("ses", async (msg) => {
+      deliveries.push(`ses:${msg.idempotency_key}`);
+      return { ok: true, remote_id: "ses-ok" };
+    }, { id: "conn-s2" });
+    await switchProjectConnection(r2);
+    await seedSubscriber("sub-sw2", "sw2@example.com");
+    await onSubscriberConfirmed(env, PID, "sub-sw2", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    await switchProjectConnection(s2);
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(deliveries).toHaveLength(1);
+    const k2 = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-sw", 1, "sub-sw2");
+    expect((await getMessageByIdempotencyKey(env, k2))?.status).toBe("unknown");
+
+    // Connection settings updated after unclear try -> 'unknown', 1 delivery
+    deliveries.length = 0;
+    const r3 = await makeIdem("conn-r3", "resend", true);
+    await switchProjectConnection(r3);
+    await seedSubscriber("sub-sw3", "sw3@example.com");
+    await onSubscriberConfirmed(env, PID, "sub-sw3", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    await env.DB.prepare("UPDATE connections SET updated_at = ? WHERE id = ?")
+      .bind(new Date(t0 + 2 * MIN).toISOString(), r3)
+      .run();
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(deliveries).toHaveLength(1);
+    const k3 = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-sw", 1, "sub-sw3");
+    expect((await getMessageByIdempotencyKey(env, k3))?.status).toBe("unknown");
+  });
+
+  it("campaigns: switching connection or updating it after an unclear try marks unknown and never sends twice", async () => {
+    const deliveries: string[] = [];
+    const { sendCampaignBatch } = await import("../src/delivery");
+    const c1 = await seedWrappedConnection("resend", async (msg) => {
+      deliveries.push(`c1:${msg.to}`);
+      return { ok: false, code: "unreachable", message: "lost reply", retryable: true };
+    }, { id: "camp-c1" });
+    const c2 = await seedWrappedConnection("unsent", async (msg) => {
+      deliveries.push(`c2:${msg.to}`);
+      return { ok: true, remote_id: "u-ok" };
+    }, { id: "camp-c2" });
+    await seedProject(c1);
+    await seedSubscriber("sub-c", "camp@example.com");
+    const campId = "camp-switch";
+    const t0 = "2026-12-15T10:00:00.000Z";
+    await env.DB.prepare(
+      `INSERT INTO campaigns (project_id, id, category_id, layout_id, subject, body_md, status, total, queued_at, created_at, updated_at)
+       VALUES (?, ?, 'updates', 'default', 'Camp', 'Hello', 'queued', 1, ?, ?, ?)`,
+    ).bind(PID, campId, t0, t0, t0).run();
+    await env.DB.prepare(
+      `INSERT INTO campaign_recipients (project_id, campaign_id, subscriber_id, status) VALUES (?, ?, 'sub-c', 'queued')`,
+    ).bind(PID, campId).run();
+
+    // Check that first send ran (note: campaign_recipients needs matching subscriber + queued status).
+    await env.DB.prepare("UPDATE campaigns SET body_md = 'Hello', status = 'queued' WHERE id = ?").bind(campId).run();
+    const firstBatch = await sendCampaignBatch(env, PID, campId, { nowMs: Date.parse(t0) });
+    expect(firstBatch).toMatchObject({ attempted: 1 });
+    expect(deliveries).toEqual(["c1:camp@example.com"]);
+
+    await switchProjectConnection(c2);
+    await sendCampaignBatch(env, PID, campId, { nowMs: Date.parse(t0) + 5 * MIN });
+    expect(deliveries).toEqual(["c1:camp@example.com"]);
+    const rec = await env.DB.prepare("SELECT status FROM campaign_recipients WHERE campaign_id = ?").bind(campId).first<{ status: string }>();
+    expect(rec?.status).toBe("unknown");
+  });
+
+  it("account/setup/quota/unknown refusals retry hourly up to 7 days, then fail into Problems; other projects are not starved", async () => {
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    const callsA: number[] = [];
+    let codeA = "access_denied";
+    const connA = await seedWrappedConnection("ses", async () => {
+      callsA.push(1);
+      if (codeA === "ok") return { ok: true, remote_id: "ses-fixed" };
+      return { ok: false, code: codeA, message: codeA, retryable: codeA === "quota_exceeded" };
+    }, { id: "conn-a" });
+    await seedProject(connA);
+    await createValidatedSequence(env, PID, {
+      id: "seq-setup",
+      name: "Setup",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "S1", body_md: "Hi" }],
+    });
+    await seedSubscriber("sub-a1", "a1@example.com");
+    await seedSubscriber("sub-a2", "a2@example.com");
+    await onSubscriberConfirmed(env, PID, "sub-a1", new Date(t0).toISOString());
+    await onSubscriberConfirmed(env, PID, "sub-a2", new Date(t0).toISOString());
+
+    // First cron: connA blocks after first access_denied so sub-a2 is skipped this run.
+    await runSequencesCron(env, { nowMs: t0 });
+    expect(callsA).toHaveLength(1);
+
+    // 5 min later: sub-a1 is deferred for 1 hour; only sub-a2 is tried (and also backs off for 1 hour).
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(callsA).toHaveLength(2);
+    // 10 min later: BOTH sub-a1 and sub-a2 are in 1-hour backoff -> 0 extra calls!
+    await runSequencesCron(env, { nowMs: t0 + 10 * MIN });
+    expect(callsA).toHaveLength(2);
+
+    // 61 min later: quota_exceeded is also retried (not marked unknown!).
+    codeA = "quota_exceeded";
+    await runSequencesCron(env, { nowMs: t0 + 61 * MIN });
+    const inst = await getInstance(env);
+    const k1 = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-setup", 1, "sub-a1");
+    expect((await getMessageByIdempotencyKey(env, k1))?.status).toBe("failed");
+
+    // Unknown refusal code retries until 7 days, then fails permanently and appears in Problems.
+    // Run twice so both sub-a2 (which ran first and blocked connA) and sub-a1 finish past 7 days.
+    codeA = "some_future_global_error";
+    await runSequencesCron(env, { nowMs: t0 + 7 * 24 * HOUR + MIN });
+    await runSequencesCron(env, { nowMs: t0 + 7 * 24 * HOUR + 10 * MIN });
+    expect((await sequenceScope(env, PID).getEnrollment("seq-setup", "sub-a1"))?.status).toBe("finished");
+
+    const { getDashboardProblems } = await import("../src/data");
+    const probs = await getDashboardProblems(env, { projectId: PID, nowIso: new Date(t0 + 7 * 24 * HOUR + 2 * MIN).toISOString() });
+    expect(probs.series_failed.count).toBeGreaterThanOrEqual(1);
+  });
+
+  it("not handed over (ECONNREFUSED/ENOTFOUND/SMTP pre-DATA) retries later; empty 2xx becomes unknown (never failed)", async () => {
+    const { isNotConnectedError } = await import("../src/adapters/net");
+    expect(isNotConnectedError(Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }))).toBe(true);
+    expect(isNotConnectedError(new Error("getaddrinfo ENOTFOUND smtp.example.com"))).toBe(true);
+    expect(isNotConnectedError(new Error("socket hang up"))).toBe(false);
+
+    // Empty 2xx on non-idempotent (postmark) -> 'unknown', 1 call; on idempotent (resend) -> 'unknown' + same-key retry inside 23h.
+    const pmCalls: string[] = [];
+    const pmId = await seedWrappedConnection("postmark", async (msg) => {
+      pmCalls.push(msg.idempotency_key);
+      return { ok: false, code: "invalid_response", message: "empty 200", retryable: true };
+    }, { id: "conn-pm" });
+    await seedProject(pmId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-inv",
+      name: "InvResp",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "S1", body_md: "Hi" }],
+    });
+    await seedSubscriber("sub-pm", "pm@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-pm", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(pmCalls).toHaveLength(1);
+    const inst = await getInstance(env);
+    const pmKey = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-inv", 1, "sub-pm");
+    expect((await getMessageByIdempotencyKey(env, pmKey))?.status).toBe("unknown");
+
+    const rsCalls: string[] = [];
+    const rsId = await seedWrappedConnection("resend", async (msg) => {
+      rsCalls.push(msg.idempotency_key);
+      return { ok: false, code: "invalid_response", message: "empty 200", retryable: true };
+    }, { id: "conn-rs-inv" });
+    await switchProjectConnection(rsId);
+    await seedSubscriber("sub-rs", "rs@example.com");
+    await onSubscriberConfirmed(env, PID, "sub-rs", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    const rsKey = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-inv", 1, "sub-rs");
+    expect((await getMessageByIdempotencyKey(env, rsKey))?.status).toBe("unknown");
+    await runSequencesCron(env, { nowMs: t0 + 5 * MIN });
+    expect(rsCalls).toEqual([rsKey, rsKey]);
+  });
+
+  it("manual resend double-click sends only once; second resend needs new confirmation; history returned", async () => {
+    const sent: OutgoingMessage[] = [];
+    const connId = await seedWrappedConnection("ses", async (msg) => {
+      sent.push(msg);
+      if (sent.length === 1) return { ok: false, code: "unreachable", message: "lost", retryable: true };
+      return { ok: true, remote_id: `ok-${sent.length}` };
+    }, { id: "conn-dbl" });
+    await seedProject(connId);
+    await createValidatedSequence(env, PID, {
+      id: "seq-dbl",
+      name: "Dbl",
+      trigger: "confirmed",
+      status: "active",
+      steps: [{ delay_minutes: 0, category_id: "updates", subject: "Hello", body_md: "Body" }],
+    });
+    await seedSubscriber("sub-dbl", "dbl@example.com");
+    const t0 = Date.parse("2026-12-15T10:00:00.000Z");
+    await onSubscriberConfirmed(env, PID, "sub-dbl", new Date(t0).toISOString());
+    await runSequencesCron(env, { nowMs: t0 });
+    const inst = await getInstance(env);
+    const key1 = buildSequenceIdempotencyKey(inst?.id ?? "local", PID, "seq-dbl", 1, "sub-dbl");
+    const msg = (await getMessageByIdempotencyKey(env, key1))!;
+
+    const admin = await signInAdmin();
+    // Two quick clicks for resend #1 -> only 1 mail sent.
+    const r1 = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, resend_number: 1 }),
+    });
+    const r2 = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, resend_number: 1 }),
+    });
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(sent).toHaveLength(2); // original + 1 resend
+
+    // Detail reports resend history
+    const det = (await (await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}`)).json()) as { resend_count: number; last_resent_at: string | null };
+    expect(det.resend_count).toBe(1);
+    expect(det.last_resent_at).toBeTruthy();
+
+    // Another resend without confirm -> 409; with confirm + resend_number: 2 -> sends once more.
+    const noConfirm2 = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: false }),
+    });
+    expect(noConfirm2.status).toBe(409);
+    const ok2 = await admin(`/api/admin/email/messages/${encodeURIComponent(msg.id)}/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, resend_number: 2 }),
+    });
+    expect(ok2.status).toBe(200);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("Unsent 2.0.0 edges: localhost matches checkSender/send, List-Id validated, name truncated to 200 before check", async () => {
+    const conn: Connection = {
+      id: "u2e",
+      kind: "unsent",
+      settings: { base_url: "https://unsent.example.com" },
+      secrets: { api_key: "unk_test", api_secret: "uns_test" },
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/senders")) {
+          return new Response(JSON.stringify({ senders: [{ email: "a@localhost", requires_provider_id: false }] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ id: 999 }), { status: 202 });
+      },
+    };
+    expect((await unsentAdapter.checkSender(conn, "a@localhost")).ok).toBe(true);
+    expect((await unsentAdapter.send(conn, { to: "b@localhost", from: "a@localhost", subject: "Hi", html: "<p>Hi</p>", idempotency_key: "e1" })).ok).toBe(true);
+
+    const badListId = await unsentAdapter.send(conn, {
+      to: "ok@example.com",
+      from: "news@example.com",
+      subject: "Hi",
+      html: "<p>Hi</p>",
+      headers: { "List-Id": "not-rfc-2919" },
+      idempotency_key: "e2",
+    });
+    expect(badListId.ok).toBe(false);
+    expect(badListId.code).toBe("validation_error");
+
+    const longNameWithLateQuote = `${"A".repeat(205)}"quote`;
+    const okLong = await unsentAdapter.send(conn, {
+      to: "ok@example.com",
+      from: `${longNameWithLateQuote} <news@example.com>`,
+      subject: "Hi",
+      html: "<p>Hi</p>",
+      idempotency_key: "e3",
+    });
+    expect(okLong.ok).toBe(true);
   });
 });

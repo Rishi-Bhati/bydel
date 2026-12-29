@@ -22,6 +22,8 @@ import {
   giveUpCampaignRecipients,
   isSuppressed,
   listStaleSendingMessages,
+  markCampaignRecipientsUnknownByIds,
+  markCampaignUnclearOnOtherConnectionUnknown,
   markMessageRetrySending,
   markMessageUnknownById,
   markMessagesUnknown,
@@ -79,7 +81,52 @@ const BIG_BATCH_WAIT_MS = 10 * 60_000;
  */
 const BATCH_REFUSED = "batch_refused";
 /** Codes that say the provider took nothing, so repeating is safe on any adapter. */
-const NOT_TAKEN_CODES = new Set(["bad_credentials", "rate_limited", NOT_CONNECTED, BATCH_REFUSED]);
+const NOT_TAKEN_CODES = new Set([
+  "bad_credentials",
+  "rate_limited",
+  NOT_CONNECTED,
+  BATCH_REFUSED,
+  "quota_exceeded",
+  "access_denied",
+  "account_suspended",
+  "sending_paused",
+  "sender_not_verified",
+  "forbidden",
+  "domain_not_found",
+  "domain_not_active",
+  "domain_not_verified",
+  "missing_scope",
+  "invalid_key",
+  "server_misconfigured",
+  "invalid_config",
+  "bad_settings",
+  "request_expired",
+  "sending_disabled",
+]);
+/** Refusal codes that are strictly about this single recipient or message (never account/setup faults). */
+const PERMANENT_MESSAGE_CODES = new Set([
+  "inactive_recipient",
+  "recipient_rejected",
+  "message_too_large",
+  "payload_too_large",
+  "too_large",
+  "invalid_message",
+  "validation_error",
+  "bad_request",
+  "invalid_reply_to",
+  "invalid_headers",
+  "header_not_allowed",
+  "invalid_header_value",
+  "invalid_priority",
+  "invalid_metadata",
+  "invalid_from",
+  "invalid_sender",
+  "unauthorized_sender",
+]);
+/** Wait before retrying a sequence step blocked by an account/setup/unknown refusal. */
+export const SEQUENCE_SETUP_RETRY_WAIT_MS = 60 * 60_000;
+/** Give up on a sequence step after 7 days of account/setup/unknown refusals and surface in Problems. */
+export const SEQUENCE_SETUP_RETRY_MAX_MS = 7 * 24 * 60 * 60_000;
 const LAST_TRY = "; last try: ";
 /** How long somebody whose mailbox is full or busy is left alone between two tries. */
 export const BUSY_WAIT_MS = 30 * 60_000;
@@ -233,6 +280,10 @@ export interface SendImmediateOutcome {
   suppressed?: boolean;
   /** True when a non-ok sequence send is a definite permanent refusal (do not retry forever). */
   permanentRefusal?: boolean;
+  /** How long a sequence step should wait before retrying a clearly-not-taken refusal (e.g. 1 hour). */
+  retryAfterMs?: number;
+  /** True when a failure affects the whole connection so cron should skip remaining enrollments on it this run. */
+  connectionBlocked?: boolean;
 }
 
 /**
@@ -412,6 +463,33 @@ export async function sendImmediateMessage(
 
     const firstTryMs = Date.parse(existing.created_at);
     const pastRetryWindow = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= CAMPAIGN_RETRY_WINDOW_MS;
+    const isSafeNotTaken = neverTaken(existing.error) || existing.error?.split(":")[0] === RECIPIENT_BUSY;
+    const sameConnection = existing.connection_id === target.connectionRow.id;
+    const connUpdatedMs = Date.parse(target.connectionRow.updated_at);
+    const connWasEdited = target.connectionRow.updated_at !== target.connectionRow.created_at;
+    // Only an edited connection whose updated_at falls between the first try and now can have changed settings.
+    const connUnchanged =
+      !connWasEdited ||
+      !Number.isFinite(connUpdatedMs) ||
+      !Number.isFinite(firstTryMs) ||
+      connUpdatedMs <= firstTryMs ||
+      connUpdatedMs > nowMs;
+
+    if (isSequence && !isSafeNotTaken && (!sameConnection || !connUnchanged)) {
+      // Never repeat an unclear attempt through a different connection or after connection settings changed.
+      if (existing.status !== "unknown") {
+        await markMessageUnknownById(env, existing.id, existing.error, nowIso);
+      }
+      return {
+        ok: false,
+        messageId: existing.id,
+        status: "unknown",
+        code: "unknown_not_resent",
+        error: "Connection changed after an unclear attempt; will not automatically resend.",
+        connectionId: existing.connection_id,
+        adapterKind: target.adapter.kind,
+      };
+    }
 
     if (existing.status === "sending") {
       if (!hasIdempotency) {
@@ -441,12 +519,13 @@ export async function sendImmediateMessage(
 
     if (existing.status === "unknown") {
       if (isSequence) {
-        // On an idempotent adapter, a row recovered from a mid-send crash (`interrupted_while_sending`)
-        // may still be retried with the same key while inside the provider's idempotency window.
-        // Any other `unknown` (window expired, already_accepted, delivery_uncertain) is never resent automatically.
-        const allowInterruptedIdempotentRetry =
-          hasIdempotency && existing.error === "interrupted_while_sending" && !pastRetryWindow;
-        if (!allowInterruptedIdempotentRetry) {
+        // On the same unchanged idempotent adapter, a row recovered from a mid-send crash (`interrupted_while_sending`)
+        // or empty/unreadable 2xx (`invalid_response`) may retry with the same key while inside the 23h window.
+        // Any other `unknown` (window expired, connection changed, already_accepted, delivery_uncertain) is never resent automatically.
+        const retryableUnknownError =
+          existing.error === "interrupted_while_sending" || Boolean(existing.error?.startsWith("invalid_response"));
+        const allowIdempotentRetry = hasIdempotency && retryableUnknownError && !pastRetryWindow;
+        if (!allowIdempotentRetry) {
           return {
             ok: false,
             messageId: existing.id,
@@ -475,8 +554,36 @@ export async function sendImmediateMessage(
     }
 
     if (isSequence && existing.status === "failed") {
-      const safeRefusal = neverTaken(existing.error) || existing.error?.split(":")[0] === RECIPIENT_BUSY;
-      if (!safeRefusal) {
+      const priorCode = existing.error?.split(":")[0] ?? "";
+      if (isSafeNotTaken) {
+        const pastSetupMax = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= SEQUENCE_SETUP_RETRY_MAX_MS;
+        if (pastSetupMax) {
+          return {
+            ok: false,
+            messageId: existing.id,
+            status: "failed",
+            code: priorCode || "send_failed",
+            error: existing.error ?? "Repeated setup/account failures exceeded 7 days.",
+            connectionId: existing.connection_id,
+            adapterKind: target.adapter.kind,
+            permanentRefusal: true,
+          };
+        }
+        const lastTryMs = Date.parse(existing.updated_at);
+        if (Number.isFinite(lastTryMs) && nowMs - lastTryMs < SEQUENCE_SETUP_RETRY_WAIT_MS) {
+          return {
+            ok: false,
+            messageId: existing.id,
+            status: "failed",
+            code: "deferred_setup_retry",
+            error: existing.error ?? "Waiting before retrying a refused connection.",
+            connectionId: existing.connection_id,
+            adapterKind: target.adapter.kind,
+            retryAfterMs: SEQUENCE_SETUP_RETRY_WAIT_MS - (nowMs - lastTryMs),
+            ...(priorCode !== RECIPIENT_BUSY ? { connectionBlocked: true } : {}),
+          };
+        }
+      } else {
         if (!hasIdempotency) {
           return {
             ok: false,
@@ -646,22 +753,47 @@ export async function sendImmediateMessage(
     ? { batchKey: null, idempotencyKey, error: existing.error, createdAt: existing.created_at, updatedAt: existing.updated_at }
     : null;
   const errStr = rawErrorText ?? "send_failed";
-  const definiteRefusal = !sendRes.ok && (neverTaken(errStr) || sendRes.code === RECIPIENT_BUSY);
+  const isInvalidResponse = !sendRes.ok && sendRes.code === "invalid_response";
+  const isSingleMessageRefusal =
+    !sendRes.ok &&
+    !isInvalidResponse &&
+    (Boolean(sendRes.permanent_recipient_failure) ||
+      (!sendRes.retryable && PERMANENT_MESSAGE_CODES.has(sendRes.code ?? "")));
+  const definiteNotTaken =
+    !sendRes.ok &&
+    !isInvalidResponse &&
+    (neverTaken(errStr) ||
+      sendRes.code === RECIPIENT_BUSY ||
+      (!sendRes.retryable && !isSingleMessageRefusal));
   const takenBefore = !sendRes.ok && Boolean(sendRes.already_accepted && existing);
   const firstTryMs = Date.parse(createdAt);
   const pastWindow = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= CAMPAIGN_RETRY_WINDOW_MS;
+  const pastSetupMax = Number.isFinite(firstTryMs) && nowMs - firstTryMs >= SEQUENCE_SETUP_RETRY_MAX_MS;
+  const priorWasUnclear = Boolean(beforeRetry && !neverTaken(beforeRetry.error) && beforeRetry.error?.split(":")[0] !== RECIPIENT_BUSY);
+
   const markUnknownForSequence =
     isSequence &&
     !sendRes.ok &&
     (takenBefore ||
-      (!definiteRefusal &&
+      isInvalidResponse ||
+      (!definiteNotTaken &&
         ((Boolean(sendRes.retryable) && (!hasIdempotency || pastWindow)) ||
-          (!sendRes.retryable && Boolean(beforeRetry && !neverTaken(beforeRetry.error))))));
-  const permanentRefusal = isSequence && !sendRes.ok && !definiteRefusal && !sendRes.retryable && !markUnknownForSequence;
+          (!sendRes.retryable && priorWasUnclear))));
+
+  const permanentRefusal =
+    isSequence &&
+    !sendRes.ok &&
+    !markUnknownForSequence &&
+    ((isSingleMessageRefusal && !priorWasUnclear) || (definiteNotTaken && pastSetupMax));
+
+  const setupRetryLater = isSequence && !sendRes.ok && definiteNotTaken && !pastSetupMax && !markUnknownForSequence;
+  const connectionBlocked =
+    isSequence && !sendRes.ok && ((definiteNotTaken && sendRes.code !== RECIPIENT_BUSY) || (!sendRes.ok && sendRes.retryable && !isSingleMessageRefusal));
+
   const errorText = sendRes.ok
     ? null
     : isSequence
-      ? errorAfter(beforeRetry, errStr, !sendRes.retryable || neverTaken(errStr))
+      ? errorAfter(beforeRetry, errStr, !sendRes.retryable || definiteNotTaken)
       : rawErrorText;
 
   const newStatus: "handed" | "outbox" | "failed" | "unknown" = sendRes.ok
@@ -697,9 +829,15 @@ export async function sendImmediateMessage(
     status: newStatus,
     connectionId: target.connectionRow.id,
     adapterKind: target.adapter.kind,
-    code: sendRes.ok ? undefined : markUnknownForSequence ? "unknown_not_resent" : (sendRes.code ?? "send_failed"),
+    code: sendRes.ok
+      ? undefined
+      : markUnknownForSequence && !(isInvalidResponse && hasIdempotency && !pastWindow)
+        ? "unknown_not_resent"
+        : (sendRes.code ?? "send_failed"),
     error: errorText ?? undefined,
     ...(permanentRefusal ? { permanentRefusal: true } : {}),
+    ...(setupRetryLater ? { retryAfterMs: SEQUENCE_SETUP_RETRY_WAIT_MS } : {}),
+    ...(connectionBlocked ? { connectionBlocked: true } : {}),
   };
 }
 
@@ -953,6 +1091,8 @@ export async function sendCampaignBatch(
   // JOIN queries for recipients + subscriber + suppressions + topic opt-outs (zero N+1!).
   const retryLimit = limit + batchSize + 1;
   const notTakenCodes = [...NOT_TAKEN_CODES, RECIPIENT_BUSY];
+  // Unclear tries that belonged to another connection must become 'unknown', never resent here.
+  await markCampaignUnclearOnOtherConnectionUnknown(env, projectId, campaignId, connectionId, notTakenCodes, now());
   const readCandidates = () =>
     fetchCampaignBatchCandidates(env, {
       projectId,
@@ -973,15 +1113,42 @@ export async function sendCampaignBatch(
     if (oldRounds.size) found = await readCandidates();
   }
   // What the provider never took does not run out: it can wait until the key or the quota is in order again.
+  // An unclear try whose connection settings changed since its first try becomes 'unknown' and is never resent.
   const cutoff = new Date(effectiveNowMs - CAMPAIGN_RETRY_WINDOW_MS).toISOString();
   const busySince = new Date(effectiveNowMs - BUSY_WAIT_MS).toISOString();
+  const connUpdatedMs = Date.parse(target.connectionRow.updated_at);
+  const connWasEdited = target.connectionRow.updated_at !== target.connectionRow.created_at;
+  // Only an edited connection whose updated_at falls between the first try and now can have changed settings.
+  const connChangedFor = (row: CampaignBatchCandidate) =>
+    connWasEdited &&
+    !neverTaken(row.retry!.error) &&
+    !isBusy(row.retry) &&
+    Number.isFinite(connUpdatedMs) &&
+    connUpdatedMs <= effectiveNowMs &&
+    connUpdatedMs > Date.parse(row.retry!.createdAt);
+  const changedUnclear = found.retries.filter(connChangedFor);
+  if (changedUnclear.length) {
+    await markCampaignRecipientsUnknownByIds(
+      env,
+      projectId,
+      campaignId,
+      changedUnclear.map((r) => r.subscriber_id),
+      now(),
+    );
+  }
   const isOver = (row: CampaignBatchCandidate) =>
     row.retry!.createdAt < cutoff && !neverTaken(row.retry!.error) && !isBusy(row.retry);
-  await giveUpCampaignRecipients(env, projectId, campaignId, found.retries.filter(isOver).map((r) => r.subscriber_id));
+  await giveUpCampaignRecipients(
+    env,
+    projectId,
+    campaignId,
+    found.retries.filter((r) => isOver(r) && !connChangedFor(r)).map((r) => r.subscriber_id),
+  );
   // The query may have cut the last batch in two. (Those who are over are given up all the same, in parts if need be.)
   const cut = wholeBatches && found.retries.length === retryLimit ? found.retries[retryLimit - 1]!.retry!.batchKey : null;
   found.retries = found.retries.filter(
     (row) =>
+      !connChangedFor(row) &&
       !isOver(row) &&
       !(isBusy(row.retry) && row.retry!.updatedAt > busySince) &&
       (!cut || row.retry!.batchKey !== cut || neverTaken(row.retry!.error)),
@@ -1318,6 +1485,7 @@ export async function sendCampaignBatch(
         if (nowAlone) errStr = `${BATCH_REFUSED}: ${errStr}`;
         // The first try went through after all, its reply got lost. Do not send again (7.6).
         const takenBefore = Boolean(res.already_accepted && item.retry);
+        const isInvalidRespUnknown = res.code === "invalid_response" && !target.adapter.capabilities.idempotency;
         const canRetry =
           neverTaken(errStr) ||
           res.code === RECIPIENT_BUSY ||
@@ -1326,8 +1494,8 @@ export async function sendCampaignBatch(
           messageId: item.messageId,
           subscriberId: item.subscriberId,
           ok: false,
-          newStatus: takenBefore ? "unknown" : "failed",
-          recipientStatus: takenBefore ? "unknown" : canRetry ? "queued" : "failed",
+          newStatus: takenBefore || isInvalidRespUnknown ? "unknown" : "failed",
+          recipientStatus: takenBefore || isInvalidRespUnknown ? "unknown" : canRetry ? "queued" : "failed",
           remoteId: null,
           error: errorAfter(item.retry, errStr, !res.retryable || neverTaken(errStr)),
         });

@@ -373,17 +373,19 @@ export async function fetchCampaignBatchCandidates(
       AND st.subscriber_id = r.subscriber_id
       AND st.category_id = ?`;
   const [freshRes, retryRes] = await env.DB.batch<CandidateSqlRow>([
-    // A failed try on another connection counts as none: its idempotency key means nothing to this one.
+    // A failed try on another connection counts as none ONLY when the old provider certainly took nothing.
+    // An unclear try on another connection may have arrived and must never be re-sent through this one.
     env.DB.prepare(
       `SELECT ${columns}
        FROM campaign_recipients r
        LEFT JOIN messages m ON m.id = r.message_id
        ${joins}
        WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued'
-         AND (m.id IS NULL OR (m.status = 'failed' AND m.connection_id <> ?))
+         AND (m.id IS NULL OR (m.status = 'failed' AND m.connection_id <> ?
+           AND substr(m.error, 1, instr(m.error || ':', ':') - 1) IN (SELECT value FROM json_each(?))))
        ORDER BY r.rowid
        LIMIT ?`,
-    ).bind(categoryId, projectId, campaignId, connectionId, input.freshLimit),
+    ).bind(categoryId, projectId, campaignId, connectionId, JSON.stringify(input.notTakenCodes), input.freshLimit),
     // Starts from the failed messages (few) instead of every queued recipient.
     env.DB.prepare(
       `SELECT ${columns},
@@ -476,6 +478,121 @@ export async function giveUpCampaignRecipients(
   )
     .bind(projectId, campaignId, JSON.stringify(subscriberIds))
     .run();
+}
+
+/** Mark unclear failed campaign messages that belonged to another connection as 'unknown' (never resend across connections). */
+export async function markCampaignUnclearOnOtherConnectionUnknown(
+  env: Env,
+  projectId: string,
+  campaignId: string,
+  connectionId: string,
+  notTakenCodes: string[],
+  at = now(),
+): Promise<number> {
+  const { results } = await env.DB.prepare(
+    `SELECT m.id FROM messages m
+     JOIN campaign_recipients r
+       ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id
+      AND r.subscriber_id = m.subscriber_id AND r.message_id = m.id
+     WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued'
+       AND m.status = 'failed' AND m.connection_id <> ?
+       AND substr(m.error, 1, instr(m.error || ':', ':') - 1) NOT IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(projectId, campaignId, connectionId, JSON.stringify(notTakenCodes))
+    .all<{ id: string }>();
+  const ids = (results ?? []).map((r) => r.id);
+  if (!ids.length) return 0;
+  const list = JSON.stringify(ids);
+  await env.DB.batch([
+    statsOfStmt(env.DB, ids, -1),
+    env.DB.prepare(
+      `UPDATE messages SET status = 'unknown', updated_at = ?
+       WHERE id IN (SELECT value FROM json_each(?)) AND status = 'failed'`,
+    ).bind(at, list),
+    env.DB.prepare(
+      `UPDATE campaign_recipients SET status = 'unknown'
+       FROM messages m
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND +m.status = 'unknown'
+         AND campaign_recipients.project_id = m.project_id AND campaign_recipients.campaign_id = m.campaign_id
+         AND campaign_recipients.subscriber_id = m.subscriber_id AND campaign_recipients.message_id = m.id`,
+    ).bind(list),
+    statsOfStmt(env.DB, ids, 1),
+  ]);
+  return ids.length;
+}
+
+/** Mark unclear failed campaign recipients (e.g. connection settings changed since first try) as 'unknown'. */
+export async function markCampaignRecipientsUnknownByIds(
+  env: Env,
+  projectId: string,
+  campaignId: string,
+  subscriberIds: string[],
+  at = now(),
+): Promise<void> {
+  if (!subscriberIds.length) return;
+  const { results } = await env.DB.prepare(
+    `SELECT m.id FROM messages m
+     JOIN campaign_recipients r
+       ON r.project_id = m.project_id AND r.campaign_id = m.campaign_id
+      AND r.subscriber_id = m.subscriber_id AND r.message_id = m.id
+     WHERE r.project_id = ? AND r.campaign_id = ? AND r.status = 'queued'
+       AND m.status = 'failed' AND r.subscriber_id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(projectId, campaignId, JSON.stringify(subscriberIds))
+    .all<{ id: string }>();
+  const ids = (results ?? []).map((r) => r.id);
+  if (!ids.length) return;
+  const list = JSON.stringify(ids);
+  await env.DB.batch([
+    statsOfStmt(env.DB, ids, -1),
+    env.DB.prepare(
+      `UPDATE messages SET status = 'unknown', updated_at = ?
+       WHERE id IN (SELECT value FROM json_each(?)) AND status = 'failed'`,
+    ).bind(at, list),
+    env.DB.prepare(
+      `UPDATE campaign_recipients SET status = 'unknown'
+       FROM messages m
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND +m.status = 'unknown'
+         AND campaign_recipients.project_id = m.project_id AND campaign_recipients.campaign_id = m.campaign_id
+         AND campaign_recipients.subscriber_id = m.subscriber_id AND campaign_recipients.message_id = m.id`,
+    ).bind(list),
+    statsOfStmt(env.DB, ids, 1),
+  ]);
+}
+
+export interface MessageResendEntry {
+  id: string;
+  number: number;
+  status: MessageStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+/** List manual resends created for an original message via fixed `bydel:resend:{id}:{n}` idempotency keys. */
+export async function listMessageResends(env: Env, originalMessageId: string): Promise<MessageResendEntry[]> {
+  const prefix = `bydel:resend:${originalMessageId}:`;
+  const { results } = await env.DB.prepare(
+    `SELECT id, status, created_at, updated_at, idempotency_key
+     FROM messages
+     WHERE idempotency_key >= ? AND idempotency_key < ?
+     ORDER BY created_at ASC, id ASC`,
+  )
+    .bind(prefix, `${prefix}\uffff`)
+    .all<{ id: string; status: MessageStatus; created_at: string; updated_at: string; idempotency_key: string }>();
+  const out: MessageResendEntry[] = [];
+  for (const row of results ?? []) {
+    const suffix = row.idempotency_key.slice(prefix.length);
+    if (!/^\d+$/.test(suffix)) continue;
+    out.push({
+      id: row.id,
+      number: Number.parseInt(suffix, 10),
+      status: row.status,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    });
+  }
+  out.sort((a, b) => a.number - b.number);
+  return out;
 }
 
 /** Recipients left `queued` although their message has an outcome (a crash between two writes) take that outcome. */
@@ -1810,6 +1927,7 @@ export async function getSendingDomainStats(env: Env, projectId?: string): Promi
 
 export interface DashboardProblems {
   unknown_stuck: { count: number; oldest_at: string | null };
+  series_failed: { count: number; oldest_at: string | null };
   connections: { id: string; label: string; state: string }[];
   high_bounce_rate: { scope: string; key: string; bounce_rate: number; handed: number }[];
   high_complaint_rate: { scope: string; key: string; complaint_rate: number; handed: number }[];
@@ -1828,6 +1946,13 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
   const unknownRow = await env.DB.prepare(
     `SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM messages WHERE ${unknownClauses.join(" AND ")}`,
   ).bind(...unknownArgs).first<{ n: number; oldest: string | null }>();
+
+  const seriesFailClauses = ["status = 'failed'", "campaign_id IS NULL", "idempotency_key LIKE 'bydel:%:seq:%'", "updated_at >= ?"];
+  const seriesFailArgs: unknown[] = [weekAgo];
+  if (opts.projectId) { seriesFailClauses.push("project_id = ?"); seriesFailArgs.push(opts.projectId); }
+  const seriesFailRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM messages WHERE ${seriesFailClauses.join(" AND ")}`,
+  ).bind(...seriesFailArgs).first<{ n: number; oldest: string | null }>();
 
   const health = await getConnectionHealth(env, { projectId: opts.projectId, nowIso });
   const connections = health.filter((h) => h.state === "degraded" || h.state === "failing").map((h) => ({ id: h.id, label: h.label, state: h.state }));
@@ -1881,6 +2006,7 @@ export async function getDashboardProblems(env: Env, opts: { projectId?: string;
 
   return {
     unknown_stuck: { count: unknownRow?.n ?? 0, oldest_at: unknownRow?.oldest ?? null },
+    series_failed: { count: seriesFailRow?.n ?? 0, oldest_at: seriesFailRow?.oldest ?? null },
     connections,
     high_bounce_rate: [...byProject.bounce, ...byConn.bounce],
     high_complaint_rate: [...byProject.complaint, ...byConn.complaint],
